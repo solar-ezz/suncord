@@ -1880,6 +1880,20 @@ fn save_setting(app: *mut c_void, field: &SettingField) {
    }
 }
 
+/// Dismisses the topmost Sunbird popover or modal for an Escape press.
+/// Returns `true` when something was closed so the key is swallowed instead
+/// of closing Discord's Settings underneath it.
+pub fn dismiss_on_escape() -> bool {
+   if gpui::close_popover_on_escape() {
+      return true;
+   }
+   if active_modal().active.is_none() {
+      return false;
+   }
+   close_active();
+   true
+}
+
 fn close_active() {
    resolve_pending_choice();
    let mut guard = active_modal();
@@ -2103,6 +2117,7 @@ pub fn install(image: &Image<'static>) {
       return;
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
+   phoenix_ui_desktop::set_escape_handler(dismiss_on_escape);
    install_settings_layer(image);
    install_transitions(image);
    crate::notices::enable();

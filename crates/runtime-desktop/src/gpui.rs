@@ -448,6 +448,32 @@ pub fn clear_open_select() {
       .open_select = None;
 }
 
+/// Closes the topmost open Sunbird popover (an open select dropdown, else a
+/// sort or filter menu) for an Escape press, returning whether one was open.
+pub fn close_popover_on_escape() -> bool {
+   let (select, popover) = {
+      let ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      (
+         ui.open_select.as_ref().is_some_and(|s| s.closing.is_none()),
+         ui.popover != OpenPopover::None,
+      )
+   };
+   if select {
+      begin_close_select();
+      crate::modal::force_redraw();
+      return true;
+   }
+   if popover {
+      UI_STATE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .popover = OpenPopover::None;
+      crate::modal::force_redraw();
+      return true;
+   }
+   false
+}
+
 /// Records `SettingsHost`'s GPUI `(id_lo, id_hi)` from `&mut Context<SettingsHost>`
 /// on every settings section render so sidebar clicks can switch pages immediately.
 pub fn record_settings_entity(cx: *mut c_void) {

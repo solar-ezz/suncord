@@ -169,6 +169,8 @@ pub mod linux {
    /// Whether Discord loses the key with evdev `code`. Releases and repeats of
    /// a taken key go with it, so GPUI never sees half a key.
    fn filter(code: u32, pressed: bool, mods: u32) -> bool {
+      /// evdev `KEY_ESC`.
+      const ESC: u32 = 1;
       const ROWS: [(u32, &[u8]); 4] = [
          (2, b"1234567890"),
          (16, b"QWERTYUIOP"),
@@ -183,6 +185,15 @@ pub mod linux {
       }
       if HELD.load(Ordering::Relaxed) == code {
          return true;
+      }
+      // Unmodified Escape closes an open Sunbird modal or popover instead of
+      // closing Discord's Settings underneath it.
+      if code == ESC && mods & (SHIFT | CONTROL | ALT) == 0 {
+         let taken = crate::modal::dismiss_on_escape();
+         if taken {
+            HELD.store(code, Ordering::Relaxed);
+         }
+         return taken;
       }
       let Some(key) = ROWS.iter().find_map(|&(first, keys)| {
          let at = usize::try_from(code.checked_sub(first)?).ok()?;
