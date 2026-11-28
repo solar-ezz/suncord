@@ -542,6 +542,10 @@ impl Engine {
                   .map_err(|err| SourceError::caught(&err, source))
             })
          });
+      if outcome.is_err() {
+         // What it registered before it threw would otherwise stay live.
+         self.unload(name);
+      }
       let loaded = self.plugins.get_mut(name)?;
       match outcome {
          Ok(()) => {
