@@ -75,6 +75,9 @@ static ORIG_GET: OnceLock<GetFn> = OnceLock::new();
 static ORIG_CLIENT_POLL: OnceLock<ClientPollFn> = OnceLock::new();
 /// The chat bar's client, the account on screen, once it has drawn.
 static ON_SCREEN: AtomicUsize = AtomicUsize::new(0);
+/// Desktop's main account when [`ON_SCREEN`] last changed. Switching
+/// accounts changes the main account before any chat bar draws for it.
+static ON_SCREEN_MAIN: Mutex<Option<String>> = Mutex::new(None);
 /// Every client seen, each holding one strong count. Every signed-in account
 /// has its own.
 static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -168,13 +171,27 @@ fn keep(arc: usize) {
 }
 
 /// The client of the account in front: the chat bar's once it has drawn,
-/// else the one signed in as Desktop's main account, else the only or newest.
+/// unless the user switched accounts since, else the one signed in as
+/// Desktop's main account, else the only or newest.
 fn client() -> Option<usize> {
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
    let on_screen = ON_SCREEN.load(Ordering::Acquire);
    if on_screen != 0 {
+      let main = main_account();
+      let then = ON_SCREEN_MAIN
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .clone();
+      // Back on an account whose chat bar has not drawn yet, as on the
+      // friends list, the chat bar's client is the other account's.
+      if main.is_some()
+         && main != then
+         && let Some(arc) = main_client(&kept)
+      {
+         return Some(arc);
+      }
       return Some(on_screen);
    }
-   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
    if let [only] = kept[..] {
       return Some(only);
    }
@@ -184,7 +201,7 @@ fn client() -> Option<usize> {
 /// The client in `kept` signed in as Desktop's main account, cached until the
 /// main account changes.
 fn main_client(kept: &[usize]) -> Option<usize> {
-   let main = phoenix_runtime::store::main_account(&phoenix_runtime::state()?.files_dir())?;
+   let main = main_account()?;
    let cached = MAIN
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -200,6 +217,11 @@ fn main_client(kept: &[usize]) -> Option<usize> {
       .find(|&arc| user_of(arc).as_deref() == Some(main.as_str()))?;
    *MAIN.lock().unwrap_or_else(PoisonError::into_inner) = Some((main, arc));
    Some(arc)
+}
+
+/// Desktop's main account, the one on screen, from its preferences.
+fn main_account() -> Option<String> {
+   phoenix_runtime::store::main_account(&phoenix_runtime::state()?.files_dir())
 }
 
 /// The user `arc` is signed in as, from its own `get_state`.
@@ -226,6 +248,9 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
       let arc = unsafe { client.read() };
       if arc != 0 && arc != ON_SCREEN.load(Ordering::Relaxed) {
          keep(arc);
+         *ON_SCREEN_MAIN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = main_account();
          ON_SCREEN.store(arc, Ordering::Release);
          log::info!("commands: the account on screen's client took over");
       }
