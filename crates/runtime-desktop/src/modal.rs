@@ -1770,6 +1770,9 @@ pub fn open_store_detail(item: phoenix_runtime::update::Listed) {
 
 /// Opens a native GPUI multiline code editor modal for `plugin`.
 pub fn open_code_editor(plugin: String, initial_source: String) {
+   if ORIG_OVERLAY_RENDER.get().is_none() {
+      return;
+   }
    resolve_pending_choice();
    let under = page_shown();
    set_active(ActiveModal::CodeEditor(CodeEditorModal {
@@ -1782,6 +1785,9 @@ pub fn open_code_editor(plugin: String, initial_source: String) {
 
 /// Opens a native GPUI single-line URL installer modal.
 pub fn open_install_url() {
+   if ORIG_OVERLAY_RENDER.get().is_none() {
+      return;
+   }
    resolve_pending_choice();
    set_active(ActiveModal::InstallUrl(InstallUrlModal {
       target:       FieldTarget::Install,
@@ -1794,6 +1800,9 @@ pub fn open_install_url() {
 
 /// Opens the one-line field on a plugin's setting.
 pub fn open_setting_editor(field: SettingField) {
+   if ORIG_OVERLAY_RENDER.get().is_none() {
+      return;
+   }
    resolve_pending_choice();
    let under = page_shown();
    let under_plugin = match active_modal().active.as_ref() {
@@ -1825,6 +1834,9 @@ fn page_shown() -> Option<(u64, PageModalSpec)> {
 /// Opens the one-line field for `prompt`, which gets the text when it is
 /// submitted.
 pub fn open_prompt(prompt: Prompt) {
+   if ORIG_OVERLAY_RENDER.get().is_none() {
+      return;
+   }
    resolve_pending_choice();
    set_active(ActiveModal::InstallUrl(InstallUrlModal {
       target:       FieldTarget::Prompt(prompt),
