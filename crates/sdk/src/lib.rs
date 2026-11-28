@@ -123,6 +123,14 @@ pub fn quick_reactions(count: u8) -> String {
    format!("quick-reactions-{count}")
 }
 
+/// The `tweaks.take` name that plays Discord's own sounds (notifications,
+/// calls, mutes, not voice or video) at `percent` (0 to 100) of their volume
+/// on Desktop. The lowest any plugin holds wins.
+#[must_use]
+pub fn sound_volume(percent: u8) -> String {
+   format!("sound-volume-{percent}")
+}
+
 names! {
    /// API endpoints the host matches by name, for `discord.endpoint.named`.
    Api {

@@ -33,6 +33,7 @@ members  = [
   "no-telemetry",
   "no-profile-themes",
   "no-reply-mention",
+  "notification-volume",
   "permissions-viewer",
   "quick-delete",
   "platform-indicators",

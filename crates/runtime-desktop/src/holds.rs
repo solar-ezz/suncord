@@ -27,6 +27,7 @@ use crate::{
    reactions,
    roles,
    sidebar,
+   sound_volume,
    spotify::{
       self,
       Tweak,
@@ -45,6 +46,7 @@ pub enum Hold {
    ExpandRoles,
    StayAfterForward,
    QuickReactions(u8),
+   SoundVolume(u8),
    HiddenGift,
    HiddenCalls,
    NoF1,
@@ -77,6 +79,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
       Hold::QuickReactions(_) => reactions::ready(),
+      Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
@@ -147,6 +150,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::StreamQuality
          | Hold::HiddenCalls
          | Hold::NoF1
+         | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -172,6 +176,9 @@ fn apply(held: &[Held]) {
    }));
    call_idle::turn_off(held.iter().filter_map(|entry| {
       if let Hold::CallIdleOff(timer) = entry.hold { Some(timer) } else { None }
+   }));
+   sound_volume::set(held.iter().filter_map(|entry| {
+      if let Hold::SoundVolume(percent) = entry.hold { Some(percent) } else { None }
    }));
    avatar_viewer::unlock(held.iter().any(|entry| entry.hold == Hold::AvatarViewer));
    #[cfg(x86_desktop)]

@@ -271,6 +271,7 @@ impl Platform for Mobile {
          | Tweak::StayAfterForward
          | Tweak::NoF1
          | Tweak::QuickReactions(_)
+         | Tweak::SoundVolume(_)
          | Tweak::SpotifyKeepPlayingInVoice
          | Tweak::SpotifyKeepActivityWhenIdle
          | Tweak::UnlockStreamQuality
