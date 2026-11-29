@@ -44,6 +44,7 @@ members  = [
   "translate",
   "typing-indicator",
   "unsuppress-embeds",
+  "valid-user",
   "view-icons",
   "view-raw",
   "voice-download",

@@ -559,6 +559,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "valid-user"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "view-icons"
 version = "1.1.0"
 dependencies = [
