@@ -7,6 +7,7 @@
 mod accessories;
 mod badges;
 mod call_idle;
+mod channels;
 mod client_commands;
 mod commands;
 mod composer;
@@ -255,6 +256,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
    feature("members", || members::install(&image));
+   feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
       feature("headers", || headers::install(&image, header));
       feature("message", || message::install(&image));

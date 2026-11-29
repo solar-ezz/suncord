@@ -1,14 +1,19 @@
-//! The channel sidebar's width and the channel header toolbar's member list
-//! button, which `phoenix.ui.collapseChannels` and `addHeaderButton` patch.
+//! The channel sidebar's width, the channel header toolbar's member list
+//! button and the channel list's rows, which `phoenix.ui.collapseChannels`,
+//! `addHeaderButton` and `addChannelDecoration` patch.
 
 use iced_x86::Mnemonic;
 
 use crate::{
    Found,
-   desktop::layout,
+   desktop::{
+      Frame,
+      layout,
+   },
    index::{
       Func,
       Index,
+      Isa,
       Native,
       Op,
       Reg,
@@ -441,4 +446,317 @@ fn exact_load(ix: &Index<'_>, id: &[u8]) -> Found<(usize, usize)> {
       .flat_map(|at| ix.loads_of(at..at + 1))
       .collect::<Vec<_>>();
    one(&format!("{} load", String::from_utf8_lossy(id)), &loads)
+}
+
+/// The channel row's element id, keyed by its channel.
+const CHANNEL_ROW_ID: &[u8] = b"sidebar-channel";
+/// The id of the channel name's element in the row.
+const CHANNEL_NAME_ID: &[u8] = b"ch-name";
+/// mana-html's list item, whose label setter the row hands the name to.
+const LIST_ITEM_SOURCE: &str = "list_item.rs";
+/// Label setters are a few dozen instructions.
+const MAX_LABEL_SETTER: usize = 0x100;
+/// How far from the name id's load the row keys it by the channel.
+const ID_WINDOW: usize = 8;
+/// How far back a register is traced to the instruction setting it.
+const TRACE: usize = 64;
+/// Win64 frames address their slots from `rbp`.
+const RBP: Reg = 5;
+
+/// The channel list's row renderer, and where the channel's name joins it.
+///
+/// The row builds the name element with an id of its own (`ch-name`, keyed by
+/// the channel id it reads from a frame slot) and hands it to mana-html's
+/// `ListItem` label setter, `(sret, item, &name) -> ListItem`, which converts
+/// it into the `AnyElement` kept in one of the item's slots.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ChannelRow {
+   pub func:    usize,
+   /// The one call setting a `ListItem` label in the row.
+   pub site:    usize,
+   /// What the island hands the detour, which the slot is read from.
+   pub frame:   Frame,
+   /// `[frame+channel]` is the row's channel id.
+   pub channel: usize,
+   /// The label's `AnyElement` in the list item the setter returns.
+   pub label:   usize,
+}
+
+/// Finds [`ChannelRow`] from the row's `sidebar-channel` id.
+///
+/// ```text
+/// mov rcx,[rbp+channel]
+/// lea rdx,["ch-name"]
+/// mov [rax+18h],rdx
+/// mov [rax+8],rcx
+/// ```
+pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(super::user_panel::WINDOWS_ONLY.to_owned());
+   }
+   let func = ix.literal(CHANNEL_ROW_ID).one("channel row")?;
+   let steps = func.steps();
+   let names = ix.text(CHANNEL_NAME_ID);
+   let loads = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         match step.op {
+            Op::Addr { reg, target } if names.contains(&target) => Some((at, reg)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let (name_at, name) = one("channel name id load", &loads)?;
+   let keyed = name_at + 1..steps.len().min(name_at + 1 + ID_WINDOW);
+   let ids = keyed
+      .clone()
+      .filter_map(|at| {
+         match steps[at].op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base,
+               size: 8,
+               ..
+            } if reg == name && setter_of(ix, &steps, at, reg) == Some(name_at) => Some(base),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let id = one("channel name id store", &ids)?;
+   let channels = keyed
+      .filter_map(|at| {
+         match steps[at].op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base,
+               offset: 8,
+               size: 8,
+            } if base == id => Some((at, reg)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let (stored_at, channel) = one("channel id store", &channels)?;
+   let (loaded_at, channel) = setter_of(ix, &steps, stored_at, channel)
+      .and_then(|at| {
+         match steps[at].op {
+            Op::Load {
+               base: RBP,
+               offset,
+               size: 8,
+               ..
+            } => Some((at, usize::try_from(offset).ok()?)),
+            _ => None,
+         }
+      })
+      .ok_or("the channel id is not loaded from the frame")?;
+   let (call_at, label) = label_call(ix, &steps, stored_at, (loaded_at, channel))?;
+   let call = steps[call_at];
+   let hookable = match ix.image.read(call.at, 2) {
+      Some([0xE8, _]) => call.len == 5,
+      Some([0xFF, 0x15]) => call.len == 6,
+      _ => false,
+   };
+   if !hookable {
+      return Err(format!("the label call at {:#x} cannot be hooked", call.at));
+   }
+   Ok(ChannelRow {
+      func: func.start,
+      site: call.at,
+      frame: Frame::Reg(iced_x86::Register::RBP),
+      channel,
+      label,
+   })
+}
+
+/// The one `ListItem` label setter call in the row, after the channel id's
+/// store at `stored_at`, with the label's field. The call must pass three
+/// frame slots, the third the name built after its id, and nothing from the
+/// channel id's load at `loaded_at` to the call may change its `slot`.
+fn label_call(
+   ix: &Index<'_>,
+   steps: &[Step],
+   stored_at: usize,
+   (loaded_at, slot): (usize, usize),
+) -> Found<(usize, usize)> {
+   let setters = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         match step.op {
+            Op::Call(callee) => Some((at, label_slot(ix, callee)?)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let (call_at, label) = one("channel row label setter call", &setters)?;
+   if call_at < stored_at {
+      return Err(format!("the label is set at {:#x}, before the name", steps[call_at].at));
+   }
+   let call = steps[call_at];
+   let args = (0..3)
+      .map(|arg| ix.isa.arg(arg).and_then(|reg| frame_arg(ix, steps, call_at, reg)))
+      .collect::<Option<Vec<_>>>()
+      .ok_or_else(|| format!("the label call at {:#x} passes no frame slots", call.at))?;
+   // The name element is built by the first call after its id, into the slot
+   // the setter is handed.
+   let built = (stored_at + 1..call_at)
+      .find(|&at| flow::calls(&steps[at]))
+      .and_then(|at| frame_arg(ix, steps, at, ix.isa.arg(0)?));
+   if built != Some(args[2]) {
+      return Err(format!("the label call at {:#x} is not handed the name", call.at));
+   }
+   if let Some(step) = steps[loaded_at + 1..call_at]
+      .iter()
+      .find(|step| touches_slot(step, slot))
+   {
+      return Err(format!("the channel id slot changes at {:#x}", step.at));
+   }
+   Ok((call_at, label))
+}
+
+/// The index of the instruction that last set `reg` before `at`, or `None`
+/// when a call clobbering it comes first or nothing does within [`TRACE`].
+fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
+   let bit = 1 << reg;
+   let clobbered = ix.isa.caller_saved() & bit != 0;
+   (at.saturating_sub(TRACE)..at).rev().find_map(|before| {
+      let step = &steps[before];
+      if flow::calls(step) && clobbered {
+         return Some(None);
+      }
+      (step.writes & bit != 0).then_some(Some(before))
+   })?
+}
+
+/// The frame slot whose address `reg` holds at `at`: `lea reg,[rbp+slot]`,
+/// directly or through one `mov`.
+fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
+   let set = setter_of(ix, steps, at, reg)?;
+   match steps[set].op {
+      Op::Offset {
+         base: RBP, offset, ..
+      } => Some(offset),
+      Op::Move { src, .. } => {
+         match steps[setter_of(ix, steps, set, src)?].op {
+            Op::Offset {
+               base: RBP, offset, ..
+            } => Some(offset),
+            _ => None,
+         }
+      },
+      _ => None,
+   }
+}
+
+/// Whether `step` writes the 8-byte frame slot at `slot` or takes its
+/// address.
+fn touches_slot(step: &Step, slot: usize) -> bool {
+   let Ok(slot) = isize::try_from(slot) else {
+      return true;
+   };
+   match step.op {
+      Op::Store {
+         base: RBP,
+         offset,
+         size,
+         ..
+      } => offset < slot + 8 && slot < offset + isize::from(size),
+      Op::StorePair {
+         base: RBP,
+         offset,
+         size,
+         ..
+      } => offset < slot + 8 && slot < offset + 2 * isize::from(size),
+      Op::Offset {
+         base: RBP, offset, ..
+      } => offset == slot,
+      _ => false,
+   }
+}
+
+/// The item slot `setter` stores the label in, when it is a `ListItem` label
+/// setter: a short function naming `list_item.rs` in a panic location that
+/// saves the item it gets, takes the address of one field of it, and returns
+/// the `sret` it was handed.
+fn label_slot(ix: &Index<'_>, setter: usize) -> Option<usize> {
+   let func = ix.func(setter).ok()?;
+   if func.size() > MAX_LABEL_SETTER {
+      return None;
+   }
+   let named = func.loads().into_iter().any(|addr| {
+      ix.location_at(addr)
+         .is_some_and(|location| ix.str_of(location.file).ends_with(LIST_ITEM_SOURCE))
+   });
+   if !named {
+      return None;
+   }
+   let steps = func.steps();
+   if !returns_sret(ix, &steps) {
+      return None;
+   }
+   let item = ix.isa.arg(1)?;
+   let saves = steps
+      .iter()
+      .filter_map(|step| {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base,
+               offset,
+               size: 8,
+            } if reg == item => Some((base, offset)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let (base, offset) = one("saved list item", &saves).ok()?;
+   let mut fields = steps
+      .windows(2)
+      .filter_map(|pair| {
+         match (pair[0].op, pair[1].op) {
+            (
+               Op::Load {
+                  reg,
+                  base: from,
+                  offset: at,
+                  size: 8,
+               },
+               Op::Offset {
+                  base: field_of,
+                  offset: field,
+                  ..
+               },
+            ) if from == base && at == offset && field_of == reg => usize::try_from(field).ok(),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   fields.dedup();
+   one("list item label field", &fields).ok()
+}
+
+/// Whether the one `ret` in `steps` returns the `sret` the function got,
+/// kept in a callee-saved register across its calls.
+fn returns_sret(ix: &Index<'_>, steps: &[Step]) -> bool {
+   let rets = steps
+      .iter()
+      .enumerate()
+      .filter(|(_, step)| step.op == Op::Ret)
+      .map(|(at, _)| at)
+      .collect::<Vec<_>>();
+   let Ok(ret) = one("label setter ret", &rets) else {
+      return false;
+   };
+   let sret = ix.isa.sret();
+   let Some(returned) = setter_of(ix, steps, ret, ix.isa.ret()) else {
+      return false;
+   };
+   let Op::Move { src: kept, .. } = steps[returned].op else {
+      return false;
+   };
+   setter_of(ix, steps, returned, kept).is_some_and(|saved| {
+      matches!(steps[saved].op, Op::Move { dst, src } if dst == kept && src == sret)
+   })
 }

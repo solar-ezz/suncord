@@ -496,6 +496,27 @@ pub const LOCATORS: &[Locator] = &[
          ))
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "channel row",
+      families: DESKTOP,
+      run:      |ix| {
+         match channel::channel_row(ix) {
+            Ok(row) => {
+               Ok(format!(
+                  "{} (label call {:#x}, channel [{}+{:#x}], label +{:#x})",
+                  hookable(ix, row.func)?,
+                  row.site,
+                  row.frame,
+                  row.channel,
+                  row.label
+               ))
+            },
+            Err(err) if err == user_panel::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
+      },
+   },
    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
    Locator {
       name:     "channel toolbar",

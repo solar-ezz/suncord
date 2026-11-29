@@ -1757,6 +1757,39 @@ pub fn wrap_with_rows(
    true
 }
 
+/// Replaces the `AnyElement` at `slot` with a row of `start` pieces, it, and
+/// `end` pieces pushed to the far end of the space it sits in, `gap` pixels
+/// apart.
+pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], gap: f32) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   if slot.is_null() || sym.div_push_any.is_none() || sym.str_into_any.is_none() {
+      return false;
+   }
+   let b = Builder { sym };
+   let mut row = b.h_row(gap, false);
+   if !start.is_empty() {
+      row = b.push_div(row, inline_row(&b, start, 13.0));
+   }
+   // SAFETY: takes the element out of `slot`, which is written back before
+   // returning whatever happens.
+   let mut original = unsafe { ptr::read(slot) };
+   if !b.push_any(&mut row, &mut original) {
+      // SAFETY: puts the untouched element back.
+      unsafe { ptr::write(slot, original) };
+      return false;
+   }
+   if !end.is_empty() {
+      let mut spread = b.h_row(gap, true);
+      b.style_div(&mut spread, |s| s.length(s.at.size[0], W_FULL));
+      spread = b.push_div(spread, row);
+      row = b.push_div(spread, inline_row(&b, end, 13.0));
+   }
+   b.write_any(row, slot);
+   true
+}
+
 // ---------------------------------------------------------------------------
 // Sunbird Categorized Native GPUI Settings Page
 // ---------------------------------------------------------------------------

@@ -76,6 +76,8 @@ pub struct RenderedAccessory {
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:    Vec<(&'static str, Option<u32>)>,
+   /// Drawn at the end of a channel row, from `side: "end"`.
+   pub end:      bool,
 }
 
 impl RenderedAccessory {

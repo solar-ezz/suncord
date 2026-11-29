@@ -51,6 +51,8 @@ pub enum Place {
    Members,
    /// After authors' names in message headers.
    Headers,
+   /// Before channel names in the channel list, keyed by channel id.
+   Channels,
 }
 
 impl Place {
@@ -58,6 +60,7 @@ impl Place {
       match self {
          Self::Members => &MEMBERS,
          Self::Headers => &HEADERS,
+         Self::Channels => &CHANNELS,
       }
    }
 }
@@ -73,6 +76,7 @@ pub struct Decorations {
 
 pub static MEMBERS: Decorations = Decorations::new(Place::Members);
 pub static HEADERS: Decorations = Decorations::new(Place::Headers);
+pub static CHANNELS: Decorations = Decorations::new(Place::Channels);
 
 impl Decorations {
    const fn new(place: Place) -> Self {
@@ -101,8 +105,8 @@ impl Decorations {
       }
    }
 
-   /// Stores what the decorations drew for `user_id` and repaints when it
-   /// changed.
+   /// Stores what the decorations drew for `user_id` (a channel id for
+   /// [`Place::Channels`]) and repaints when it changed.
    pub fn set_rendered(&self, user_id: u64, mut items: Vec<RenderedAccessory>) {
       items.sort_by_key(|a| a.priority);
       let changed = self.cache.write().is_ok_and(|mut map| {
@@ -124,6 +128,7 @@ impl Decorations {
          let name = match self.place {
             Place::Members => "sunbird-members",
             Place::Headers => "sunbird-headers",
+            Place::Channels => "sunbird-channels",
          };
          let _ = std::thread::Builder::new()
             .name(name.to_owned())
