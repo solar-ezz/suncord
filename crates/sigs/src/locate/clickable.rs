@@ -147,12 +147,8 @@ fn placement(isa: Isa, func: &Func<'_>) -> Option<(usize, usize)> {
 /// `(offset, bytes)` of the block `new` copies into its return slot.
 fn inner_copy(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
    let (destination, length) = copy_regs(ix.isa)?;
-   // arm64 ELF builds make the copy in an outlined stub.
-   let steps = if ix.image.function_starts.is_none() {
-      new.flat_steps()
-   } else {
-      new.steps()
-   };
+   // arm64 builds make the copy in an outlined stub.
+   let steps = new.flat_steps();
    steps.iter().enumerate().find_map(|(at, step)| {
       let Op::Offset { reg, offset, .. } = step.op else {
          return None;

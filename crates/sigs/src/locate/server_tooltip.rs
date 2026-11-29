@@ -70,14 +70,10 @@ pub fn tooltip(ix: &Index<'_>) -> Found<Tooltip> {
    let site = one("the tooltip render's call to its line", &sites)?;
    let this = ix.isa.slot_arg(0).ok_or("no register for self")?;
    let guild_arg = ix.isa.slot_arg(1).ok_or("no register for the server id")?;
-   // arm64 ELF builds open the render with an outlined stub saving registers,
-   // which is no call that clobbers `self`. Stub steps keep their own
+   // arm64 builds open the render with outlined stubs saving registers,
+   // which are no calls that clobber `self`. Stub steps keep their own
    // addresses, so the steps end at the call rather than at its address.
-   let steps = if ix.image.function_starts.is_none() {
-      render.flat_steps()
-   } else {
-      render.steps()
-   };
+   let steps = render.flat_steps();
    let call = steps
       .iter()
       .position(|step| step.at == site && step.op == Op::Call(line))

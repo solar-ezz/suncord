@@ -73,7 +73,7 @@ const CLIENT_OK: usize = 0;
 static RUNNER: OnceLock<RunnerFn> = OnceLock::new();
 static ORIG_GET: OnceLock<GetFn> = OnceLock::new();
 static ORIG_CLIENT_POLL: OnceLock<ClientPollFn> = OnceLock::new();
-/// The chat bar's client, the account on screen, once it has drawn.
+/// The chat bar's client once it has drawn.
 static ON_SCREEN: AtomicUsize = AtomicUsize::new(0);
 /// Every client seen, each holding one strong count. Every signed-in account
 /// has its own.
@@ -167,18 +167,15 @@ fn keep(arc: usize) {
    }
 }
 
-/// The client of the account in front: the chat bar's once it has drawn,
-/// else the one signed in as Desktop's main account, else the only or newest.
+/// The client of the account in front: the one signed in as Desktop's main
+/// account, which follows account switches before any chat bar draws, else
+/// the chat bar's once it has drawn, else the newest.
 fn client() -> Option<usize> {
-   let on_screen = ON_SCREEN.load(Ordering::Acquire);
-   if on_screen != 0 {
-      return Some(on_screen);
-   }
    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   if let [only] = kept[..] {
-      return Some(only);
-   }
-   main_client(&kept).or_else(|| kept.last().copied())
+   let on_screen = ON_SCREEN.load(Ordering::Acquire);
+   main_client(&kept)
+      .or_else(|| (on_screen != 0).then_some(on_screen))
+      .or_else(|| kept.last().copied())
 }
 
 /// The client in `kept` signed in as Desktop's main account, cached until the
