@@ -307,6 +307,8 @@ type ActionRowFn = unsafe extern "C" fn(
 ) -> *mut RawDiv;
 /// Discord's `alloc_or_oom(align: usize, size: usize) -> *mut u8`.
 type AllocOrOomFn = unsafe extern "C" fn(usize, usize) -> *mut u8;
+#[cfg(windows)]
+type StyleDefaultFn = unsafe extern "C" fn(*mut u8) -> *mut u8;
 
 struct GpuiSymbols {
    caller_loc:       *const c_void,
@@ -328,6 +330,8 @@ struct GpuiSymbols {
    button_new:       ButtonNewFn,
    action_row:       ActionRowFn,
    alloc_or_oom:     AllocOrOomFn,
+   #[cfg(windows)]
+   hover_style:      Option<(usize, StyleDefaultFn)>,
    layout:           GpuiLayout,
 }
 
@@ -600,6 +604,20 @@ pub fn locate(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> boo
    } else {
       arm64_builders(image, ix)
    };
+   #[cfg(windows)]
+   let hover_style = found.as_ref().ok().and_then(|(gpui, layout, _)| {
+      match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
+         Ok(hover) => {
+            // SAFETY: the locator found the constructor with its Win64 return slot first.
+            let init = unsafe { std::mem::transmute::<usize, StyleDefaultFn>(hover.default) };
+            Some((hover.slot, init))
+         },
+         Err(err) => {
+            log::warn!("desktop gpui: {err}, leaving hover styling off");
+            None
+         },
+      }
+   });
    let (
       desktop::Gpui {
          caller_loc,
@@ -653,6 +671,8 @@ pub fn locate(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> boo
          button_new:       std::mem::transmute::<usize, ButtonNewFn>(button_new),
          action_row:       std::mem::transmute::<usize, ActionRowFn>(action_row),
          alloc_or_oom:     std::mem::transmute::<usize, AllocOrOomFn>(alloc_or_oom),
+         #[cfg(windows)]
+         hover_style,
          layout:           found_layout,
       }
    };
@@ -1129,6 +1149,39 @@ pub fn raw_div() -> Option<RawDiv> {
 pub fn style_div(div: &mut RawDiv, f: impl FnOnce(&Style)) {
    if let Some(sym) = SYMBOLS.get() {
       Builder { sym }.style_div(div, f);
+   }
+}
+
+/// Sets a fresh `Div`'s native hover background and gives GPUI a stable ID
+/// to store hover state against. Without the ID, pointer motion won't redraw it.
+#[cfg(windows)]
+#[expect(clippy::cast_ptr_alignment, reason = "the slot uses unaligned reads and writes")]
+pub fn hover_background(div: &mut RawDiv, id: &str, color: [f32; 4]) {
+   let Some(sym) = SYMBOLS.get() else { return };
+   let Some((slot, init)) = sym.hover_style else { return };
+   if !crate::modal::set_div_id(div, id) {
+      return;
+   }
+   // SAFETY: the live Div owns its Interactivity box. The locator bounds the
+   // hover slot in that allocation and resolves the initializer for a
+   // StyleRefinement of this size. The host owns and drops the fresh box.
+   unsafe {
+      let inter = div
+         .as_mut_ptr()
+         .add(sym.layout.div.interactivity)
+         .cast::<*mut u8>()
+         .read_unaligned();
+      if inter.is_null() {
+         return;
+      }
+      let slot = inter.add(slot).cast::<*mut u8>();
+      if !slot.read_unaligned().is_null() {
+         return;
+      }
+      let hover = (sym.alloc_or_oom)(8, sym.layout.style.bytes);
+      init(hover);
+      Style { ptr: hover, at: &sym.layout.style }.solid_background(color);
+      slot.write_unaligned(hover);
    }
 }
 
@@ -1729,6 +1782,7 @@ const DESKTOP_FULL: &[&str] = &[
    "desktop-themes",
    "fakenitro",
    "member-count",
+   "read-all",
 ];
 
 const DESKTOP_PARTIAL: &[&str] = &["hide-composer-buttons", "reviewdb"];

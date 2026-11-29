@@ -2495,6 +2495,16 @@ fn div_with_id(msym: &ModalSymbols, mut div: RawDiv, id: &str) -> RawDiv {
    out
 }
 
+/// Assigns a stable GPUI element ID so it can keep interaction state across frames.
+#[cfg(windows)]
+pub fn set_div_id(div: &mut RawDiv, id: &str) -> bool {
+   let Some(symbols) = MODAL_SYM.get() else {
+      return false;
+   };
+   *div = div_with_id(symbols, std::mem::replace(div, RawDiv::zeroed()), id);
+   true
+}
+
 fn make_modal_button(
    id: &str,
    label: &str,

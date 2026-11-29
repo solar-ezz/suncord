@@ -81,6 +81,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`member-count`](plugins/member-count) | Shows how many members a server has, and how many are online, in its tooltip in the server list (Desktop) |
 | [`permissions-viewer`](plugins/permissions-viewer) | Shows someone's roles and permissions on a server and in a channel |
 | [`platform-indicators`](plugins/platform-indicators) | Shows which devices people are online from: desktop, mobile, web or console |
+| [`read-all`](plugins/read-all) | Adds a button under Home in the server list that marks every server as read (Desktop) |
 | [`reviewdb`](plugins/reviewdb) | Adds a ReviewDB tab to user profiles |
 | [`show-timeout-duration`](plugins/show-timeout-duration) | Shows remaining timeout duration beside usernames |
 

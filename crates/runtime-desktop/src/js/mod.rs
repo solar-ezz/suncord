@@ -88,6 +88,8 @@ pub struct Desktop<'js> {
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addComposerButton` presses by id and plugin.
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addServerListButton` presses by id and plugin.
+   pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
    pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
    /// `phoenix.ui.hideCount` holds by id and plugin.
@@ -127,8 +129,8 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 
 /// Drops the accessories, member decorations, server tooltip lines, context
 /// menu actions, open page callbacks, banners, emoji pick handlers, hidden
-/// counts, call idle holds, sidebar collapses, header and composer buttons and
-/// shortcuts `name` registered and redraws Discord without them.
+/// counts, call idle holds, sidebar collapses, header, composer and server list
+/// buttons and shortcuts `name` registered and redraws Discord without them.
 #[expect(clippy::too_many_lines, reason = "one cleanup per kind of registration")]
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -225,6 +227,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       });
 
    ui::unload_composer_buttons(&registry, name);
+   ui::unload_rail_buttons(&registry, name);
 
    registry
       .shortcuts

@@ -1527,6 +1527,10 @@ declare namespace Phoenix {
       /// server the pointer stopped on from one it swept past (not from one it then left).
       isLatest?(guildId: string): boolean;
     };
+    /// A button under Home in the server list, labeled `label`. Desktop only, absent on runtimes
+    /// from before it, and a no-op where the server list could not be hooked. `update` changes the
+    /// label (only `label` is read).
+    addServerListButton?(options: { label: string; onPress(): void }): ButtonRemover;
     /// A row in the message long-press menu, above Delete. The menu closes on press.
     addMessageAction(options: {
       label: string;

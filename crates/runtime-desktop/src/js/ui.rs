@@ -92,6 +92,7 @@ use crate::{
       self,
       Notice,
    },
+   server_list,
    server_tooltip,
    shortcuts,
    sidebar,
@@ -1592,6 +1593,114 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
    });
 }
 
+/// `phoenix.ui.addServerListButton`: a button under Home in the server list.
+/// `update` changes its label until it is removed. Where the server list was
+/// not hooked, it returns a handle that does nothing.
+fn add_server_list_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   use server_list::Button;
+
+   static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
+
+   let label = options.get::<_, String>("label")?;
+   let on_press = options.get::<_, Function<'js>>("onPress")?;
+   if !server_list::ready() || ctx.userdata::<Desktop<'js>>().is_none() {
+      return noop_handle(ctx);
+   }
+   let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
+   // Whether the button is still registered, read before drawing anew.
+   let held = move |ctx: &Ctx<'js>| {
+      ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+         registry
+            .rail_buttons
+            .borrow()
+            .iter()
+            .any(|(known, ..)| *known == id)
+      })
+   };
+
+   // The handle is whole before the button shows, so a failure leaves none.
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      registry
+         .rail_buttons
+         .borrow_mut()
+         .retain(|(known, ..)| *known != id);
+      drop(registry);
+      server_list::remove(&[id]);
+   })?;
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
+            // Read first: a `label` getter may remove the button.
+            let label = patch.get::<_, Option<String>>("label")?;
+            if let Some(label) = label
+               && held(&ctx)
+            {
+               server_list::set(Button { id, label });
+            }
+            Ok(())
+         },
+      )?,
+   )?;
+
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   registry
+      .rail_buttons
+      .borrow_mut()
+      .push((id, plugin.to_owned(), on_press));
+   drop(registry);
+   server_list::set(Button { id, label });
+   Ok(remove)
+}
+
+/// Drops the server list buttons `plugin` added.
+pub fn unload_rail_buttons(registry: &Desktop<'_>, plugin: &str) {
+   let mut gone = Vec::new();
+   registry
+      .rail_buttons
+      .borrow_mut()
+      .retain(|&(id, ref owner, _)| {
+         let held = owner == plugin;
+         if held {
+            gone.push(id);
+         }
+         !held
+      });
+   server_list::remove(&gone);
+}
+
+/// Runs the `onPress` of server list button `id`.
+pub fn press_server_list_button(engine: &Engine, id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .rail_buttons
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == id)
+         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+      drop(registry);
+      let Some((plugin, press)) = found else {
+         return;
+      };
+      if let Err(err) = press.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{plugin}] addServerListButton onPress: {err}");
+      }
+   });
+}
+
 /// `phoenix.ui.addShortcut`: `run` for a letter or digit pressed with Ctrl or
 /// Alt while Discord is focused, which Discord then never sees.
 fn add_shortcut<'js>(
@@ -1935,6 +2044,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "addServerTooltip",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
          add_server_tooltip(&ctx, &tooltip_owner, &options)
+      })?,
+   )?;
+   let rail_owner = plugin.to_owned();
+   ui.set(
+      "addServerListButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_server_list_button(&ctx, &rail_owner, &options)
       })?,
    )?;
 

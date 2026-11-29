@@ -38,6 +38,7 @@ mod ready;
 mod recovery;
 #[cfg(windows)]
 mod restart;
+mod server_list;
 mod server_tooltip;
 mod settings;
 mod shortcuts;
@@ -261,6 +262,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    }
    feature("counts", || counts::install(&image, &ix));
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
+   feature("server_list", || server_list::install(&image, &ix));
    feature("icons", || icons::install(&image));
    feature("composer", || composer::install(&image));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));

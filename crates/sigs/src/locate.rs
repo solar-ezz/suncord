@@ -21,6 +21,8 @@ pub mod dismiss_stack;
 pub mod message;
 pub mod menu;
 #[cfg(desktop_locators)]
+pub mod rail;
+#[cfg(desktop_locators)]
 pub mod ready;
 #[cfg(desktop_locators)]
 pub mod server_tooltip;
@@ -415,6 +417,36 @@ pub const LOCATORS: &[Locator] = &[
             .map(|tally| hookable(ix, tally))
             .collect::<Found<Vec<String>>>()
             .map(|tallies| tallies.join(", "))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server list entry",
+      families: DESKTOP,
+      run:      |ix| {
+         // Without the heights locator, arm64 builds hook neither.
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("none on arm64, where server list buttons stay off".to_owned());
+         }
+         hookable(ix, rail::item(ix)?)
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server list heights",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("none on arm64, where server list buttons stay off".to_owned());
+         }
+         let found = rail::list(ix)?;
+         Ok(format!(
+            "render {}, list at self+{:#x} (borrow +{:#x}), remeasure {:#x}",
+            hookable(ix, found.render)?,
+            found.field,
+            found.borrow,
+            found.remeasure
+         ))
       },
    },
    #[cfg(desktop_locators)]
