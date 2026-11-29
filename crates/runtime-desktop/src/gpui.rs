@@ -1361,8 +1361,48 @@ impl Builder {
    /// Attaches a native GPUI `Interactivity::hover_style` allocated with
    /// Discord's allocator so GPUI applies hover highlights at 60fps and frees
    /// the box cleanly on drop.
-   #[expect(clippy::unused_self, reason = "no-op until DivLayout exposes hover_style")]
-   fn hover_div(&self, _div: &mut RawDiv, _f: impl FnOnce(&Style)) {}
+   #[expect(
+      clippy::cast_ptr_alignment,
+      reason = "read_unaligned/write_unaligned on decoded pointer slot"
+   )]
+   fn hover_div(&self, div: &mut RawDiv, f: impl FnOnce(&Style)) {
+      let Some(hover_off) = self.sym.layout.div.hover_style else {
+         return;
+      };
+      let Some(template) = DEFAULT_STYLE.get() else {
+         return;
+      };
+      let style_bytes = self.sym.layout.style.bytes;
+      if template.len() != style_bytes {
+         return;
+      }
+      // SAFETY: writes a freshly allocated `Box<StyleRefinement>` into an
+      // empty `Interactivity::hover_style` slot.
+      unsafe {
+         let interactivity = div
+            .as_mut_ptr()
+            .add(self.sym.layout.div.interactivity)
+            .cast::<*mut u8>()
+            .read_unaligned();
+         if interactivity.is_null() {
+            return;
+         }
+         let slot = interactivity.add(hover_off).cast::<*mut u8>();
+         if !slot.read_unaligned().is_null() {
+            return;
+         }
+         let boxed = (self.sym.alloc_or_oom)(8, style_bytes);
+         if boxed.is_null() {
+            return;
+         }
+         ptr::copy_nonoverlapping(template.as_ptr(), boxed, style_bytes);
+         f(&Style {
+            ptr: boxed,
+            at:  &self.sym.layout.style,
+         });
+         slot.write_unaligned(boxed);
+      }
+   }
 
    fn v_stack(&self, gap_px: f32) -> RawDiv {
       let d = chain(self.sym.div_flex, self.raw_div());

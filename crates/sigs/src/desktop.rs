@@ -861,6 +861,9 @@ pub struct DivLayout {
    pub children:           usize,
    pub interactivity:      usize,
    pub interactivity_size: usize,
+   /// `Interactivity` offset of `hover_style: Option<Box<StyleRefinement>>`,
+   /// when it decoded.
+   pub hover_style:        Option<usize>,
 }
 
 /// `mana_gpui::components::switch::Switch`.
@@ -1162,11 +1165,32 @@ pub fn gpui_layouts(image: &Image<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
       return Err("Div children or Interactivity sit past the Div".to_owned());
    }
    check("Div::new", gpui.div_new, div_size, &[interactivity])?;
+   // `div_style_mut` loads `base_style: Box<StyleRefinement>` out of
+   // `Interactivity` (`mov rax, [reg + disp32]`). `hover_style` sits 0x50
+   // past it on current GPUI builds (measured against 2026-11 builds, where
+   // `base_style` is at 0x410 of the 0x4e8 struct), so take the slot only
+   // when `base_style` decodes and the slot lands inside `Interactivity`.
+   let hover_style = image.read(gpui.div_style_mut, 0x40).and_then(|code| {
+      let base = code.windows(7).find_map(|w| {
+         if matches!(w[0], 0x48 | 0x49 | 0x4C | 0x4D)
+            && w[1] == 0x8B
+            && (w[2] & 0xC0) == 0x80
+            && (w[2] & 7) != 4
+         {
+            let disp = u32::from_le_bytes([w[3], w[4], w[5], w[6]]) as usize;
+            ((0x100..interactivity_size).contains(&disp)).then_some(disp)
+         } else {
+            None
+         }
+      })?;
+      (base + 0x58 <= interactivity_size).then_some(base + 0x50)
+   });
    let div = DivLayout {
       size: div_size,
       children,
       interactivity,
       interactivity_size,
+      hover_style,
    };
 
    let (on_change, switch_size) = rc_store(function_code(
