@@ -1593,14 +1593,64 @@ impl Image<'_> {
    }
 
    fn find_in(&self, needle: &[u8], keep: impl Fn(&Segment<'_>) -> bool) -> Vec<usize> {
-      self
-         .segments
-         .iter()
-         .filter(|segment| keep(segment))
-         .flat_map(|segment| {
-            memmem::find_iter(&segment.bytes, needle).map(|offset| segment.addr + offset)
-         })
-         .collect()
+      const PARALLEL_THRESHOLD: usize = 16 << 20;
+      const MAX_WORKER_MATCHES: usize = 256;
+      let finder = memmem::Finder::new(needle);
+      let mut out = Vec::new();
+      for segment in self.segments.iter().filter(|segment| keep(segment)) {
+         let bytes = segment.bytes.as_ref();
+         let base = segment.addr;
+         if bytes.len() < PARALLEL_THRESHOLD
+            || needle.is_empty()
+            || needle.len() > 4096
+            || std::thread::available_parallelism().map_or(1, usize::from) == 1
+         {
+            out.extend(finder.find_iter(bytes).map(|offset| base + offset));
+            continue;
+         }
+
+         let split = bytes.len() / 2;
+         let finder = &finder;
+         let first = out.len();
+         let mut matches = [0; MAX_WORKER_MATCHES];
+         let count = std::thread::scope(|scope| {
+            let matches = &mut matches;
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+               let mut count = 0;
+               for offset in finder.find_iter(&bytes[split..]) {
+                  *matches.get_mut(count)? = offset;
+                  count += 1;
+               }
+               Some(count)
+            });
+            out.extend(
+               finder
+                  .find_iter(&bytes[..split + needle.len() - 1])
+                  .map(|offset| base + offset),
+            );
+            worker.ok().and_then(|worker| worker.join().ok()).flatten()
+         });
+
+         // A match crossing the split can shift the right half's non-overlapping
+         // matches. Retry from the last left match's end if needed, or if the
+         // fixed-size worker buffer filled before the scan completed.
+         let next = out[first..]
+            .last()
+            .map_or(split, |last| split.max(last - base + needle.len()));
+         if let Some(matches) = count
+            .map(|count| &matches[..count])
+            .filter(|matches| matches.first().is_none_or(|&offset| split + offset >= next))
+         {
+            out.extend(matches.iter().map(|offset| base + split + offset));
+         } else {
+            out.extend(
+               finder
+                  .find_iter(&bytes[next..])
+                  .map(|offset| base + next + offset),
+            );
+         }
+      }
+      out
    }
 
    #[must_use]
@@ -1963,6 +2013,39 @@ mod tests {
       unsafe { image.write_code(addr, &TWO) }.expect("write_code");
       // SAFETY: the bytes just written.
       assert_eq!(unsafe { call() }, 2);
+   }
+
+   #[test]
+   fn find_in_matches_serial_for_sparse_boundary_and_dense_results() {
+      const LEN: usize = 16 << 20;
+      const BASE: usize = 0x1000;
+      let needle = b"aaa";
+      for run in [0, 5, 1000] {
+         let mut bytes = vec![0; LEN];
+         bytes[1..4].copy_from_slice(needle);
+         bytes[LEN / 2 - 1..LEN / 2 + run].fill(b'a');
+         bytes[LEN - 3..].copy_from_slice(needle);
+         let expected = memmem::find_iter(&bytes, needle)
+            .map(|offset| BASE + offset)
+            .collect::<Vec<_>>();
+         let image = Image {
+            path:            String::new(),
+            format:          Format::MachO,
+            build_id:        None,
+            segments:        vec![Segment {
+               addr:       BASE,
+               bytes:      Cow::Owned(bytes),
+               executable: false,
+               writable:   false,
+            }],
+            eh_frame_hdr:    None,
+            arm_exidx:       None,
+            pdata:           None,
+            pointer_width:   8,
+            function_starts: None,
+         };
+         assert_eq!(image.find_in(needle, |_| true), expected);
+      }
    }
 
    #[test]
