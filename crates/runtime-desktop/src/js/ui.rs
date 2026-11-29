@@ -377,17 +377,18 @@ fn evaluate_decorations_in_ctx<'js>(
    };
    let snapshot: Vec<DesktopMember<'js>> = registry.decorations(place).borrow().clone();
    drop(registry);
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return Vec::new();
-   };
    let key = if place == Place::Channels { "channelId" } else { "userId" };
-   let _ = arg.set(key, user_id.to_string());
 
    let mut out = Vec::new();
    for decoration in &snapshot {
+      // Each render gets its own object, so one changing it can't reach the next.
+      let Ok(arg) = Object::new(ctx.clone()) else {
+         return out;
+      };
+      let _ = arg.set(key, user_id.to_string());
       match decoration
          .render
-         .call::<_, Value<'_>>((arg.clone(),))
+         .call::<_, Value<'_>>((arg,))
          .catch(ctx)
       {
          Ok(val) => {
