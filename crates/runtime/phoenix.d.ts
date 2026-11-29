@@ -1429,6 +1429,31 @@ declare namespace Phoenix {
     /// Buttons side by side.
     | { type: "buttons"; buttons: ProfileAction[] };
 
+  interface UserPanel {
+    /// One line each unless broken with `\n`; text past the panel's width is cut, so wrap
+    /// long text yourself.
+    title: string;
+    subtitle?: string;
+    /// A bar filled to `value` (0 to 1) in the theme's accent color, with `start` and `end`
+    /// under its ends, like a song's elapsed and total time.
+    progress?: { value: number; start?: string; end?: string };
+    buttons?: UserPanelButton[];
+  }
+
+  interface UserPanelButton {
+    label: string;
+    /// SVG source, drawn in Discord's icon color in place of `label`.
+    icon?: string;
+    /// Draws the icon in the theme's accent color, like a toggle that is on.
+    active?: boolean;
+    onPress(): void;
+  }
+
+  interface UserPanelHandle {
+    (): void;
+    update(panel: UserPanel | null): void;
+  }
+
   /// A drawable in Phoenix's resources, like `res://ic_mana_puzzle_piece_plus`.
   type Icon = string;
 
@@ -1661,6 +1686,11 @@ declare namespace Phoenix {
     setDefaultFont?(selection: "discord" | "system" | "imported"): Promise<boolean>;
     /// Relaunches Discord (Android only), and throws if it could not.
     restart?(): void;
+    /// A panel above the account row at the foot of the channel list: `title` over `subtitle`,
+    /// then `buttons` spread across its width. Draw it anew with `update`, or pass `null` to
+    /// hide it until the next `update`. Only Desktop Phoenix on Windows draws it for now;
+    /// elsewhere it does nothing.
+    addUserPanel(panel: UserPanel): UserPanelHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for

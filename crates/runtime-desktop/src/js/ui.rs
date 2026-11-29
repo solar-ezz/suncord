@@ -1552,6 +1552,199 @@ fn composer_icon(icon: Option<String>) -> Option<&'static str> {
       .and_then(|svg| crate::icons::register(&svg))
 }
 
+/// A press of a `phoenix.ui.addUserPanel` button, kept until its panel is
+/// drawn anew, hidden or removed.
+pub struct UserPanelPress<'js> {
+   pub button:   u64,
+   pub panel:    u64,
+   pub plugin:   String,
+   pub on_press: Function<'js>,
+}
+
+/// A panel's text and its buttons' labels, icons and presses, as a plugin
+/// passed them.
+struct PanelSpec<'js> {
+   title:    String,
+   subtitle: String,
+   progress: Option<crate::user_panel::Progress>,
+   buttons:  Vec<ButtonSpec<'js>>,
+}
+
+struct ButtonSpec<'js> {
+   label:    String,
+   icon:     Option<&'static str>,
+   active:   bool,
+   on_press: Function<'js>,
+}
+
+fn read_panel<'js>(panel: &Object<'js>) -> rquickjs::Result<PanelSpec<'js>> {
+   let mut buttons = Vec::new();
+   if let Some(list) = panel.get::<_, Option<Array<'js>>>("buttons")? {
+      for button in list.iter::<Object<'js>>() {
+         let button = button?;
+         buttons.push(ButtonSpec {
+            label:    button.get::<_, String>("label")?,
+            icon:     composer_icon(button.get::<_, Option<String>>("icon")?),
+            active:   button.get::<_, Option<bool>>("active")?.unwrap_or(false),
+            on_press: button.get::<_, Function<'js>>("onPress")?,
+         });
+      }
+   }
+   let progress = match panel.get::<_, Option<Object<'js>>>("progress")? {
+      Some(progress) => {
+         #[expect(clippy::cast_possible_truncation, reason = "a fraction from 0 to 1")]
+         let value = progress.get::<_, f64>("value")?.clamp(0.0, 1.0) as f32;
+         Some(crate::user_panel::Progress {
+            value,
+            start: progress.get::<_, Option<String>>("start")?.unwrap_or_default(),
+            end: progress.get::<_, Option<String>>("end")?.unwrap_or_default(),
+         })
+      },
+      None => None,
+   };
+   Ok(PanelSpec {
+      title: panel.get::<_, String>("title")?,
+      subtitle: panel.get::<_, Option<String>>("subtitle")?.unwrap_or_default(),
+      progress,
+      buttons,
+   })
+}
+
+/// Draws `spec` as panel `id`, replacing its buttons' presses.
+fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSpec<'js>) {
+   static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
+
+   let mut presses = registry.user_panel_buttons.borrow_mut();
+   presses.retain(|press| press.panel != id);
+   let mut buttons = Vec::with_capacity(spec.buttons.len());
+   for spec in spec.buttons {
+      let button = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
+      presses.push(UserPanelPress {
+         button,
+         panel: id,
+         plugin: plugin.to_owned(),
+         on_press: spec.on_press,
+      });
+      buttons.push(crate::user_panel::Button {
+         id:     button,
+         label:  spec.label,
+         icon:   spec.icon,
+         active: spec.active,
+      });
+   }
+   drop(presses);
+   crate::user_panel::set(crate::user_panel::Panel {
+      id,
+      title: spec.title,
+      subtitle: spec.subtitle,
+      progress: spec.progress,
+      buttons,
+   });
+}
+
+/// Takes panel `id` and its presses away.
+fn hide_panel(registry: &Desktop<'_>, id: u64) {
+   registry
+      .user_panel_buttons
+      .borrow_mut()
+      .retain(|press| press.panel != id);
+   crate::user_panel::remove(&[id]);
+}
+
+/// `phoenix.ui.addUserPanel`: a panel above the account row until the
+/// returned remover runs, which `update` redraws (or hides, given `null`).
+fn add_user_panel<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   panel: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_PANEL: AtomicU64 = AtomicU64::new(1);
+
+   let spec = read_panel(panel)?;
+   let id = NEXT_PANEL.fetch_add(1, Ordering::Relaxed);
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      registry.user_panels.borrow_mut().retain(|&(held, _)| held != id);
+      hide_panel(&registry, id);
+   })?;
+   let owner = plugin.to_owned();
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, panel: Value<'js>| -> rquickjs::Result<()> {
+            let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+               return Ok(());
+            };
+            if !registry.user_panels.borrow().iter().any(|&(held, _)| held == id) {
+               return Ok(());
+            }
+            let Some(panel) = panel.as_object() else {
+               hide_panel(&registry, id);
+               return Ok(());
+            };
+            let spec = read_panel(panel)?;
+            // Reading the panel runs its getters, which can remove it.
+            if registry.user_panels.borrow().iter().any(|&(held, _)| held == id) {
+               show_panel(&registry, &owner, id, spec);
+            }
+            Ok(())
+         },
+      )?,
+   )?;
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
+      return Ok(remove);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return Ok(remove);
+   };
+   registry.user_panels.borrow_mut().push((id, plugin.to_owned()));
+   show_panel(&registry, plugin, id, spec);
+   Ok(remove)
+}
+
+/// Runs the press of panel button `id`.
+pub fn press_user_panel_button(engine: &Engine, id: u64) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let found = registry
+         .user_panel_buttons
+         .borrow()
+         .iter()
+         .find(|press| press.button == id)
+         .map(|press| (press.plugin.clone(), press.on_press.clone()));
+      drop(registry);
+      let Some((plugin, press)) = found else {
+         return;
+      };
+      if let Err(err) = press.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{plugin}] addUserPanel onPress: {err}");
+      }
+   });
+}
+
+/// Drops the user panels `plugin` added.
+pub fn unload_user_panels(registry: &Desktop<'_>, plugin: &str) {
+   let mut gone = Vec::new();
+   registry.user_panels.borrow_mut().retain(|(id, owner)| {
+      let held = owner == plugin;
+      if held {
+         gone.push(*id);
+      }
+      !held
+   });
+   registry
+      .user_panel_buttons
+      .borrow_mut()
+      .retain(|press| press.plugin != plugin);
+   crate::user_panel::remove(&gone);
+}
+
 /// Drops the composer buttons `plugin` added.
 pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    let mut gone = Vec::new();
@@ -2018,6 +2211,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "disableCallIdle",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
          disable_call_idle(&ctx, &idle_owner, &name)
+      })?,
+   )?;
+
+   let panel_owner = plugin.to_owned();
+   ui.set(
+      "addUserPanel",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, panel: Object<'js>| {
+         add_user_panel(&ctx, &panel_owner, &panel)
       })?,
    )?;
 

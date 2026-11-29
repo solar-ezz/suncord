@@ -33,6 +33,8 @@ pub mod staff;
 #[cfg(desktop_locators)]
 pub mod sticker;
 #[cfg(desktop_locators)]
+pub mod user_panel;
+#[cfg(desktop_locators)]
 pub mod video;
 
 #[cfg(desktop_locators)]
@@ -354,6 +356,21 @@ pub const LOCATORS: &[Locator] = &[
                found.sibling
             )
          })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "user panel",
+      families: DESKTOP,
+      run:      |ix| {
+         match user_panel::user_panels(ix) {
+            Ok(found) => {
+               hookable(ix, found.render)
+                  .map(|render| format!("render {render}, wrap call {:#x}", found.wrap))
+            },
+            Err(err) if err == user_panel::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
       },
    },
    #[cfg(desktop_locators)]

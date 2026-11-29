@@ -96,6 +96,10 @@ pub struct Desktop<'js> {
    pub hidden_counts:    RefCell<Vec<(u64, String, Count)>>,
    /// `phoenix.ui.disableCallIdle` holds by id and plugin.
    pub idle_off:         RefCell<Vec<(u64, String, Timer)>>,
+   /// `phoenix.ui.addUserPanel` panels by id and plugin.
+   pub user_panels:      RefCell<Vec<(u64, String)>>,
+   /// The presses of those panels' buttons.
+   pub user_panel_buttons: RefCell<Vec<ui::UserPanelPress<'js>>>,
    /// `phoenix.commands.register` commands by lowercase name.
    pub commands:         RefCell<HashMap<String, Registered<'js>>>,
 }
@@ -247,6 +251,8 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    let mut off = registry.idle_off.borrow_mut();
    off.retain(|(_, plugin, _)| plugin != name);
    call_idle::turn_off(off.iter().map(|&(.., timer)| timer));
+
+   ui::unload_user_panels(&registry, name);
 
    commands::unload(&registry, name);
    fonts::unload(name);

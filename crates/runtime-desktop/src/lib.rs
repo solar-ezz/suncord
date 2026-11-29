@@ -47,6 +47,7 @@ mod spotify;
 mod staff;
 mod sticker;
 mod toolbar;
+mod user_panel;
 
 use std::{
    ffi::c_void,
@@ -212,6 +213,7 @@ static PREPARED: Mutex<Option<(Image<'static>, &'static GatewayRegistry)>> = Mut
 /// reading the gateway registry and HTTP vtables once started, so hooks swapped
 /// later from [`start`]'s thread never run. [`start`] picks up what this
 /// hooked.
+#[expect(clippy::too_many_lines, reason = "one line per feature, in install order")]
 pub fn prepare(home: &Path) -> Result<(), Error> {
    use health::{
       critical,
@@ -266,6 +268,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("icons", || icons::install(&image));
    feature("composer", || composer::install(&image));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
+   feature("user_panel", || user_panel::install(&image, &ix));
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
    feature("toolbar", || toolbar::install(&image, &ix));

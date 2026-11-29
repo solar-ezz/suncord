@@ -262,16 +262,25 @@ pub mod buttons {
          .expect("the detour only runs once ORIG_ID is set");
       // SAFETY: forwards `Div::id`'s own arguments.
       let out = unsafe { orig(out, div, id, len) };
-      if IN_BAR.get()
-         && !out.is_null()
-         && !id.is_null()
-         && len == ANCHOR.len()
+      let in_bar = IN_BAR.get();
+      let in_panel = crate::user_panel::inside();
+      if (in_bar || in_panel) && !out.is_null() && !id.is_null() {
          // SAFETY: the id, `len` bytes.
-         && unsafe { std::slice::from_raw_parts(id, len) } == ANCHOR
-      {
-         let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
+         let id = unsafe { std::slice::from_raw_parts(id, len) };
+         if in_bar && id == ANCHOR {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
+         } else if in_panel && id == crate::user_panel::ANCHOR {
+            crate::user_panel::join(out);
+         }
       }
       out
+   }
+
+   /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws
+   /// through too.
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   pub fn ids_hooked() -> bool {
+      ORIG_ID.get().is_some()
    }
 
    /// Lays the emoji button's wrapper out as a row and puts the plugin buttons
