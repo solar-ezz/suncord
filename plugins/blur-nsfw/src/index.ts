@@ -50,10 +50,10 @@ let self: string | null = null;
 
 const isObj = (value: unknown): value is Json => typeof value === "object" && value !== null;
 const str = (value: unknown) => (typeof value === "string" ? value : "");
-// Store keys carry a type prefix like `channel:123`.
+// Store keys are `guild:channel`, each id zero-padded to 20 digits.
 const id = (value: unknown) => {
   const text = String(value ?? "").split(":").pop() ?? "";
-  return /^\d+$/.test(text) ? text : null;
+  return /^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, "") : null;
 };
 
 const urls = (media: Json) => {
@@ -150,14 +150,13 @@ phoenix.discord.me().then((me) => {
   if (me) self = me.id;
 }, (err: unknown) => phoenix.log.warn(`reading the signed-in user: ${String(err)}`));
 
+// Filtered in SQL: `sql` returns at most 10000 rows, fewer than a big account's channels.
 phoenix.stores
-  .sql<{ k: unknown; nsfw: unknown }>(
-    "SELECT k, json_extract(CAST(v AS TEXT), '$.nsfw') AS nsfw FROM channels",
-  )
+  .sql<{ k: unknown }>("SELECT k FROM channels WHERE json_extract(CAST(v AS TEXT), '$.nsfw') = 1")
   .then((rows) => {
     for (const row of rows) {
       const key = id(row.k);
-      if (key && (row.nsfw === 1 || row.nsfw === true)) nsfw.add(key);
+      if (key) nsfw.add(key);
     }
   }, (err: unknown) => phoenix.log.warn(`reading the channel cache: ${String(err)}`));
 
