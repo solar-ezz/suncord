@@ -100,6 +100,16 @@ const spoilerEmbed = (embed: Json) => {
   return changed;
 };
 
+// Discord hides a link's embed, as for a spoilered GIF, when the link sits in `||`.
+// The spaces keep the link itself unchanged, or the runtime reads `url||` as a new
+// link and drops the whole rewrite.
+const spoilerLink = (message: Json, url: string) => {
+  const content = str(message.content);
+  if (!url || !content.includes(url) || content.includes(`|| ${url} ||`)) return false;
+  message.content = content.split(url).join(`|| ${url} ||`);
+  return true;
+};
+
 // Marks the media in `message`, whose channel the caller has checked: a
 // forward's snapshots carry no channel of their own.
 const conceal = (message: Json): boolean => {
@@ -124,6 +134,7 @@ const conceal = (message: Json): boolean => {
       : (settings.includeEmbedVideos && (embed.type === "video" || video || VIDEO.test(str(embed.url)))) ||
         (settings.includeEmbedImages && image);
     if (hide && spoilerEmbed(embed)) changed = true;
+    if (hide && spoilerLink(message, str(embed.url))) changed = true;
   }
   for (const snapshot of Array.isArray(message.message_snapshots) ? message.message_snapshots : []) {
     if (isObj(snapshot) && isObj(snapshot.message) && conceal(snapshot.message)) changed = true;
