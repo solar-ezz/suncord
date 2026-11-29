@@ -1,19 +1,23 @@
-//! Plugin icons after the author's name in message headers
+//! Plugin icons and text after the author's name in message headers
 //! (`phoenix.ui.addMessageHeaderDecoration`) on Desktop Phoenix.
 //!
 //! Headers are Discord's own `Rc<Node>` trees, not GPUI elements. Each display
 //! mode's header row adds the name wrapper with one `child_node` call, found by
 //! [`desktop::message_header`]; those calls are pointed at [`name_detour`],
-//! which adds the decorations' icons as Discord's node SVG leaves right after.
+//! which adds the decorations' icons as Discord's node SVG leaves right after,
+//! and their text as nodes of its own ([`desktop::node_text`]).
 //!
 //! The header only knows the message id, so a worker looks its author up in
 //! Phoenix's message store once per message.
 
 use std::{
+   collections::HashSet,
    ffi::c_void,
    sync::{
       LazyLock,
+      Mutex,
       OnceLock,
+      PoisonError,
       RwLock,
       mpsc,
    },
@@ -28,6 +32,7 @@ use phoenix_sigs::{
 use crate::{
    accessories::{
       self,
+      RenderedAccessory,
       invalidate_discord_windows,
    },
    cache::BoundedCache,
@@ -43,6 +48,18 @@ type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void
 type SvgNewFn = unsafe extern "C" fn(*mut u8, *const u8, usize, f32) -> *mut u8;
 /// `push_svg(node, &leaf) -> node`, moving the leaf into a child.
 type PushSvgFn = unsafe extern "C" fn(*mut c_void, *mut u8) -> *mut c_void;
+/// `node_new() -> node`.
+type NodeNewFn = unsafe extern "C" fn() -> *mut c_void;
+/// `text_color(node, rgba) -> node`.
+type TextColorFn = unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void;
+/// `push_text(node, &text) -> node`, moving the text into a child.
+type PushTextFn = unsafe extern "C" fn(*mut c_void, *const SmolStr) -> *mut c_void;
+/// `typography(node, style) -> node`.
+type TypographyFn = unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void;
+/// `scale(px) -> px`.
+type ScaleFn = unsafe extern "C" fn(f32) -> f32;
+/// `line_height(node, px) -> node`.
+type LineHeightFn = unsafe extern "C" fn(*mut c_void, f32) -> *mut c_void;
 
 /// Room for the leaf, which is 0x38 bytes on builds so far; a larger one turns
 /// the feature off.
@@ -58,8 +75,82 @@ pub struct Symbols {
    svg_new:    SvgNewFn,
    push_svg:   PushSvgFn,
    svg_color:  usize,
+   /// Absent where [`desktop::node_text`] missed, so only icons are drawn.
+   text:       Option<TextFns>,
    /// `[frame+slot]` holds the message id at each site.
    slots:      Vec<usize>,
+}
+
+struct TextFns {
+   new:   NodeNewFn,
+   color: TextColorFn,
+   push:  PushTextFn,
+   /// Absent where [`desktop::name_style`] missed, so text keeps GPUI's font.
+   style: Option<NameStyle>,
+}
+
+/// The name's typography, set on text so it lines up with the name.
+struct NameStyle {
+   typography:  TypographyFn,
+   style:       u32,
+   scale:       ScaleFn,
+   line_height: LineHeightFn,
+   height:      f32,
+}
+
+/// The `SmolStr` Discord keeps node text in, built so it owns nothing: up to
+/// 23 bytes inline after the length byte, longer text as a `&'static str`.
+#[repr(C, align(8))]
+struct SmolStr([u8; 24]);
+
+impl SmolStr {
+   const INLINE: usize = 23;
+   const STATIC: u8 = 0x18;
+   /// Longer text is kept for good, so it is cut to this many bytes, and only
+   /// this many distinct ones are kept before the rest are shortened instead.
+   const MAX: usize = 64;
+   const MAX_KEPT: usize = 2048;
+
+   fn new(text: &str) -> Self {
+      if text.len() <= Self::INLINE {
+         return Self::inline(text);
+      }
+      let text = &text[..text.floor_char_boundary(Self::MAX)];
+      let Some(text) = keep(text, Self::MAX_KEPT) else {
+         let cut = text.floor_char_boundary(Self::INLINE - '…'.len_utf8());
+         return Self::inline(&format!("{}…", &text[..cut]));
+      };
+      let mut raw = [0; 24];
+      raw[0] = Self::STATIC;
+      raw[8..16].copy_from_slice(&text.as_ptr().addr().to_ne_bytes());
+      raw[16..].copy_from_slice(&text.len().to_ne_bytes());
+      Self(raw)
+   }
+
+   fn inline(text: &str) -> Self {
+      let mut raw = [0; 24];
+      raw[0] = u8::try_from(text.len()).unwrap_or(0);
+      raw[1..=text.len()].copy_from_slice(text.as_bytes());
+      Self(raw)
+   }
+}
+
+/// Longer header text, leaked so Discord can borrow it as `&'static str`.
+static KEPT: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+
+/// `text` as `&'static str`, or nothing once `cap` texts are kept.
+fn keep(text: &str, cap: usize) -> Option<&'static str> {
+   let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(&known) = kept.get(text) {
+      return Some(known);
+   }
+   if kept.len() >= cap {
+      return None;
+   }
+   let leaked: &'static str = Box::leak(text.into());
+   kept.insert(leaked);
+   drop(kept);
+   Some(leaked)
 }
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -118,15 +209,42 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
    if svg.size > LEAF_WORDS * 8 {
       return Err(format!("the node SVG leaf is {:#x} bytes", svg.size));
    }
+   let text = crate::located::get("desktop::node_text", || desktop::node_text(image, &header))
+      .inspect_err(|err| log::warn!("desktop headers: {err}, drawing icons only"))
+      .ok();
+   let style = text.and_then(|_| {
+      crate::located::get("desktop::name_style", || {
+         desktop::name_style(image, &header)
+      })
+      .inspect_err(|err| log::warn!("desktop headers: {err}, text keeps the default font"))
+      .ok()
+   });
    // SAFETY: decoded from Discord's own calls with these signatures: two
    // handles; `out`, path and the float size; the handle and the leaf's
-   // address.
+   // address; nothing; a handle and a packed color; a handle and the text's
+   // address; a handle and a style index; a float; a handle and a float.
    let symbols = unsafe {
       Symbols {
          child_node: std::mem::transmute::<usize, ChildNodeFn>(header.child_node),
          svg_new:    std::mem::transmute::<usize, SvgNewFn>(svg.new),
          push_svg:   std::mem::transmute::<usize, PushSvgFn>(svg.push),
          svg_color:  svg.color,
+         text:       text.map(|text| {
+            TextFns {
+               new:   std::mem::transmute::<usize, NodeNewFn>(text.new),
+               color: std::mem::transmute::<usize, TextColorFn>(text.color),
+               push:  std::mem::transmute::<usize, PushTextFn>(text.push),
+               style: style.map(|style| {
+                  NameStyle {
+                     typography:  std::mem::transmute::<usize, TypographyFn>(style.typography),
+                     style:       style.style,
+                     scale:       std::mem::transmute::<usize, ScaleFn>(style.scale),
+                     line_height: std::mem::transmute::<usize, LineHeightFn>(style.line_height),
+                     height:      style.height,
+                  }
+               }),
+            }
+         }),
          slots:      header.sites.iter().map(|site| site.slot).collect(),
       }
    };
@@ -221,30 +339,36 @@ fn resolver() -> &'static mpsc::Sender<u64> {
    })
 }
 
-/// The icons the header decorations drew for `message_id`'s author, queueing
-/// what is unknown.
-fn icons_for_message(message_id: u64) -> Vec<(&'static str, Option<u32>)> {
+/// What the header decorations drew for `message_id`'s author, queueing what
+/// is unknown.
+fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
    if message_id < MIN_SNOWFLAKE {
       return Vec::new();
    }
    author_of(message_id)
       .and_then(|author| HEADERS.lookup(author))
       .unwrap_or_default()
+}
+
+/// The icons the header decorations drew for `message_id`'s author.
+#[cfg(arm64_desktop)]
+fn icons_for_message(message_id: u64) -> Vec<(&'static str, Option<u32>)> {
+   drawn_for_message(message_id)
       .into_iter()
       .flat_map(|item| item.icons)
       .map(|icon| (icon.path(), icon.color))
       .collect()
 }
 
-/// The icons the header decorations drew for the author of the message at
+/// What the header decorations drew for the author of the message at
 /// `frame`, queueing what is unknown.
-fn icons(symbols: &Symbols, site: usize, frame: *const u8) -> Vec<(&'static str, Option<u32>)> {
+fn drawn(symbols: &Symbols, site: usize, frame: *const u8) -> Vec<RenderedAccessory> {
    let Some(&slot) = symbols.slots.get(site) else {
       return Vec::new();
    };
    // SAFETY: the builder keeps the message id at `[frame+slot]` at the call.
    let message_id = unsafe { frame.add(slot).cast::<u64>().read_unaligned() };
-   icons_for_message(message_id)
+   drawn_for_message(message_id)
 }
 
 fn append_icons(
@@ -278,9 +402,48 @@ fn append_icons(
    node
 }
 
-/// `child_node` adding the name wrapper, then the decorations' icons. The
-/// island hands it what the builder's frame slots are addressed from as
-/// `frame`.
+/// Adds `text` to `node` as a node of its own, in the name's typography and
+/// `color` or the header's.
+fn append_text(
+   node: *mut c_void,
+   child_node: ChildNodeFn,
+   fns: &TextFns,
+   text: &str,
+   color: Option<u32>,
+) -> *mut c_void {
+   let text = SmolStr::new(text);
+   // SAFETY: runs on the render thread inside the header builder, where
+   // Discord makes its own nodes; each call takes a live handle and returns
+   // one, and `push_text` moves the 24 bytes of a `SmolStr` that owns nothing.
+   unsafe {
+      let mut piece = (fns.new)();
+      if !piece.is_null()
+         && let Some(name) = &fns.style
+      {
+         piece = (name.typography)(piece, name.style);
+         if !piece.is_null() {
+            piece = (name.line_height)(piece, (name.scale)(name.height));
+         }
+      }
+      if !piece.is_null()
+         && let Some(argb) = color
+      {
+         piece = (fns.color)(piece, accessories::argb_to_rgba(argb));
+      }
+      if !piece.is_null() {
+         piece = (fns.push)(piece, &raw const text);
+      }
+      if piece.is_null() {
+         node
+      } else {
+         child_node(node, piece)
+      }
+   }
+}
+
+/// `child_node` adding the name wrapper, then the decorations' icons, or
+/// their text where they drew none. The island hands it what the builder's
+/// frame slots are addressed from as `frame`.
 unsafe extern "C" fn name_detour<const SITE: usize>(
    node: *mut c_void,
    child: *mut c_void,
@@ -290,20 +453,46 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
       return node;
    };
    // SAFETY: forwards `child_node`'s own arguments.
-   let node = unsafe { (symbols.child_node)(node, child) };
+   let mut node = unsafe { (symbols.child_node)(node, child) };
    if !HEADERS.active() || node.is_null() || frame.is_null() {
       return node;
    }
-   let Ok(icons) = std::panic::catch_unwind(|| icons(symbols, SITE, frame)) else {
+   let Ok(drawn) = std::panic::catch_unwind(|| drawn(symbols, SITE, frame)) else {
       return node;
    };
-   append_icons(
-      node,
-      symbols.svg_new,
-      symbols.push_svg,
-      symbols.svg_color,
-      icons,
-   )
+   // The name keeps its own gap, so only text right after other text needs one.
+   let mut after_text = false;
+   for item in drawn {
+      node = match &symbols.text {
+         Some(fns) if item.icons.is_empty() && !item.text.is_empty() => {
+            let text = if after_text {
+               format!(" {}", item.text)
+            } else {
+               item.text
+            };
+            after_text = true;
+            append_text(node, symbols.child_node, fns, &text, item.color)
+         },
+         _ => {
+            after_text = false;
+            append_icons(
+               node,
+               symbols.svg_new,
+               symbols.push_svg,
+               symbols.svg_color,
+               item
+                  .icons
+                  .into_iter()
+                  .map(|icon| (icon.path(), icon.color))
+                  .collect(),
+            )
+         },
+      };
+      if node.is_null() {
+         break;
+      }
+   }
+   node
 }
 
 /// Message header decorations on macOS arm64
@@ -506,5 +695,33 @@ pub mod arm64 {
          symbols.svg_color,
          icons,
       )
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn smol_str_inlines_short_text_and_borrows_long_text() {
+      let short = SmolStr::new("wumpus");
+      assert_eq!(short.0[0], 6);
+      assert_eq!(&short.0[1..7], b"wumpus");
+      assert!(short.0[7..].iter().all(|&byte| byte == 0));
+
+      let text = "a".repeat(SmolStr::INLINE + 1);
+      let long = SmolStr::new(&text);
+      assert_eq!(long.0[0], SmolStr::STATIC);
+      let len = usize::from_ne_bytes(long.0[16..].try_into().unwrap());
+      let ptr = usize::from_ne_bytes(long.0[8..16].try_into().unwrap()) as *const u8;
+      // SAFETY: the bytes hold an interned `&'static str` of `len` bytes.
+      assert_eq!(
+         unsafe { std::slice::from_raw_parts(ptr, len) },
+         text.as_bytes()
+      );
+
+      let cut = SmolStr::new(&"é".repeat(SmolStr::MAX));
+      let len = usize::from_ne_bytes(cut.0[16..].try_into().unwrap());
+      assert_eq!(len, SmolStr::MAX);
    }
 }

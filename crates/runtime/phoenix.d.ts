@@ -1547,8 +1547,9 @@ declare namespace Phoenix {
       render(ctx: { channelId: string }): Rendered;
     }): Remover;
     /// Icons right after the author's name in message headers. Absent on runtimes from before it.
-    /// Only `icons` are drawn. Like `addMemberDecoration`, it runs once per author and the result
-    /// is kept until `update(userId)`.
+    /// Only `icons` are drawn, except on Desktop Phoenix for Windows and x86-64 Linux, which draw
+    /// `text` in `color` for a result without icons. Like `addMemberDecoration`, it runs once per
+    /// author and the result is kept until `update(userId)`.
     addMessageHeaderDecoration?(options: {
       priority?: number;
       render(ctx: { userId: string }): Rendered;
