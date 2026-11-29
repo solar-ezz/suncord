@@ -623,6 +623,8 @@ unsafe extern "C" {
 /// `NSEvent *(^)(NSEvent *)`: runs a shortcut and swallows its key, or hands
 /// every other key on.
 extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
+   /// `kVK_Escape`.
+   const KVK_ESCAPE: u16 = 0x35;
    // SAFETY: AppKit passes the `NSEvent` being dispatched.
    let (code, flags) = unsafe {
       (
@@ -631,12 +633,17 @@ extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
       )
    };
    let pressed = flags & MODIFIERS;
+   // SAFETY: as above.
+   let repeat = unsafe { send_get_bool(event, sel(c"isARepeat")) };
+   // Unmodified Escape closes an open Sunbird modal or popover instead of
+   // closing Discord's Settings underneath it.
+   if code == KVK_ESCAPE && pressed == 0 && !repeat && crate::handle_escape() {
+      return ptr::null_mut();
+   }
    let Some(shortcut) = SHORTCUTS
       .iter()
       .find(|shortcut| shortcut.modifiers == pressed && code == shortcut.code)
    else {
-      // SAFETY: as above.
-      let repeat = unsafe { send_get_bool(event, sel(c"isARepeat")) };
       return if take_plugin_key(code, pressed, repeat) {
          ptr::null_mut()
       } else {

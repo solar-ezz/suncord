@@ -230,6 +230,25 @@ fn take_shortcut(shortcut: Shortcut) -> bool {
       .is_some_and(|handler| handler(shortcut))
 }
 
+static ESCAPE_HANDLER: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Registers a callback invoked on unmodified Escape key presses.
+///
+/// Returning `true` swallows the key so Discord doesn't close Settings
+/// underneath a Sunbird modal or popover. It runs on Discord's UI thread, so
+/// it must not wait. Only the first handler set counts.
+pub fn set_escape_handler(handler: fn() -> bool) {
+   let _ = ESCAPE_HANDLER.set(handler);
+}
+
+/// Invokes the registered Escape key handler. Returns `true` when a Sunbird
+/// modal or popover consumed the key and the host should swallow it.
+#[cfg(any(windows, target_os = "macos"))]
+#[must_use]
+pub fn handle_escape() -> bool {
+   ESCAPE_HANDLER.get().is_some_and(|f| f())
+}
+
 /// Opens the Sunbird `DevTools` / Runtime Console in the default browser
 /// ([`DEVTOOLS_SHORTCUT`] while Discord Phoenix is focused).
 pub fn open_devtools() {

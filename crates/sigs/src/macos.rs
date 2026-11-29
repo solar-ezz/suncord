@@ -1514,6 +1514,7 @@ fn post_ctor_byte_stores(image: &Image<'_>, ctor: usize, size: usize) -> Vec<(us
 }
 
 /// [`GpuiLayout`] for arm64, from the builders [`crate::locate::gpui::gpui`] found.
+#[expect(clippy::too_many_lines, reason = "one block per decoded struct")]
 pub fn gpui_layouts(image: &Image<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
    // `div_child_div` pushes the child at `self + children`, then copies `self`
    // out through its `x8` copy field by field; the last store is the end.
@@ -1597,6 +1598,24 @@ pub fn gpui_layouts(image: &Image<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
       _ => (layout::SCRATCH_CAP, layout::SCRATCH_CAP),
    };
 
+   // `div_style_mut` loads `base_style: Box<StyleRefinement>` out of
+   // `Interactivity` (`ldr x0, [x8, #base]`). `hover_style` sits 0x50 past
+   // it on current GPUI builds (measured against 2026-11 builds, where
+   // `base_style` is at 0x410 of the 0x4e8 struct), so take the slot only
+   // when `base_style` decodes and the slot lands inside `Interactivity`.
+   let hover_style = flattened(image, gpui.div_style_mut)
+      .iter()
+      .find_map(|insn| match insn {
+         Insn::Load {
+            rt: 0,
+            offset,
+            size: 8,
+            ..
+         } if (0x100..interactivity_size).contains(offset) => Some(*offset),
+         _ => None,
+      })
+      .and_then(|base| (base + 0x58 <= interactivity_size).then_some(base + 0x50));
+
    Ok(GpuiLayout {
       style,
       div: DivLayout {
@@ -1604,6 +1623,7 @@ pub fn gpui_layouts(image: &Image<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
          children,
          interactivity,
          interactivity_size,
+         hover_style,
       },
       switch: SwitchLayout {
          size: switch_size,
