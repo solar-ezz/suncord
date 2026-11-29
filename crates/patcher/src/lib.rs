@@ -11,6 +11,7 @@
 //!   can install.
 
 mod arsc;
+mod brand;
 mod bytes;
 mod dex;
 pub mod frida;
@@ -321,7 +322,11 @@ fn patch_split<'a>(
          continue;
       }
       let name = &record.name;
-      if let Some(dir) = name
+      if prepared.plugins.is_some()
+         && let Some(data) = brand::replacement(name)
+      {
+         replaced[index] = Some(Some(data.to_vec()));
+      } else if let Some(dir) = name
          .strip_suffix(host::LIBRARY)
          .filter(|dir| dir.starts_with("lib/"))
       {
@@ -608,7 +613,11 @@ pub fn merge<'a>(
    let mut added = 0;
    for entry in config_entries.into_iter().flatten() {
       if entry.name.starts_with("res/") && names.insert(entry.name.clone()) {
-         out.push(entry);
+         if let Some(data) = brand::replacement(&entry.name) {
+            out.push(Entry::stored(entry.name.clone(), data)?);
+         } else {
+            out.push(entry);
+         }
          added += 1;
       }
    }

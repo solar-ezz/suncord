@@ -80,6 +80,7 @@ const ICON_RELOAD: &str = "res://ic_mana_puzzle_piece_retry";
 const ICON_UNINSTALL: &str = "res://ic_mana_puzzle_piece_minus";
 const ICON_CONSOLE: &str = "res://ic_mana_angle_brackets";
 const ICON_FILE: &str = "res://ic_mana_image_file_up";
+const ICON_PAINT: &str = "res://ic_mana_paintbrush_thick";
 /// Plugins are named by their index in [`phoenix_runtime::plugins`] as of the
 /// last render, which every install follows with a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,8 @@ enum Press {
    OpenMain,
    OpenConsole,
    OpenInstall,
+   OpenIcons,
+   OpenPhoenixIcons,
    OpenPlugin(usize),
    /// A plugin's code page, and saving what it holds.
    EditCode(usize),
@@ -102,6 +105,7 @@ enum Press {
    Setting(usize, usize),
    /// Option `option` of a plugin's select setting.
    Choose(usize, usize, usize),
+   ChooseIcon(usize),
    /// Apply the pending update in-app (OTA plugins / APK self-updater).
    ApplyUpdate,
    /// The site, to get the update [`crate::update`] found.
@@ -121,6 +125,8 @@ enum PageKind {
    Main,
    Console,
    Install,
+   Icons,
+   PhoenixIcons,
    Plugin(usize),
    Code(usize),
    DiscordUpdate,
@@ -210,41 +216,44 @@ impl Screen {
 }
 
 struct Settings {
-   next_id:        i32,
-   slots:          SlotPool,
+   next_id:          i32,
+   slots:            SlotPool,
    /// Motion words for nodes built since the last batch went out. They run
    /// after the batch attaches those nodes.
-   motion:         Vec<i32>,
-   navigators:     HashSet<i32>,
-   screen:         Option<Screen>,
-   handlers:       HashMap<i32, Press>,
-   plugins:        Vec<PluginInfo>,
-   drafts:         HashMap<Field, String>,
+   motion:           Vec<i32>,
+   navigators:       HashSet<i32>,
+   screen:           Option<Screen>,
+   handlers:         HashMap<i32, Press>,
+   plugins:          Vec<PluginInfo>,
+   drafts:           HashMap<Field, String>,
    /// The line nodes in each console log box, replaced on every refresh.
-   log_rows:       HashMap<i32, Vec<i32>>,
+   log_rows:         HashMap<i32, Vec<i32>>,
    /// A counter for `forceValue`, which the host applies when it changes.
-   force_seq:      i64,
+   force_seq:        i64,
    /// What the last install did, shown on the install page.
-   install_status: Option<(String, i64)>,
+   install_status:   Option<(String, i64)>,
+   /// Discord's own App Icon row in Settings, intercepted for non-Nitro users.
+   discord_icon_row: Option<i32>,
 }
 
 static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
    Mutex::new(Settings {
-      next_id:        FIRST_ID,
-      slots:          SlotPool {
+      next_id:          FIRST_ID,
+      slots:            SlotPool {
          next:  SLOT_END,
          free:  Vec::new(),
          owned: HashMap::new(),
       },
-      motion:         Vec::new(),
-      navigators:     HashSet::new(),
-      screen:         None,
-      handlers:       HashMap::new(),
-      plugins:        Vec::new(),
-      drafts:         HashMap::new(),
-      log_rows:       HashMap::new(),
-      force_seq:      1 << 40,
-      install_status: None,
+      motion:           Vec::new(),
+      navigators:       HashSet::new(),
+      screen:           None,
+      handlers:         HashMap::new(),
+      plugins:          Vec::new(),
+      drafts:           HashMap::new(),
+      log_rows:         HashMap::new(),
+      force_seq:        1 << 40,
+      install_status:   None,
+      discord_icon_row: None,
    })
 });
 

@@ -28,6 +28,7 @@ use crate::{
    bridge::Action,
    settings::{
       Entry,
+      ICON_PAINT,
       ICON_PLUGIN,
       Job,
       Navigator,
@@ -109,6 +110,8 @@ pub fn filter_dispatch(frame: &[u8]) -> Action {
             Some(Job::NavigateTo(
                index.unwrap_or_else(|| state.page_index().saturating_sub(1)),
             ))
+         } else if *event == Prop::PRESS.key() && Some(*node) == state.discord_icon_row {
+            Some(Job::Press(Press::OpenIcons))
          } else if let Some(field) = state.field(*node) {
             if *event == Prop::CHANGE_TEXT.key() {
                text_of(payload).map(|text| Job::Draft(field, text))
@@ -171,8 +174,16 @@ fn text_of(payload: &Value) -> Option<String> {
 
 impl Settings {
    pub(super) fn entry_ops(&mut self) -> (Entry, Vec<Op>) {
-      let row = button_row(TITLE, ICON_PLUGIN, Some(Press::OpenMain), true);
-      let mut section = section("", vec![row]);
+      let sunbird = button_row(TITLE, ICON_PLUGIN, Some(Press::OpenMain), true);
+      let mut rows = vec![sunbird];
+      #[cfg(target_os = "android")]
+      rows.push(button_row(
+         "Launcher icons",
+         ICON_PAINT,
+         Some(Press::OpenPhoenixIcons),
+         true,
+      ));
+      let mut section = section("", rows);
       let mut ops = Vec::new();
       let root = self.build(&mut section, None, &mut ops);
       (
@@ -192,6 +203,13 @@ impl Settings {
             Op::Create { id, kind, props } => {
                if *kind == ViewKind::Navigator {
                   self.navigators.insert(*id);
+               }
+               #[cfg(target_os = "android")]
+               if props.iter().any(|(key, value)| {
+                  *key == Prop::ACCESSIBILITY_ID
+                     && matches!(value, Value::Str(found) if found == "App Icon")
+               }) {
+                  self.discord_icon_row = Some(*id);
                }
                creates.insert(*id, (kind, props));
             },
