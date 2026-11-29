@@ -492,27 +492,60 @@ fn check(
                })
                .map_err(Clone::clone),
          );
+         let header = row
+            .as_ref()
+            .map_err(|_| "needs the message row".to_owned())
+            .and_then(|row| locate::message::message_body(ix, row.func))
+            .and_then(|body| desktop::message_header(image, body.func));
          report(
             "message header",
-            row.as_ref()
-               .map_err(|_| "needs the message row".to_owned())
-               .and_then(|row| locate::message::message_body(ix, row.func))
-               .and_then(|body| desktop::message_header(image, body.func))
-               .map(|header| {
-                  let sites = header
-                     .sites
-                     .iter()
-                     .map(|site| format!("{} [{}+{:#x}]", at(site.site), header.frame, site.slot))
-                     .collect::<Vec<_>>()
-                     .join(", ");
+            header.as_ref().map_err(Clone::clone).map(|header| {
+               let sites = header
+                  .sites
+                  .iter()
+                  .map(|site| format!("{} [{}+{:#x}]", at(site.site), header.frame, site.slot))
+                  .collect::<Vec<_>>()
+                  .join(", ");
+               format!(
+                  "name calls {sites}; child_node {}, svg_new {}, push_svg {}, leaf {:#x} (color \
+                   +{:#x})",
+                  at(header.child_node),
+                  at(header.svg.new),
+                  at(header.svg.push),
+                  header.svg.size,
+                  header.svg.color
+               )
+            }),
+         );
+         report(
+            "header text",
+            header
+               .as_ref()
+               .map_err(|_| "needs the message header".to_owned())
+               .and_then(|header| desktop::node_text(image, header))
+               .map(|text| {
                   format!(
-                     "name calls {sites}; child_node {}, svg_new {}, push_svg {}, leaf {:#x} \
-                      (color +{:#x})",
-                     at(header.child_node),
-                     at(header.svg.new),
-                     at(header.svg.push),
-                     header.svg.size,
-                     header.svg.color
+                     "node_new {}, text_color {}, push_text {}",
+                     at(text.new),
+                     at(text.color),
+                     at(text.push)
+                  )
+               }),
+         );
+         report(
+            "header name style",
+            header
+               .as_ref()
+               .map_err(|_| "needs the message header".to_owned())
+               .and_then(|header| desktop::name_style(image, header))
+               .map(|style| {
+                  format!(
+                     "typography {} style {:#x}, scale {}, line_height {} {}px",
+                     at(style.typography),
+                     style.style,
+                     at(style.scale),
+                     at(style.line_height),
+                     style.height
                   )
                }),
          );

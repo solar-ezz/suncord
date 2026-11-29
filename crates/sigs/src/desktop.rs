@@ -1801,6 +1801,33 @@ pub struct NodeSvg {
    pub size:  usize,
 }
 
+/// Discord's node text: a node of its own, colored, holding a text child.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct NodeText {
+   /// `node_new() -> node`, taking nothing.
+   pub new:   usize,
+   /// `text_color(node, rgba: u32) -> node`, `0xRRGGBBAA` as GPUI's `rgba`.
+   pub color: usize,
+   /// `push_text(node, &text) -> node`, moving a 24-byte `SmolStr` in.
+   pub push:  usize,
+}
+
+/// The typography of the author's name in message headers.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NameStyle {
+   /// `typography(node, style: u32) -> node`, setting the font, size, weight
+   /// and line height of Discord's text style `style`.
+   pub typography:  usize,
+   /// The name's text style, before a setting adds to it for bolder names.
+   pub style:       u32,
+   /// `scale(px: f32) -> f32`, applying Discord's zoom to a size.
+   pub scale:       usize,
+   /// `line_height(node, px: f32) -> node`.
+   pub line_height: usize,
+   /// The name's line height before `scale`, in px.
+   pub height:      f32,
+}
+
 /// A `call child_node` adding the name wrapper to a header row.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HeaderSite {
@@ -2093,6 +2120,220 @@ fn node_svg(image: &Image<'_>, body: usize) -> Found<NodeSvg> {
       color: svg_color,
       size:  leaf_size,
    })
+}
+
+/// Locates [`NodeText`] from the header builders `header` found.
+///
+/// `child_node` wraps its child as tag 0 and pushes it with one call; the text
+/// push wraps its `SmolStr` as tag 1 and pushes it with that same call. Every
+/// node the builders make opens a chain with `node_new`, which reads no
+/// argument, and the timestamp is colored with `text_color`, which converts
+/// the color into a stack slot and sets the node's color from that slot.
+pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
+   let abi = Abi::of(image);
+   let arg0 = reg_name(abi.arg(0));
+   let arg1 = reg_name(abi.arg(1));
+   let push_child = calls_in(image, header.child_node, 0x30)
+      .first()
+      .ok_or("child_node calls nothing")?
+      .1;
+   let reads_child = format!("movups xmm0,[{arg1}]");
+   let tags_text = format!("mov dword ptr [{arg1}],1");
+   let mut pushes = callers(image, push_child)
+      .into_iter()
+      .filter(|&func| {
+         image.read(func, 0x40).is_some_and(|code| {
+            let head = phoenix_hook::x86::disasm(code, func, 12);
+            head.iter().any(|line| line.text == reads_child)
+               && head.iter().any(|line| line.text == tags_text)
+         })
+      })
+      .collect::<Vec<_>>();
+   pushes.sort_unstable();
+   let push = one("node push_text", &pushes)?;
+
+   let builders = header_builders(image, header);
+   let chained = format!("mov {arg0},rax");
+   let mut opens = HashMap::<usize, usize>::new();
+   let mut colors = HashMap::<usize, HashSet<usize>>::new();
+   for &func in &builders {
+      let lines = phoenix_hook::x86::disasm(
+         function_code(image, func, "header builder")?,
+         func,
+         usize::MAX,
+      );
+      for (at, line) in lines.iter().enumerate() {
+         let Some(target) = callee(image, line) else {
+            continue;
+         };
+         if lines.get(at + 1).is_some_and(|next| next.text == chained)
+            && takes_nothing(image, target)
+         {
+            *opens.entry(target).or_default() += 1;
+         }
+         if converts_color(image, target, push_child, &arg0, &arg1) {
+            colors.entry(target).or_default().insert(func);
+         }
+      }
+   }
+   // The builders open more nodes than anything else they chain from.
+   let most = opens.values().copied().max().unwrap_or(0);
+   let news = opens
+      .into_iter()
+      .filter(|&(_, count)| count == most && count >= 2)
+      .map(|(func, _)| func)
+      .collect::<Vec<_>>();
+   let new = one("node_new", &news)?;
+   // Each header colors its timestamp; other colors are set by one builder.
+   let colors = colors
+      .into_iter()
+      .filter(|(_, by)| by.len() == builders.len())
+      .map(|(func, _)| func)
+      .collect::<Vec<_>>();
+   let color = one("node text_color", &colors)?;
+   Ok(NodeText { new, color, push })
+}
+
+/// Locates [`NameStyle`] in the header builders or the calls they make.
+///
+/// The name builder picks its style as `add reg,base; mov arg1,reg; call
+/// typography`, then sets the line height as `movss xmm0,[height]; call
+/// scale; call line_height`.
+pub fn name_style(image: &Image<'_>, header: &MessageHeader) -> Found<NameStyle> {
+   let arg1 = Abi::of(image).arg(1);
+   let mut funcs = header_builders(image, header);
+   for builder in funcs.clone() {
+      let code = function_code(image, builder, "header builder")?;
+      funcs.extend(
+         calls_in(image, builder, code.len())
+            .into_iter()
+            .map(|(_, func)| func),
+      );
+   }
+   funcs.sort_unstable();
+   funcs.dedup();
+   let mut styles = funcs
+      .into_iter()
+      .filter_map(|func| styles_name(image, func, arg1))
+      .collect::<Vec<_>>();
+   styles.sort_by_key(|style| style.typography);
+   styles.dedup();
+   one("name style", &styles)
+}
+
+/// The functions holding the header name calls.
+fn header_builders(image: &Image<'_>, header: &MessageHeader) -> Vec<usize> {
+   let mut builders = header
+      .sites
+      .iter()
+      .filter_map(|site| Some(image.function_bounds(site.site)?.0))
+      .collect::<Vec<_>>();
+   builders.sort_unstable();
+   builders.dedup();
+   builders
+}
+
+/// The [`NameStyle`] `func` sets on a node, if it styles one as a name.
+fn styles_name(image: &Image<'_>, func: usize, arg1: Register) -> Option<NameStyle> {
+   let lines = phoenix_hook::x86::disasm(function_code(image, func, "").ok()?, func, usize::MAX);
+   lines.iter().enumerate().find_map(|(at, line)| {
+      let (reg, base) = line.text.strip_prefix("add ")?.split_once(',')?;
+      let style = hex_disp(base).or_else(|| base.parse().ok())?;
+      let window = &lines[at + 1..lines.len().min(at + 6)];
+      let call = window
+         .iter()
+         .position(|line| line.text.starts_with("call "))?;
+      let moved = window[..call].iter().any(|line| {
+         line
+            .text
+            .strip_prefix("mov ")
+            .and_then(|operands| operands.split_once(','))
+            .is_some_and(|(to, from)| from == reg && names_register(to, arg1))
+      });
+      if reg.contains('[') || !moved || style >= 0x100 {
+         return None;
+      }
+      let typography = callee(image, &window[call])?;
+      let after = &lines[at + 2 + call..lines.len().min(at + 18 + call)];
+      let load = after
+         .iter()
+         .position(|line| line.text.starts_with("movss xmm0,["))?;
+      let height = f32::from_le_bytes(image.read(after[load].target?, 4)?.try_into().ok()?);
+      let scale = callee(image, after.get(load + 1)?)?;
+      let line_height = after[load + 2..]
+         .iter()
+         .find_map(|line| callee(image, line))?;
+      ((8.0..=64.0).contains(&height)).then_some(NameStyle {
+         typography,
+         style: u32::try_from(style).ok()?,
+         scale,
+         line_height,
+         height,
+      })
+   })
+}
+
+/// Whether `func` makes its first call before naming any argument register.
+fn takes_nothing(image: &Image<'_>, func: usize) -> bool {
+   let Some(code) = image.read(func, 0x20) else {
+      return false;
+   };
+   let abi = Abi::of(image);
+   let args = (0..4).map(|index| abi.arg(index)).collect::<Vec<_>>();
+   phoenix_hook::x86::disasm(code, func, 8)
+      .iter()
+      .take_while(|line| !line.text.starts_with("call "))
+      .all(|line| !args.iter().any(|&arg| names_register(&line.text, arg)))
+}
+
+/// Whether `text` names `reg` at any width, like `ecx` for `rcx`.
+fn names_register(text: &str, reg: Register) -> bool {
+   let widths: &[&str] = match reg_name(reg).as_str() {
+      "rcx" => &["rcx", "ecx", "cx", "cl"],
+      "rdx" => &["rdx", "edx", "dx", "dl"],
+      "rsi" => &["rsi", "esi", "si", "sil"],
+      "rdi" => &["rdi", "edi", "di", "dil"],
+      "r8" => &["r8", "r8d", "r8w", "r8b"],
+      "r9" => &["r9", "r9d", "r9w", "r9b"],
+      _ => &[],
+   };
+   text
+      .split(|c: char| !c.is_ascii_alphanumeric())
+      .any(|word| widths.contains(&word))
+}
+
+/// Whether `func` is `lea arg0,[rsp+X]; call; lea arg1,[rsp+X]; ...; call`,
+/// converting its second argument into `[rsp+X]` and setting that on the node
+/// (the child pushes convert their argument the same way, then push it).
+fn converts_color(
+   image: &Image<'_>,
+   func: usize,
+   push_child: usize,
+   arg0: &str,
+   arg1: &str,
+) -> bool {
+   let calls = straight_calls(image, func);
+   if calls.len() != 2 || calls[1].1 == push_child {
+      return false;
+   }
+   let Ok(code) = function_code(image, func, "") else {
+      return false;
+   };
+   let lines = phoenix_hook::x86::disasm(code, func, 16);
+   let slot = |reg: &str, before: usize| {
+      lines
+         .iter()
+         .filter(|line| line.addr < before)
+         .rev()
+         .find_map(|line| slot_of(line.text.strip_prefix(&format!("lea {reg},"))?, "rsp"))
+   };
+   let into = slot(arg0, calls[0].0);
+   into.is_some()
+      && into == slot(arg1, calls[1].0)
+      && lines
+         .iter()
+         .take_while(|line| line.addr < calls[0].0)
+         .all(|line| written(line) != Some(arg1))
 }
 
 /// A bundled icon every build so far draws with `svg().path(..)`, which the
