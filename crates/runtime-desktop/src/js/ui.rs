@@ -57,6 +57,7 @@ use crate::{
       self,
       RenderedAccessory,
    },
+   avatar_viewer,
    call_idle::{
       self,
       Timer,
@@ -2310,6 +2311,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   let unlock_owner = plugin.to_owned();
+   ui.set(
+      "unlockAvatarViewer",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         unlock_avatar_viewer(&ctx, &unlock_owner)
+      })?,
+   )?;
+
    let owner = plugin.to_owned();
    ui.set(
       "addMessageAccessory",
@@ -2781,6 +2790,31 @@ fn disable_call_idle<'js>(
       let mut off = registry.idle_off.borrow_mut();
       off.retain(|&(held, ..)| held != hold);
       call_idle::turn_off(off.iter().map(|&(.., timer)| timer));
+   })
+}
+
+/// `phoenix.ui.unlockAvatarViewer`: avatars open with copy and save while any
+/// plugin holds it. Where the viewer was not hooked, the handle does nothing.
+fn unlock_avatar_viewer<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
+   static NEXT_UNLOCK: AtomicU64 = AtomicU64::new(1);
+
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   if !avatar_viewer::ready() {
+      return noop_handle(ctx);
+   }
+   let hold = NEXT_UNLOCK.fetch_add(1, Ordering::Relaxed);
+   let mut unlocks = registry.avatar_unlocks.borrow_mut();
+   unlocks.push((hold, plugin.to_owned()));
+   avatar_viewer::unlock(true);
+   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+         return;
+      };
+      let mut unlocks = registry.avatar_unlocks.borrow_mut();
+      unlocks.retain(|&(held, _)| held != hold);
+      avatar_viewer::unlock(!unlocks.is_empty());
    })
 }
 

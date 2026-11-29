@@ -84,6 +84,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`read-all`](plugins/read-all) | Adds a button under Home in the server list that marks every server as read (Desktop) |
 | [`reviewdb`](plugins/reviewdb) | Adds a ReviewDB tab to user profiles |
 | [`show-timeout-duration`](plugins/show-timeout-duration) | Shows remaining timeout duration beside usernames |
+| [`view-icons`](plugins/view-icons) | Lets you copy and save avatars opened in the media viewer (Windows) |
 
 **Interface**
 

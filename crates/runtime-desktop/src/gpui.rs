@@ -1865,6 +1865,7 @@ const DESKTOP_FULL: &[&str] = &[
    "fakenitro",
    "member-count",
    "read-all",
+   "view-icons",
 ];
 
 const DESKTOP_PARTIAL: &[&str] = &["hide-composer-buttons", "reviewdb"];

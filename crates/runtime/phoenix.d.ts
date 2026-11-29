@@ -1630,6 +1630,11 @@ declare namespace Phoenix {
     /// guild AFK move and disconnect (`"guildAfk"`) until the returned function runs. Desktop
     /// only.
     disableCallIdle?(timer: "dmCall" | "guildAfk"): Remover;
+    /// Lets avatars opened in the media viewer be copied and saved, with the viewer's menu and
+    /// buttons, the way attachments are, until the returned function runs. It applies to the
+    /// avatars opened from then on. Desktop only, absent on runtimes from before it, and a no-op
+    /// where the viewer could not be hooked (for now everywhere but Windows).
+    unlockAvatarViewer?(): Remover;
     /// Collapses the channel sidebar to the server rail until the returned function runs, the
     /// way Discord's member list toggle hides members. The width the user dragged it to comes
     /// back on restore. Available on Desktop Phoenix builds with a recognized sidebar.

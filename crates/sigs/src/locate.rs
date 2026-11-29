@@ -20,6 +20,8 @@ pub mod dismiss_stack;
 #[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
+pub mod media_viewer;
+#[cfg(desktop_locators)]
 pub mod message;
 pub mod menu;
 #[cfg(desktop_locators)]
@@ -441,6 +443,25 @@ pub const LOCATORS: &[Locator] = &[
             .map(|tally| hookable(ix, tally))
             .collect::<Found<Vec<String>>>()
             .map(|tallies| tallies.join(", "))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "avatar viewer",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
+            return Ok("none off Windows, where avatars stay locked".to_owned());
+         }
+         let found = media_viewer::avatar_viewer(ix)?;
+         Ok(format!(
+            "build {}, items +{:#x}, hide options +{:#x}, copy +{:#x}, save +{:#x}",
+            hookable(ix, found.build)?,
+            found.items,
+            found.hide_options,
+            found.copy,
+            found.save
+         ))
       },
    },
    #[cfg(desktop_locators)]
