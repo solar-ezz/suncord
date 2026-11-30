@@ -81,8 +81,13 @@ type ExtractHeldFn =
    unsafe extern "C" fn(*const RawModifiersChanged, *mut c_void, *mut c_void) -> u64;
 type RecorderOnKeyDownFn = unsafe extern "C" fn(*const RawKeystroke, u64, *mut c_void) -> bool;
 
-static ORIGINAL: OnceLock<OnModifiersChangedFn> = OnceLock::new();
-static TARGETS: OnceLock<(ExtractHeldFn, RecorderOnKeyDownFn)> = OnceLock::new();
+struct HookState {
+   original:     OnModifiersChangedFn,
+   extract_held: ExtractHeldFn,
+   on_key_down:  RecorderOnKeyDownFn,
+}
+
+static HOOK: OnceLock<HookState> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LastModState {
@@ -107,31 +112,34 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 fn install_found(image: &Image<'static>, found: KeyRecorder) {
-   // SAFETY: both addresses were located inside Discord's executable image and
-   // match the C/Rust ABIs verified on macOS arm64 and Linux x86-64.
-   let extract_held = unsafe { std::mem::transmute::<usize, ExtractHeldFn>(found.extract_held) };
-   let on_key_down =
-      unsafe { std::mem::transmute::<usize, RecorderOnKeyDownFn>(found.recorder_on_key_down) };
-   let _ = TARGETS.set((extract_held, on_key_down));
-
    // SAFETY: runs before Discord's threads reach `on_modifiers_changed`, and
    // `on_modifiers_changed_detour` matches its 4-argument ABI.
-   if let Some(original) = unsafe {
+   let Some(original) = (unsafe {
       crate::hook::<OnModifiersChangedFn>(
          image,
          found.on_modifiers_changed,
          on_modifiers_changed_detour as *const () as usize,
          "key recorder",
       )
-   } {
-      let _ = ORIGINAL.set(original);
-      log::info!(
-         "key recorder: hooked ModifiersChanged @ {:#x} (extract_held {:#x}, on_key_down {:#x})",
-         found.on_modifiers_changed,
-         found.extract_held,
-         found.recorder_on_key_down,
-      );
-   }
+   }) else {
+      return;
+   };
+   // SAFETY: both addresses were located inside Discord's executable image and
+   // match the C/Rust ABIs verified on macOS arm64 and Linux x86-64.
+   let extract_held = unsafe { std::mem::transmute::<usize, ExtractHeldFn>(found.extract_held) };
+   let on_key_down =
+      unsafe { std::mem::transmute::<usize, RecorderOnKeyDownFn>(found.recorder_on_key_down) };
+   let _ = HOOK.set(HookState {
+      original,
+      extract_held,
+      on_key_down,
+   });
+   log::info!(
+      "key recorder: hooked ModifiersChanged @ {:#x} (extract_held {:#x}, on_key_down {:#x})",
+      found.on_modifiers_changed,
+      found.extract_held,
+      found.recorder_on_key_down,
+   );
 }
 
 /// Returns `true` when `capslock` toggled without any of the 4 standard
@@ -151,9 +159,9 @@ extern "C" fn on_modifiers_changed_detour(
    window: *mut c_void,
    app: *mut c_void,
 ) {
-   let original = *ORIGINAL.wait();
+   let hook = HOOK.wait();
    // SAFETY: forwards Discord's own arguments to the original handler.
-   unsafe { original(self_ptr, event, window, app) };
+   unsafe { (hook.original)(self_ptr, event, window, app) };
 
    if event.is_null() || app.is_null() {
       return;
@@ -170,16 +178,13 @@ extern "C" fn on_modifiers_changed_detour(
       if !toggled {
          return;
       }
-      let Some(&(extract_held, on_key_down)) = TARGETS.get() else {
-         return;
-      };
       // SAFETY: `event`, `window`, and `app` are live GPUI handles on the UI
       // thread; `keystroke` is a valid borrowed `Keystroke` that `on_key_down`
       // only reads.
       unsafe {
-         let held = extract_held(event, window, app);
+         let held = (hook.extract_held)(event, window, app);
          let keystroke = RawKeystroke::caps_lock(ev.modifiers, ev.function);
-         let _ = on_key_down(&raw const keystroke, held, app);
+         let _ = (hook.on_key_down)(&raw const keystroke, held, app);
       }
    });
 }
