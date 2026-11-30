@@ -1,21 +1,11 @@
 //! The first-launch modal: how the launcher starts Sunbird, saved to
-//! `launcher.conf` however it is closed. A modal hook that installed but never
-//! draws is a silent failure only this notices, so a modal that stays undrawn
-//! hands over to [`crate::recovery`].
+//! `launcher.conf` however it is closed.
 
-use std::{
-   sync::{
-      Arc,
-      atomic::{
-         AtomicBool,
-         AtomicU64,
-         Ordering,
-      },
-   },
-   thread,
-   time::{
-      Duration,
-      Instant,
+use std::sync::{
+   Arc,
+   atomic::{
+      AtomicU64,
+      Ordering,
    },
 };
 
@@ -32,38 +22,11 @@ use crate::{
    },
 };
 
-/// How long Discord's window may take to draw its first frame after start.
-const WINDOW_WAIT: Duration = Duration::from_secs(12);
-/// How long an opened modal may take to reach a frame.
-const RENDER_WAIT: Duration = Duration::from_secs(5);
-
 static PAGE: AtomicU64 = AtomicU64::new(0);
-static ANSWERED: AtomicBool = AtomicBool::new(false);
 
-/// Shows the modal once Discord draws, on a thread of its own.
+/// Queues the modal until Discord's workspace renders it.
 pub fn start() {
-   let _ = thread::Builder::new()
-      .name("sunbird-onboarding".to_owned())
-      .spawn(run);
-}
-
-fn run() {
-   // Without the overlay hook the macOS panel fallback draws it, and nothing
-   // would ever mark the window seen.
-   if modal::hooked() {
-      let deadline = Instant::now() + WINDOW_WAIT;
-      while !modal::window_seen() && Instant::now() < deadline {
-         thread::sleep(Duration::from_millis(100));
-      }
-   }
    open();
-   thread::sleep(RENDER_WAIT);
-   if modal::rendered() || ANSWERED.load(Ordering::Acquire) {
-      return;
-   }
-   modal::close_page(PAGE.load(Ordering::Acquire));
-   crate::health::critical("modal", Err("hook installed but did not render".to_owned()));
-   crate::recovery::start();
 }
 
 fn open() {
@@ -125,8 +88,6 @@ fn spec() -> PageModalSpec {
 fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
    config::update(change);
    if !modal::replace_page(PAGE.load(Ordering::Acquire), spec()) {
-      // An `AppKit` panel can't be rebuilt in place, so it is reopened with
-      // the new state; closing the old one saves it, which is harmless.
       modal::close_page(PAGE.load(Ordering::Acquire));
       open();
    }
@@ -134,6 +95,5 @@ fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
 
 /// Saves the toggles with `onboarded` set, so the modal never returns.
 fn finish() {
-   ANSWERED.store(true, Ordering::Release);
    config::save_or_report(config::update(|config| config.onboarded = true));
 }
