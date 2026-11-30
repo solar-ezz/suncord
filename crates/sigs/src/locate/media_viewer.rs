@@ -14,7 +14,6 @@ use crate::{
    index::{
       Func,
       Index,
-      Isa,
       Op,
       Reg,
       Step,
@@ -24,7 +23,9 @@ use crate::{
 
 /// The libdiscord file the `avatar_viewer` op panics in.
 const OPS: &str = "ops/media_viewer.rs";
-/// The avatar item's file name, written as a 4-byte and a 2-byte immediate.
+/// The avatar item's file name. Windows writes it as a 4-byte and a 2-byte
+/// immediate, Linux and macOS copy it from a string literal.
+const AVATAR: &[u8] = b"avatar";
 const AVAT: u64 = 0x7461_7661;
 const AR: u64 = 0x7261;
 /// A field only `ViewerItem` names, and one only `ViewerStart` does.
@@ -46,12 +47,7 @@ pub struct AvatarViewer {
    pub save:         isize,
 }
 
-/// Read on Windows builds only: the offsets come from Win64 code, and other
-/// builds haven't been checked.
 pub fn avatar_viewer(ix: &Index<'_>) -> Found<AvatarViewer> {
-   if ix.isa != (Isa::X86_64 { win64: true }) {
-      return Err("the avatar viewer is only read on Windows builds".to_owned());
-   }
    let [copy, save] = fields(ix, ITEM_FIELD, [ITEM_FIELD, b"can_save"])?;
    let [hide_options] = fields(ix, START_FIELD, [b"hide_media_options"])?;
    if save != copy + 1 {
@@ -60,7 +56,7 @@ pub fn avatar_viewer(ix: &Index<'_>) -> Found<AvatarViewer> {
       ));
    }
    let build = build(ix)?;
-   let items = items(ix, &build.steps(), hide_options)?;
+   let items = items(ix, &build.flat_steps(), hide_options)?;
    crate::locate::entry_hookable(ix, build.start)?;
    Ok(AvatarViewer {
       build: build.start,
@@ -82,7 +78,7 @@ fn build<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
             continue;
          }
          if let Some(func) = ix.function(callee)
-            && names_avatar(&func.steps())
+            && names_avatar(ix, &func.steps())
          {
             found.push(func);
          }
@@ -113,17 +109,23 @@ fn build<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    Ok(build)
 }
 
-/// Whether `steps` write `avatar` as `avat` and then `ar` right after it.
-fn names_avatar(steps: &[Step]) -> bool {
-   steps.windows(2).any(|pair| {
-      matches!(
-         (pair[0].op, pair[1].op),
-         (
-            Op::Store { value: Value::Imm(AVAT), base, offset, size: 4 },
-            Op::Store { value: Value::Imm(AR), base: next, offset: after, size: 2 },
-         ) if next == base && after == offset + 4
-      )
-   })
+/// Whether `steps` write `avatar` as `avat` and then `ar` right after it, or
+/// load the literal to copy it.
+fn names_avatar(ix: &Index<'_>, steps: &[Step]) -> bool {
+   let copied = steps.iter().any(|step| {
+      matches!(step.op, Op::Addr { target, .. }
+         if ix.image.read(target, AVATAR.len()) == Some(AVATAR))
+   });
+   copied
+      || steps.windows(2).any(|pair| {
+         matches!(
+            (pair[0].op, pair[1].op),
+            (
+               Op::Store { value: Value::Imm(AVAT), base, offset, size: 4 },
+               Op::Store { value: Value::Imm(AR), base: next, offset: after, size: 2 },
+            ) if next == base && after == offset + 4
+         )
+      })
 }
 
 /// Where the built `ViewerStart` keeps its items: the field the allocation
@@ -134,15 +136,26 @@ fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
    let covers =
       |offset: isize, size: u8| (offset..offset + isize::from(size)).contains(&hide_options);
    let mut starts = steps.iter().enumerate().filter_map(|(at, step)| {
-      match step.op {
-         Op::Store {
-            value: Value::Imm(_),
-            base,
-            offset,
-            size,
-         } if size <= 2 && covers(offset, size) => Some((at, base)),
-         _ => None,
-      }
+      let Op::Store {
+         value,
+         base,
+         offset,
+         size,
+      } = step.op
+      else {
+         return None;
+      };
+      let immediate = match value {
+         Value::Imm(_) => true,
+         // arm64 has no store of an immediate, so it goes through a register.
+         Value::Reg(reg) => {
+            steps[..at]
+               .iter()
+               .rfind(|step| step.writes & 1 << reg != 0)
+               .is_some_and(|step| matches!(step.op, Op::Imm { .. }))
+         },
+      };
+      (immediate && size <= 2 && covers(offset, size)).then_some((at, base))
    });
    let (flags, start) = match (starts.next(), starts.next()) {
       (Some(start), None) => start,
@@ -152,21 +165,32 @@ fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
    let ret = ix.isa.ret();
    let mut stored = Vec::new();
    for (at, step) in steps.iter().enumerate() {
-      let Op::Store {
-         value: Value::Reg(value),
-         base,
-         offset,
-         size: 8,
-      } = step.op
-      else {
-         continue;
+      let (base, slots) = match step.op {
+         Op::Store {
+            value: Value::Reg(value),
+            base,
+            offset,
+            size: 8,
+         } => (base, [Some((value, offset)), None]),
+         Op::StorePair {
+            values: [first, second],
+            base,
+            offset,
+            size: 8,
+         } => (base, [Some((first, offset)), Some((second, offset + 8))]),
+         _ => continue,
       };
       let (first, last) = (at.min(flags), at.max(flags));
       let kept = steps[first + 1..last]
          .iter()
          .all(|step| step.writes & 1 << start == 0);
-      if base == start && kept && value == ret && fresh(&steps[..at], ret) {
-         stored.push(offset);
+      if base != start || !kept {
+         continue;
+      }
+      for (value, offset) in slots.into_iter().flatten() {
+         if returned(&steps[..at], value, ret) {
+            stored.push(offset);
+         }
       }
    }
    match stored[..] {
@@ -180,16 +204,26 @@ fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
    }
 }
 
-/// Whether `reg` still holds what the last call in `before` returned.
-fn fresh(before: &[Step], reg: Reg) -> bool {
-   before
-      .iter()
-      .rposition(|step| matches!(step.op, Op::Call(_)))
-      .is_some_and(|call| {
-         before[call + 1..]
-            .iter()
-            .all(|step| step.writes & 1 << reg == 0)
-      })
+/// Whether `reg` holds what a call in `before` returned in `ret`, directly or
+/// through moves. A register other than `ret` that a call leaves alone is one
+/// the callee saves.
+fn returned(before: &[Step], mut reg: Reg, ret: Reg) -> bool {
+   for step in before.iter().rev() {
+      if matches!(step.op, Op::Call(_)) && reg == ret {
+         return true;
+      }
+      if step.writes & 1 << reg == 0 {
+         continue;
+      }
+      let Op::Move { dst, src } = step.op else {
+         return false;
+      };
+      if dst != reg {
+         return false;
+      }
+      reg = src;
+   }
+   false
 }
 
 /// The offsets the `Serialize` loading `anchor` passes with each of `names`:

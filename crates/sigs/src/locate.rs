@@ -450,9 +450,6 @@ pub const LOCATORS: &[Locator] = &[
       name:     "avatar viewer",
       families: DESKTOP,
       run:      |ix| {
-         if ix.isa != (crate::index::Isa::X86_64 { win64: true }) {
-            return Ok("none off Windows, where avatars stay locked".to_owned());
-         }
          let found = media_viewer::avatar_viewer(ix)?;
          Ok(format!(
             "build {}, items +{:#x}, hide options +{:#x}, copy +{:#x}, save +{:#x}",
