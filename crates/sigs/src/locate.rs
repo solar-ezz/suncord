@@ -42,6 +42,8 @@ pub mod sticker;
 pub mod user_panel;
 #[cfg(desktop_locators)]
 pub mod video;
+#[cfg(desktop_locators)]
+pub mod video_decode;
 
 #[cfg(desktop_locators)]
 pub mod gpui;
@@ -219,6 +221,32 @@ pub const LOCATORS: &[Locator] = &[
             video::video_fallbacks(ix).map(|found| format!("{found:x?}"))
          } else {
             Ok("not a Linux build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video decode hw",
+      families: DESKTOP,
+      // Windows Media Foundation / DXVA H.265 support callback.
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            video_decode::hw_decode_supported(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("not a Windows build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video decode dxva",
+      families: DESKTOP,
+      // Windows DXVA D3D11VideoDecoder H.265 support check.
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            video_decode::dxva_h265_branch(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("not a Windows build".to_owned())
          }
       },
    },
