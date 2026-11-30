@@ -2858,8 +2858,21 @@ fn updates_card_state() -> (String, &'static str, BtnVariant, Action) {
       if !found.plugins.is_empty() {
          let desc = match &found.loader {
             Some(version) => {
+               let updates_loader = phoenix_runtime::platform()
+                  .is_some_and(<dyn phoenix_runtime::Platform>::updates_loader);
+               #[cfg(target_os = "macos")]
+               let loader_installed = crate::macos_loader_is_installed(version);
+               #[cfg(not(target_os = "macos"))]
+               let loader_installed = false;
+               let hint = if loader_installed {
+                  " (restart to apply)"
+               } else if updates_loader {
+                  ""
+               } else {
+                  " (restart to update)"
+               };
                format!(
-                  "Plugin updates ready: {} · Sunbird {version} available (restart to update)",
+                  "Plugin updates ready: {} · Sunbird {version} available{hint}",
                   found.plugins.join(", ")
                )
             },
@@ -2873,6 +2886,23 @@ fn updates_card_state() -> (String, &'static str, BtnVariant, Action) {
          );
       }
       if let Some(version) = found.loader {
+         #[cfg(target_os = "macos")]
+         if crate::macos_loader_path().is_some() {
+            if crate::macos_loader_is_installed(&version) {
+               return (
+                  "Restart Sunbird to apply the installed update.".to_owned(),
+                  "Check for Updates",
+                  BtnVariant::Secondary,
+                  Action::CheckUpdates,
+               );
+            }
+            return (
+               status.unwrap_or_else(|| format!("Sunbird {version} is available.")),
+               "Apply Updates",
+               BtnVariant::Primary,
+               Action::ApplyUpdates,
+            );
+         }
          return (
             format!("Sunbird {version} is available — restart Sunbird to update."),
             "Check for Updates",

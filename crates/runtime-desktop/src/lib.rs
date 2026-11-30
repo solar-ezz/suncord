@@ -1106,6 +1106,20 @@ fn macos_loader_path() -> Option<PathBuf> {
    (path.is_file() && path.with_file_name("version").is_file()).then_some(path)
 }
 
+// Only record successful in-app installs. The launcher's version file can
+// disagree with the loader on disk after a failed replacement.
+#[cfg(target_os = "macos")]
+static INSTALLED_MACOS_UPDATE: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn macos_loader_is_installed(version: &str) -> bool {
+   INSTALLED_MACOS_UPDATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_deref()
+      .is_some_and(|installed| installed >= version)
+}
+
 #[cfg(target_os = "macos")]
 fn update_macos_loader(
    slot: &phoenix_runtime::update::Slot,
@@ -1115,9 +1129,12 @@ fn update_macos_loader(
    use phoenix_runtime::update;
 
    slot.step(format!("Downloading Sunbird {version}..."));
-   recovery::install_loader(version, update)?;
+   let installed = recovery::install_loader(version, update)?;
+   *INSTALLED_MACOS_UPDATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
    let failed_plugins = update::stage_plugins(version, update);
-   Ok(if failed_plugins.is_empty() {
+   let result = if failed_plugins.is_empty() {
       format!("Updated to Sunbird {version}. Restart Sunbird to apply.")
    } else {
       format!(
@@ -1126,6 +1143,13 @@ fn update_macos_loader(
          failed_plugins.len(),
          failed_plugins.join("; ")
       )
+   };
+   Ok(match installed {
+      recovery::LoaderInstall::Complete => result,
+      recovery::LoaderInstall::VersionStampFailed(err) => {
+         log::warn!("loader update: {err}");
+         format!("{result} Could not save the installed version: {err}")
+      },
    })
 }
 
