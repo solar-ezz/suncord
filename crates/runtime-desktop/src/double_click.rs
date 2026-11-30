@@ -99,6 +99,16 @@ pub fn wrap_row(sret: *mut RawAnyElement, message: u64) {
    gpui::write_any(div, sret);
 }
 
+fn live_pending(pending: &mut Option<Pending>, now: Instant) -> Option<&Pending> {
+   if pending
+      .as_ref()
+      .is_some_and(|held| now.saturating_duration_since(held.at) >= PRESS_WINDOW)
+   {
+      *pending = None;
+   }
+   pending.as_ref()
+}
+
 /// The menu item to press on `message`'s menu, when a double click asked for
 /// one just now.
 ///
@@ -106,10 +116,7 @@ pub fn wrap_row(sret: *mut RawAnyElement, message: u64) {
 /// handler wrote to one, so the press carries the click's.
 pub fn take_press(message: u64) -> Option<Press> {
    let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-   if pending
-      .as_ref()
-      .is_none_or(|held| held.message != message || held.at.elapsed() > PRESS_WINDOW)
-   {
+   if live_pending(&mut pending, Instant::now()).is_none_or(|held| held.message != message) {
       return None;
    }
    pending.take().map(|held| {
@@ -136,10 +143,8 @@ pub fn hidden(message: u64) -> bool {
 
 /// Whether a press waits for a menu.
 pub fn pending() -> bool {
-   PENDING
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .is_some()
+   let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+   live_pending(&mut pending, Instant::now()).is_some()
 }
 
 /// The chat pane's Reply and Edit, run straight from a double click with the
@@ -307,4 +312,26 @@ unsafe fn row_press(
       // SAFETY: the event GPUI hands every listener in turn, on this stack.
       unsafe { event.add(BUTTON).write(RIGHT) };
    });
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn pending_press_is_removed_when_its_window_expires() {
+      let now = Instant::now();
+      let mut pending = Some(Pending {
+         message: 42,
+         item:    "reply".to_owned(),
+         at:      now,
+         window:  0,
+         app:     0,
+      });
+      assert!(live_pending(&mut pending, now).is_some_and(|held| held.message == 42));
+      assert!(live_pending(&mut pending, now + PRESS_WINDOW - Duration::from_millis(1)).is_some());
+      assert!(live_pending(&mut pending, now + PRESS_WINDOW).is_none());
+      assert!(pending.is_none());
+      assert!(live_pending(&mut pending, now + PRESS_WINDOW).is_none());
+   }
 }
