@@ -98,14 +98,22 @@ let nicked: Promise<Set<string>> | undefined;
 const nicknamed = () =>
   (nicked ??= phoenix.stores
     .sql<{ user: string }>(`SELECT DISTINCT substr(k, 22) AS user FROM members WHERE ${json("nick")} IS NOT NULL`)
-    .then((rows) => new Set(rows.map(({ user }) => plain(user)))));
+    .then((rows) => new Set(rows.map(({ user }) => plain(user))))
+    .catch((err) => {
+      nicked = undefined;
+      throw err;
+    }));
 
+// Right after the first login the store is not there yet, so a failed read
+// waits for the retries like a user not stored yet.
 async function cached(userId: string) {
-  const [user] = await phoenix.stores.sql<Cached>(
-    `SELECT ${json("username")} AS username, ${json("global_name")} AS global_name FROM users WHERE k = ? LIMIT 1`,
-    pad(userId),
-  );
-  return user;
+  const rows = await phoenix.stores
+    .sql<Cached>(
+      `SELECT ${json("username")} AS username, ${json("global_name")} AS global_name FROM users WHERE k = ? LIMIT 1`,
+      pad(userId),
+    )
+    .catch(() => []);
+  return rows[0];
 }
 
 async function load(userId: string) {
