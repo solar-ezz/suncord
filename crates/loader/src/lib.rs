@@ -109,7 +109,8 @@ extern "C" fn init() {
 fn desktop() {
    logging();
    if env::var_os("SUNBIRD_GATE_ONLY").is_some() {
-      match panic::catch_unwind(AssertUnwindSafe(phoenix_runtime_desktop::open_gate_only)) {
+      let gate_only = || phoenix_runtime_desktop::open_gate_only(&home());
+      match panic::catch_unwind(AssertUnwindSafe(gate_only)) {
          Ok(Ok(())) => log::info!("SUNBIRD_GATE_ONLY: only the access gate is open"),
          Ok(Err(err)) => log::error!("phoenix could not open the access gate: {err}"),
          Err(_) => log::error!("phoenix panicked while opening the access gate"),

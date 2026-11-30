@@ -75,6 +75,13 @@ impl Isa {
       if matches!(self, Self::Aarch64) { self.arg(index) } else { self.arg(index + 1) }
    }
 
+   /// The register that reads as zero where an instruction takes a value:
+   /// `xzr` on arm64, whose number is `sp`'s as a base.
+   #[must_use]
+   pub const fn zero(self) -> Option<Reg> {
+      if matches!(self, Self::Aarch64) { Some(31) } else { None }
+   }
+
    /// The stack pointer.
    #[must_use]
    pub const fn sp(self) -> Reg {
@@ -580,6 +587,9 @@ fn x86(image: &Image<'_>, code: &[u8], ip: usize, limit: usize) -> Vec<Step> {
 fn aarch64(code: &[u8], pc: usize) -> Vec<Step> {
    // The last `adrp` each register got, by step index, and its page.
    let mut pages = [(usize::MAX, 0usize); 32];
+   // The constant each register holds since its last write, for the `movk`s
+   // building a wider one on top of a `mov`.
+   let mut held = [None::<u64>; 32];
    let mut steps = Vec::with_capacity(code.len() / 4);
    let words = code.as_chunks::<4>().0;
    for (index, (at, insn)) in arm64::decode_all(code, pc).enumerate() {
@@ -667,6 +677,14 @@ fn aarch64(code: &[u8], pc: usize) -> Vec<Step> {
                value: imm,
             }
          },
+         Insn::MovK { rd, imm, shift, .. } => {
+            held[usize::from(rd)].map_or(Op::Other, |value| {
+               Op::Imm {
+                  reg:   rd,
+                  value: value & !(0xFFFF << shift) | u64::from(imm) << shift,
+               }
+            })
+         },
          Insn::MovN { rd, imm, wide } => {
             Op::Imm {
                reg:   rd,
@@ -714,14 +732,25 @@ fn aarch64(code: &[u8], pc: usize) -> Vec<Step> {
          },
          _ => Op::Other,
       };
+      let writes = words
+         .get(index)
+         .map_or(0, |&word| arm64_writes(u32::from_le_bytes(word)));
+      for (reg, value) in held.iter_mut().enumerate() {
+         if writes & 1 << reg != 0 {
+            *value = None;
+         }
+      }
+      if let Op::Imm { reg, value } = op
+         && let Some(slot) = held.get_mut(usize::from(reg))
+      {
+         *slot = Some(value);
+      }
       steps.push(Step {
          at,
          len: 4,
          op,
          writeback,
-         writes: words
-            .get(index)
-            .map_or(0, |&word| arm64_writes(u32::from_le_bytes(word))),
+         writes,
          native: Native::Arm64(insn),
       });
    }

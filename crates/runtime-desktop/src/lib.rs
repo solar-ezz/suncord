@@ -232,6 +232,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
+   match config::read(home) {
+      Some(config) if config.patch_build_expiry => {
+         feature("build_expiry", || remove_build_expiry(&image, &ix));
+      },
+      Some(_) => {},
+      None => log::warn!(
+         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
+      ),
+   }
    settings::install(&image, &ix);
    critical(
       "gpui",
@@ -336,12 +345,21 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 }
 
 /// Opens the access gate for testing Discord without the plugin runtime.
-pub fn open_gate_only() -> Result<(), Error> {
+pub fn open_gate_only(home: &Path) -> Result<(), Error> {
    phoenix_runtime::set_platform(&Desktop);
    let image = phoenix_runtime::target()?;
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
+   match config::read(home) {
+      Some(config) if config.patch_build_expiry => {
+         remove_build_expiry(&image, &ix);
+      },
+      Some(_) => {},
+      None => log::warn!(
+         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
+      ),
+   }
    #[cfg(windows)]
    restart::install(&image);
    Ok(())
@@ -519,6 +537,33 @@ fn open_notification_gate(image: &Image<'static>) {
    match unsafe { image.write_code(gate, decline) } {
       Ok(()) => log::info!("notification gate: open"),
       Err(err) => log::error!("notification gate: {err}"),
+   }
+}
+
+/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
+/// past its 14-day window keeps connecting instead of dropping the gateway
+/// and blocking on "Build expired".
+fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let found = match crate::located::get("build_expiry::state", || {
+      phoenix_sigs::locate::build_expiry::state(ix)
+   }) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("build expiry: {err}, leaving it");
+         return;
+      },
+   };
+   // The function's own "not expiring" tail, which reads nothing relative to
+   // where it runs.
+   let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
+      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
+      return;
+   };
+   // SAFETY: Discord's own code, written from `DllMain` or the constructor
+   // before it runs.
+   match unsafe { image.write_code(found.state, &never) } {
+      Ok(()) => log::info!("build expiry: off"),
+      Err(err) => log::error!("build expiry: {err}"),
    }
 }
 

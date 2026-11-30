@@ -4,6 +4,8 @@
 #[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
+pub mod build_expiry;
+#[cfg(desktop_locators)]
 pub mod channel;
 #[cfg(desktop_locators)]
 pub mod chat;
@@ -113,6 +115,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "access gate",
       families: DESKTOP,
       run:      |ix| access_gate(ix).map(|func| format!("{func:?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "build expiry",
+      families: DESKTOP,
+      run:      |ix| build_expiry::state(ix).map(|found| format!("{found:x?}")),
    },
    Locator {
       name:     "media fetch",
