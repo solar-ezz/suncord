@@ -588,6 +588,26 @@ mod windows {
          let _ = crate::shortcuts::sync(local, &launcher, false);
       }
       let dll = home.join("phoenix.dll");
+      let stamp = home.join("version.txt");
+      let sibling = me.with_file_name("phoenix.dll");
+      if copied && sibling.is_file() && is_loader(&sibling) {
+         let fresh = home.join(format!("phoenix.dll.{}.new", std::process::id()));
+         fs::copy(&sibling, &fresh).context("copying local phoenix.dll")?;
+         if let Err(err) = replace(&dll, &fresh) {
+            let _ = fs::remove_file(&fresh);
+            if !dll.is_file() {
+               misstep::bail!("installing local phoenix.dll failed: {err}");
+            }
+         } else {
+            fs::write(&stamp, "local")?;
+         }
+         return Ok(Some(dll));
+      }
+      if dll.is_file()
+         && fs::read_to_string(&stamp).is_ok_and(|have| have.trim() == "local")
+      {
+         return Ok(Some(dll));
+      }
       let auto = auto_update(local);
       // A missing DLL is always downloaded, whatever the setting says.
       if dll.is_file() && !auto {

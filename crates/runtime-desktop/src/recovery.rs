@@ -193,7 +193,10 @@ pub fn update_launcher(crcs: &BTreeMap<String, u32>) -> Result<bool, String> {
    let home = loader
       .parent()
       .ok_or("the loader path has no parent directory")?;
-   if !home.join(STAMP).is_file() {
+   let stamp = home.join(STAMP);
+   if !stamp.is_file()
+      || std::fs::read_to_string(&stamp).is_ok_and(|have| have.trim() == "local")
+   {
       return Ok(false);
    }
    let launcher = phoenix_ui_desktop::launcher().ok_or("the Sunbird launcher is not installed")?;
