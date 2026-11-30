@@ -47,6 +47,26 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo +stable-x86_64-pc-windows-msvc build --locked --release -p phoenix-loader -p phoenix-inject
 
+  wit:
+    name: WIT Compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          [ -n "$BASE" ] || { echo "::notice::no base commit, skipped"; exit 0; }
+          git fetch --depth=1 origin "$BASE"
+          mkdir released
+          if ! git archive "$BASE" wit | tar -x -C released; then
+            echo "::notice::main has no wit/ yet, skipped"
+            exit 0
+          fi
+          nix develop --command cargo run --locked -p plugin-pack -- wit-check released/wit wit
+
   actions:
     name: Actions Lint
     uses: manic-systems/workflows/.github/workflows/actions-lint.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2.3.4
@@ -58,6 +78,7 @@ jobs:
       - checks
       - ios
       - windows
+      - wit
       - actions
     runs-on: ubuntu-latest
     steps:
