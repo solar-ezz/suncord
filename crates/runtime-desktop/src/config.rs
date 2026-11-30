@@ -94,6 +94,10 @@ pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
 /// frame.
 static CURRENT: Mutex<Option<LauncherConfig>> = Mutex::new(None);
 
+/// The aside-and-move in [`save`], so concurrent toggles cannot rename each
+/// other's file away.
+static SAVE: Mutex<()> = Mutex::new(());
+
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
    *CURRENT
@@ -118,7 +122,17 @@ pub fn update(change: impl FnOnce(&mut LauncherConfig)) -> LauncherConfig {
 pub fn save(config: LauncherConfig) -> Result<(), String> {
    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(config);
    let path = path().ok_or("the runtime has not started")?;
-   std::fs::write(&path, config.render()).map_err(|err| format!("{}: {err}", path.display()))?;
+   // Each settings toggle saves on its own thread, so the aside-and-move is
+   // serialized; unserialized, one rename can move the file out from under
+   // the other save.
+   let writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+   // Written aside and moved, so a crash mid-write never leaves a partial
+   // config a next start would read without its keys.
+   let tmp = path.with_extension("conf.tmp");
+   std::fs::write(&tmp, config.render())
+      .and_then(|()| std::fs::rename(&tmp, &path))
+      .map_err(|err| format!("{}: {err}", path.display()))?;
+   drop(writing);
    phoenix_ui_desktop::set_autostart(config.auto_start).map_err(|err| err.to_string())
 }
 
