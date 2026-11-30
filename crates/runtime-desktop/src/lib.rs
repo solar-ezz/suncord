@@ -709,7 +709,15 @@ impl Platform for Desktop {
          Notice::UpdateAvailable(update) => {
             let mut parts = Vec::new();
             if let Some(version) = &update.loader {
-               parts.push(format!("Sunbird {version} (restart to update)"));
+               #[cfg(not(target_os = "macos"))]
+               let hint = "restart to update";
+               #[cfg(target_os = "macos")]
+               let hint = match macos_loader_path() {
+                  Some(_) if macos_loader_is_installed(version) => "restart to apply",
+                  Some(_) => "apply in Sunbird Settings",
+                  None => "restart to update",
+               };
+               parts.push(format!("Sunbird {version} ({hint})"));
             }
             if !update.plugins.is_empty() {
                parts.push(format!("plugins: {}", update.plugins.join(", ")));
