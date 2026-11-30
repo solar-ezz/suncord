@@ -98,15 +98,29 @@ static CURRENT: Mutex<Option<LauncherConfig>> = Mutex::new(None);
 /// other's file away.
 static SAVE: Mutex<()> = Mutex::new(());
 
+/// Set when the config file exists but could not be read, so save refuses to
+/// overwrite a file whose contents were never seen.
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
    *CURRENT
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .get_or_insert_with(|| {
-         path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map_or_else(LauncherConfig::default, |text| LauncherConfig::parse(&text))
+         path().map_or_else(LauncherConfig::default, |path| {
+            match std::fs::read_to_string(&path) {
+               Ok(text) => LauncherConfig::parse(&text),
+               Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                  LauncherConfig::default()
+               },
+               Err(err) => {
+                  log::warn!("launcher.conf could not be read: {err}");
+                  UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+                  LauncherConfig::default()
+               },
+            }
+         })
       })
 }
 
@@ -120,6 +134,9 @@ pub fn update(change: impl FnOnce(&mut LauncherConfig)) -> LauncherConfig {
 
 /// Writes `config` and adds or removes the OS login entry to match it.
 pub fn save(config: LauncherConfig) -> Result<(), String> {
+   if UNREADABLE.load(std::sync::atomic::Ordering::Relaxed) {
+      return Err("launcher.conf could not be read, leaving it untouched".to_owned());
+   }
    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(config);
    let path = path().ok_or("the runtime has not started")?;
    // Each settings toggle saves on its own thread, so the aside-and-move is
