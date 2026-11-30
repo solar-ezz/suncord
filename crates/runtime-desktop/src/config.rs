@@ -11,21 +11,28 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The launcher.conf keys are flags by design; the launchers read them as
+// plain booleans.
+#[expect(clippy::struct_excessive_bools, reason = "the config's keys are all flags")]
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
-   pub onboarded:   bool,
+   pub onboarded:            bool,
    /// The OS starts Sunbird's launcher at login.
-   pub auto_start:  bool,
+   pub auto_start:           bool,
    /// The launcher downloads a newer loader before each start.
-   pub auto_update: bool,
+   pub auto_update:          bool,
+   /// The loader rewrites `build_expiry`'s state so the build never reads
+   /// as expired. On by default; an alpha install outlives its build stamp.
+   pub patch_build_expiry:   bool,
 }
 
 impl Default for LauncherConfig {
    fn default() -> Self {
       Self {
-         onboarded:   false,
-         auto_start:  true,
-         auto_update: true,
+         onboarded:            false,
+         auto_start:           true,
+         auto_update:          true,
+         patch_build_expiry:   true,
       }
    }
 }
@@ -48,6 +55,7 @@ impl LauncherConfig {
             "onboarded" => config.onboarded = value,
             "auto_start" => config.auto_start = value,
             "auto_update" => config.auto_update = value,
+            "patch_build_expiry" => config.patch_build_expiry = value,
             _ => {},
          }
       }
@@ -57,14 +65,29 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       format!(
-         "onboarded={}\nauto_start={}\nauto_update={}\n",
-         self.onboarded, self.auto_start, self.auto_update
+         "onboarded={}\nauto_start={}\nauto_update={}\npatch_build_expiry={}\n",
+         self.onboarded, self.auto_start, self.auto_update, self.patch_build_expiry
       )
    }
 }
 
 fn path() -> Option<PathBuf> {
    phoenix_runtime::state().map(|state| state.home.join("launcher.conf"))
+}
+
+/// The config in `home`, for the startup paths that run before the runtime's
+/// state exists: the defaults when no config exists yet, `None` when one
+/// exists but cannot be read.
+#[cfg(windows)]
+#[must_use]
+pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
+   match std::fs::read_to_string(home.join("launcher.conf")) {
+      Ok(text) => Some(LauncherConfig::parse(&text)),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+         Some(LauncherConfig::default())
+      },
+      Err(_) => None,
+   }
 }
 
 /// The file as last read or written, since the settings page reads it every
@@ -115,15 +138,21 @@ mod tests {
    fn missing_file_means_defaults() {
       assert_eq!(LauncherConfig::parse(""), LauncherConfig::default());
       let defaults = LauncherConfig::default();
-      assert!(!defaults.onboarded && defaults.auto_start && defaults.auto_update);
+      assert!(
+         !defaults.onboarded
+            && defaults.auto_start
+            && defaults.auto_update
+            && defaults.patch_build_expiry
+      );
    }
 
    #[test]
    fn round_trips_and_skips_junk() {
       let config = LauncherConfig {
-         onboarded:   true,
-         auto_start:  false,
-         auto_update: false,
+         onboarded:            true,
+         auto_start:           false,
+         auto_update:          false,
+         patch_build_expiry:   false,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(

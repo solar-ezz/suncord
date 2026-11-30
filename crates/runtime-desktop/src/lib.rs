@@ -232,6 +232,16 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
+   #[cfg(windows)]
+   match config::read(home) {
+      Some(config) if config.patch_build_expiry => {
+         feature("build_expiry", || remove_build_expiry(&image, &ix));
+      },
+      Some(_) => {},
+      None => log::warn!(
+         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
+      ),
+   }
    settings::install(&image, &ix);
    critical(
       "gpui",
@@ -334,12 +344,25 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 }
 
 /// Opens the access gate for testing Discord without the plugin runtime.
-pub fn open_gate_only() -> Result<(), Error> {
+pub fn open_gate_only(home: &Path) -> Result<(), Error> {
+   // The config read below is Windows-only while the stacked PRs land.
+   #[cfg(not(windows))]
+   let _ = home;
    phoenix_runtime::set_platform(&Desktop);
    let image = phoenix_runtime::target()?;
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
+   #[cfg(windows)]
+   match config::read(home) {
+      Some(config) if config.patch_build_expiry => {
+         remove_build_expiry(&image, &ix);
+      },
+      Some(_) => {},
+      None => log::warn!(
+         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
+      ),
+   }
    #[cfg(windows)]
    restart::install(&image);
    Ok(())
@@ -517,6 +540,31 @@ fn open_notification_gate(image: &Image<'static>) {
    match unsafe { image.write_code(gate, decline) } {
       Ok(()) => log::info!("notification gate: open"),
       Err(err) => log::error!("notification gate: {err}"),
+   }
+}
+
+/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
+/// past its 14-day window keeps connecting instead of dropping the gateway
+/// and blocking on "Build expired".
+#[cfg(windows)]
+fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   /// `xor eax, eax; mov [rcx], eax; mov rax, rcx; ret`: the function's own
+   /// no-expiry tail, which returns the "not expiring" tag.
+   const NEVER: [u8; 8] = [0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3];
+   let state = match crate::located::get("locate::build_expiry_state", || {
+      phoenix_sigs::locate::build_expiry::state(ix)
+   }) {
+      Ok(state) => state,
+      Err(err) => {
+         log::warn!("build expiry: {err}, leaving it");
+         return;
+      },
+   };
+   // SAFETY: Discord's own code, written from `DllMain` or the constructor
+   // before it runs.
+   match unsafe { image.write_code(state, &NEVER[..]) } {
+      Ok(()) => log::info!("build expiry: off"),
+      Err(err) => log::error!("build expiry: {err}"),
    }
 }
 
