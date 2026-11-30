@@ -226,6 +226,12 @@ fn record_session(url: &str, headers: &[(String, String)]) {
    });
 }
 
+/// Whether one of Discord's own API requests has carried a session yet.
+#[must_use]
+pub fn signed_in() -> bool {
+   SESSION.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+}
+
 /// Keeps the session of one of Discord's own API requests and runs matching
 /// `phoenix.discord.onRequest` hooks on it, filtered here so other requests
 /// never enter `QuickJS`. Session headers never reach JS.
