@@ -40,6 +40,7 @@ const CURLOPT_USERAGENT: c_int = 10_018;
 const CURLOPT_LOW_SPEED_LIMIT: c_int = 19;
 const CURLOPT_LOW_SPEED_TIME: c_int = 20;
 const CURLOPT_HTTPHEADER: c_int = 10_023;
+const CURLOPT_HEADERDATA: c_int = 10_029;
 const CURLOPT_CUSTOMREQUEST: c_int = 10_036;
 const CURLOPT_NOBODY: c_int = 44;
 const CURLOPT_FOLLOWLOCATION: c_int = 52;
@@ -49,6 +50,7 @@ const CURLOPT_CONNECTTIMEOUT_MS: c_int = 156;
 const CURLOPT_PROTOCOLS: c_int = 181;
 const CURLOPT_REDIR_PROTOCOLS: c_int = 182;
 const CURLOPT_WRITEFUNCTION: c_int = 20_011;
+const CURLOPT_HEADERFUNCTION: c_int = 20_079;
 const CURLOPT_POSTFIELDSIZE_LARGE: c_int = 30_120;
 const CURLINFO_RESPONSE_CODE: c_int = 0x0020_0002;
 
@@ -136,8 +138,42 @@ impl Drop for Headers<'_> {
 }
 
 struct Sink {
+   headers:   Vec<(String, String)>,
    body:      Vec<u8>,
    too_large: bool,
+}
+
+/// curl passes every response's header lines when it follows redirects, each
+/// starting with its status line, so a status line drops the previous hop's.
+extern "C" fn write_header(
+   data: *const c_char,
+   size: usize,
+   count: usize,
+   sink: *mut c_void,
+) -> usize {
+   let len = size.saturating_mul(count);
+   // SAFETY: `sink` is the `Sink` set as `CURLOPT_HEADERDATA` in `send`.
+   let sink = unsafe { &mut *sink.cast::<Sink>() };
+   if len == 0 {
+      return 0;
+   }
+   // SAFETY: curl hands `len` readable bytes at `data`.
+   let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
+   let line = String::from_utf8_lossy(bytes);
+   let line = line.trim_end_matches(['\r', '\n']);
+   if line.starts_with("HTTP/") {
+      sink.headers.clear();
+   } else if line.starts_with([' ', '\t']) {
+      if let Some((_, value)) = sink.headers.last_mut() {
+         value.push(' ');
+         value.push_str(line.trim());
+      }
+   } else if let Some((name, value)) = line.split_once(':') {
+      sink
+         .headers
+         .push((name.trim().to_owned(), value.trim().to_owned()));
+   }
+   len
 }
 
 extern "C" fn write_body(
@@ -228,6 +264,7 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    };
 
    let mut sink = Sink {
+      headers:   Vec::new(),
       body:      Vec::new(),
       too_large: false,
    };
@@ -248,7 +285,10 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       // Never from https down to http, where session headers would go out
       // in the clear, as WinHTTP refuses too.
       set_long(CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS),
-      set_long(CURLOPT_FOLLOWLOCATION, 1),
+      set_long(
+         CURLOPT_FOLLOWLOCATION,
+         c_long::from(request.follow_redirects),
+      ),
       set_long(CURLOPT_MAXREDIRS, 10),
       set_long(CURLOPT_NOSIGNAL, 1),
       set_long(CURLOPT_CONNECTTIMEOUT_MS, c_long::from(TIMEOUT_MS)),
@@ -262,6 +302,11 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
          (write_body as WriteFn) as *const c_void,
       ),
       set_ptr(CURLOPT_WRITEDATA, (&raw mut sink).cast_const().cast()),
+      set_ptr(
+         CURLOPT_HEADERFUNCTION,
+         (write_header as WriteFn) as *const c_void,
+      ),
+      set_ptr(CURLOPT_HEADERDATA, (&raw mut sink).cast_const().cast()),
    ];
    if is_head {
       codes.push(set_long(CURLOPT_NOBODY, 1));
@@ -303,7 +348,8 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       return Err(curl_err(code));
    }
    Ok(Response {
-      status: i32::try_from(status).unwrap_or(0),
-      body:   sink.body,
+      status:  i32::try_from(status).unwrap_or(0),
+      headers: sink.headers,
+      body:    sink.body,
    })
 }

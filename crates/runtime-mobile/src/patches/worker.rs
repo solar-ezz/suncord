@@ -12,6 +12,7 @@ use std::sync::{
 };
 
 use phoenix_runtime::{
+   PageEvent,
    js::Engine,
    store,
 };
@@ -38,6 +39,7 @@ use crate::{
    },
    patches::{
       ContributionId,
+      Draft,
       Outcome,
       Patches,
       Place,
@@ -46,9 +48,11 @@ use crate::{
       aids::message_id,
       banners,
       banners::BannerSpec,
+      double_tap,
       commands,
       emoji,
       menu::{
+         Answer,
          MenuItem,
          SheetBody,
       },
@@ -63,6 +67,8 @@ use crate::{
       patches,
       profile,
       targets::Target,
+      tree,
+      wasm,
    },
 };
 
@@ -116,7 +122,13 @@ pub enum Job {
       title:  Option<String>,
       body:   Option<SheetBody>,
       items:  Vec<MenuItem>,
-      answer: Sender<i32>,
+      answer: Answer,
+   },
+   /// Press wasm action `action` on `message` with its child row `child`.
+   ActionChild {
+      action:  u64,
+      child:   u32,
+      message: String,
    },
    /// Close menu `menu`, answering `index`.
    CloseMenu {
@@ -128,6 +140,22 @@ pub enum Job {
       id:       u32,
       title:    String,
       sections: Vec<PageSection>,
+   },
+   /// Push wasm page `id`, its tree drawn as `root`.
+   OpenTree {
+      id:    u32,
+      title: String,
+      root:  Draft,
+   },
+   /// Draw `root` in place of wasm page `id`'s tree.
+   ReplaceTree {
+      id:   u32,
+      root: Draft,
+   },
+   /// Pass what the user did on wasm page `page` to its plugin.
+   TreeEvent {
+      page:  u32,
+      event: PageEvent,
    },
    /// Pop plugin full-screen page `id`.
    ClosePage(u32),
@@ -143,7 +171,6 @@ pub enum Job {
    Emoji {
       input: i32,
       id:    String,
-      text:  String,
       frame: Vec<u8>,
    },
    /// A press on sticker `id` in the picker, held for the `onStickerPick`
@@ -213,6 +240,8 @@ struct Worker {
    receiver: Mutex<Option<Receiver<Job>>>,
 }
 
+pub const WORKER_THREAD: &str = "phoenix-patches";
+
 pub fn take_jobs() -> Option<Receiver<Job>> {
    WORKER
       .receiver
@@ -254,11 +283,25 @@ pub fn run(job: Job) -> Vec<Op> {
          answer,
       } => patches().open_menu(title.as_deref(), body.as_ref(), items, answer),
       Job::CloseMenu { menu, index } => patches().close_menu(menu, index),
+      Job::ActionChild {
+         action,
+         child,
+         message,
+      } => {
+         phoenix_runtime::wasm_action_press(action, Some(child), &message);
+         Vec::new()
+      },
       Job::OpenPage {
          id,
          title,
          sections,
       } => patches().open_page(id, &title, sections),
+      Job::OpenTree { id, title, root } => pages::open(id, &title, root),
+      Job::ReplaceTree { id, root } => patches().replace_tree(id, root),
+      Job::TreeEvent { page, event } => {
+         tree::event(page, event);
+         Vec::new()
+      },
       Job::ClosePage(id) => pages::close(id),
       Job::PagePress { page, index } => callback(|engine| page_press(engine, page, index)),
       Job::RefreshHidden => patches().reconcile_hidden(),
@@ -273,21 +316,11 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::Evaluated(contribution, place, outcome) => {
          patches().evaluated(contribution, place, outcome)
       },
-      Job::Press(contribution, place) => {
-         let context = press_context(&place);
-         callback(|engine| {
-            ui_press(engine, contribution, &context);
-         })
-      },
+      Job::Press(contribution, place) => press(contribution, &place),
       Job::Suggest => patches().suggested(),
       Job::Pick { input, name } => patches().pick(input, &name),
       Job::Submit { input, text, frame } => commands::submit(input, &text, &frame),
-      Job::Emoji {
-         input,
-         id,
-         text,
-         frame,
-      } => emoji::pick(input, &id, text, &frame),
+      Job::Emoji { input, id, frame } => emoji::pick(input, &id, &frame),
       Job::Sticker { id, frame } => emoji::pick_sticker_press(&id, &frame),
       Job::RefreshPropPatches => patches().refresh_list_patches(),
       Job::UpdateNode { node, props } => vec![Op::Update { id: node, props }],
@@ -308,11 +341,7 @@ pub fn run(job: Job) -> Vec<Op> {
             frame,
          )
       },
-      Job::NodeCreated { watchers, info } => {
-         callback(|engine| {
-            view::node_created(engine, &watchers, &info);
-         })
-      },
+      Job::NodeCreated { watchers, info } => node_created(&watchers, &info),
       Job::ShowBanner(spec) => patches().show_banner(spec),
       Job::FlushBanners => patches().flush_banners(),
       Job::DismissBanner(id) => banners::dismiss(id),
@@ -331,11 +360,29 @@ pub fn run(job: Job) -> Vec<Op> {
    }
 }
 
+fn node_created(watchers: &[u64], info: &NodeInfo) -> Vec<Op> {
+   if watchers.contains(&double_tap::ID) {
+      double_tap::sheet_opened(info);
+   }
+   callback(|engine| view::node_created(engine, watchers, info))
+}
+
 fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
    if let Some(engine) = phoenix_runtime::engine() {
       call(&engine);
    }
    Vec::new()
+}
+
+/// Runs `contribution`'s press in the engine that owns it.
+fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
+   let context = press_context(place);
+   if wasm::press(contribution, context.message.as_deref()) {
+      return Vec::new();
+   }
+   callback(|engine| {
+      ui_press(engine, contribution, &context);
+   })
 }
 
 fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
@@ -346,6 +393,12 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
       .map(|known| known.target);
    if target.is_some_and(Target::decorates) {
       return decorate(contribution, place);
+   }
+   // A wasm tab's page arrives later, when its plugin shows a tree.
+   if let Place::User(Some(user)) = &place
+      && wasm::tab_opened(contribution, user)
+   {
+      return Vec::new();
    }
    // A message action's `visible` decides on the message, so it gets the
    // same context as the press.
@@ -366,8 +419,17 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
          message:         None,
       }
    };
-   let outcome = phoenix_runtime::engine()
-      .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context));
+   let owned = match &place {
+      _ if target == Some(Target::Action) => {
+         wasm::visible(contribution, context.message.as_deref())
+      },
+      Place::Message(id) | Place::User(Some(id)) => wasm::render(contribution, id),
+      _ => None,
+   };
+   let outcome = owned.or_else(|| {
+      phoenix_runtime::engine()
+         .and_then(|engine| ui_evaluate(&engine, contribution, &place, &context))
+   });
    outcome.map_or_else(Vec::new, |outcome| {
       patches().evaluated(contribution, place, outcome)
    })
@@ -394,6 +456,9 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let Some(user) = user else {
       return patches().evaluated(contribution, place, Outcome::Text(None));
    };
+   if let Some(outcome) = wasm::render(contribution, &user) {
+      return patches().evaluated(contribution, place, outcome);
+   }
    let context = UiContext {
       user_id: Some(user),
       ..UiContext::default()
@@ -470,6 +535,10 @@ fn view_event(
    frame: Option<Vec<u8>>,
 ) -> Vec<Op> {
    let context = message_id.map(|id| press_context(&Place::Message(id.to_owned())));
+   let message = context.as_ref().and_then(|context| context.message.as_deref());
+   if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
+      return Vec::new();
+   }
    let consumed = phoenix_runtime::engine().is_some_and(|engine| {
       view::view_event(
          &engine,

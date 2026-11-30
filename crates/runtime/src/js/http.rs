@@ -110,6 +110,7 @@ impl Init {
 pub fn start_fetch<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
+   permissions: Arc<Permissions>,
    url: String,
    init: Option<Object<'js>>,
 ) -> rquickjs::Result<rquickjs::Promise<'js>> {
@@ -123,9 +124,10 @@ pub fn start_fetch<'js>(
       method,
       headers,
       body,
+      follow_redirects: false,
    };
    in_background(ctx, plugin, move || {
-      Settlement::Fetch(fetch::send(&request))
+      Settlement::Fetch(fetch::send_within(request, |url| permissions.fetch(url)))
    })
 }
 
@@ -153,12 +155,17 @@ fn allow(
    method: &str,
    path: &str,
 ) -> rquickjs::Result<()> {
-   if permissions.allows(Permission::DiscordWrite) {
+   let needs = if method == "GET" {
+      Permission::DiscordRead
+   } else {
+      Permission::DiscordWrite
+   };
+   if permissions.allows(needs) {
       return Ok(());
    }
    Err(Exception::throw_message(
       ctx,
-      &format!("{method} {path}: add discord to the plugin's // @permissions line"),
+      &format!("{method} {path}: add {needs} to the plugin's // @permissions line"),
    ))
 }
 

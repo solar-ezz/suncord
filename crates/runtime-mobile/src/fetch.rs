@@ -29,7 +29,9 @@ use crate::jvm::{
    jni,
    method,
    new_bytes,
+   on_thread_stack,
    read_bytes,
+   read_string,
    signature,
    take_exception,
 };
@@ -45,6 +47,10 @@ const CHUNK: i32 = 64 << 10;
 /// Runs on a worker thread. The local frame frees every reference this
 /// creates, since the thread never returns to Java to free them.
 pub fn send(request: &Request) -> Result<Response, FetchError> {
+   on_thread_stack(|| send_here(request)).unwrap_or(Err(JniError::NoVm.into()))
+}
+
+fn send_here(request: &Request) -> Result<Response, FetchError> {
    let env = env().ok_or(JniError::NoVm)?;
    // SAFETY: `env` belongs to this thread, and every call below passes
    // references made on it with the argument types its signature names.
@@ -71,6 +77,7 @@ unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, Fetc
       if jni!(env, ExceptionCheck) {
          return Err(java_error(env, url));
       }
+      let headers = read_headers(env, connection, http_class)?;
 
       // Error answers carry their body on a separate stream, which is null
       // when there is none.
@@ -95,8 +102,53 @@ unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, Fetc
       jni!(env, ExceptionClear);
       Ok(Response {
          status,
+         headers,
          body: body?,
       })
+   }
+}
+
+/// Field 0 is the status line, which has no name.
+///
+/// # Safety
+///
+/// `env` is the current thread's `JNIEnv` inside a local frame, and
+/// `connection` a live `HttpURLConnection` of `http_class` with a response.
+unsafe fn read_headers(
+   env: *mut JNIEnv,
+   connection: jobject,
+   http_class: jclass,
+) -> Result<Vec<(String, String)>, FetchError> {
+   // SAFETY: forwarded from the caller.
+   unsafe {
+      let key_at = method(
+         env,
+         http_class,
+         c"getHeaderFieldKey",
+         signature!((int) -> STRING),
+      )?;
+      let value_at = method(
+         env,
+         http_class,
+         c"getHeaderField",
+         signature!((int) -> STRING),
+      )?;
+      let mut headers = Vec::new();
+      for index in 0.. {
+         let args = [jvalue { i: index }];
+         let value = jni!(env, CallObjectMethodA, connection, value_at, args.as_ptr());
+         if value.is_null() {
+            break;
+         }
+         let key = jni!(env, CallObjectMethodA, connection, key_at, args.as_ptr());
+         if let (Some(name), Some(text)) = (read_string(env, key), read_string(env, value)) {
+            headers.push((name, text));
+         }
+         jni!(env, DeleteLocalRef, key);
+         jni!(env, DeleteLocalRef, value);
+      }
+      jni!(env, ExceptionClear);
+      Ok(headers)
    }
 }
 
@@ -185,6 +237,22 @@ unsafe fn connect(env: *mut JNIEnv, request: &Request) -> Result<(jobject, jclas
       if !jni!(env, IsInstanceOf, connection, http_class) {
          return Err(not_http());
       }
+      let follow = method(
+         env,
+         http_class,
+         c"setInstanceFollowRedirects",
+         signature!((boolean) -> void),
+      )?;
+      jni!(
+         env,
+         CallVoidMethodA,
+         connection,
+         follow,
+         [jvalue {
+            z: request.follow_redirects,
+         }]
+         .as_ptr()
+      );
 
       for name in [c"setConnectTimeout", c"setReadTimeout"] {
          let set = method(env, http_class, name, signature!((int) -> void))?;

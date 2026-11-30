@@ -22,6 +22,7 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_runtime::Decoration;
 use phoenix_sigs::desktop;
 
 use crate::{
@@ -40,8 +41,11 @@ use crate::{
 /// `Div::child` by value, as the name row adds the name: `(sret, div, &name)`.
 type NameChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 
+#[derive(PartialEq, Eq)]
 enum CacheEntry {
    Pending,
+   /// What JS plugins drew, shown while the worker asks wasm decorators.
+   Partial(Vec<RenderedAccessory>),
    Ready(Vec<RenderedAccessory>),
 }
 
@@ -61,6 +65,28 @@ pub enum Place {
 }
 
 impl Place {
+   /// The wasm decorations drawn here, and whether each goes at the row's end.
+   const fn wasm(self) -> &'static [(Decoration, bool)] {
+      match self {
+         Self::Members => &[(Decoration::MemberName, false)],
+         Self::Headers => &[(Decoration::AuthorName, false)],
+         Self::Channels => &[(Decoration::ChannelStart, false), (Decoration::ChannelEnd, true)],
+      }
+   }
+
+   /// The place wasm decorations at `decoration` draw in.
+   pub const fn of(decoration: Decoration) -> Option<Self> {
+      match decoration {
+         Decoration::MemberName => Some(Self::Members),
+         Decoration::AuthorName => Some(Self::Headers),
+         Decoration::ChannelStart | Decoration::ChannelEnd => Some(Self::Channels),
+         Decoration::MessageContent
+         | Decoration::MessageHeader
+         | Decoration::ServerTooltip
+         | Decoration::ProfileSection => None,
+      }
+   }
+
    pub const fn decorations(self) -> &'static Decorations {
       match self {
          Self::Members => &MEMBERS,
@@ -97,7 +123,30 @@ impl Decorations {
    }
 
    pub fn active(&self) -> bool {
-      self.active.load(Ordering::Relaxed) > 0
+      self.active.load(Ordering::Relaxed) > 0 || self.wasm_active()
+   }
+
+   fn wasm_active(&self) -> bool {
+      self
+         .place
+         .wasm()
+         .iter()
+         .any(|&(decoration, _)| phoenix_runtime::wasm_decorates(decoration))
+   }
+
+   /// Forgets what was drawn for `id`, or for every item, so wasm decorators
+   /// are asked again.
+   pub fn redecorate(&'static self, id: Option<u64>) {
+      if self.active() {
+         self.ensure_worker();
+      }
+      if let Ok(mut map) = self.cache.write() {
+         match id {
+            Some(id) => map.remove(id),
+            None => map.clear(),
+         }
+      }
+      self.redraw();
    }
 
    pub fn set_active_count(&'static self, count: usize) {
@@ -116,16 +165,32 @@ impl Decorations {
 
    /// Stores what the decorations drew for `user_id` (a channel id for
    /// [`Place::Channels`]) and repaints when it changed.
-   pub fn set_rendered(&self, user_id: u64, mut items: Vec<RenderedAccessory>) {
-      items.sort_by_key(|a| a.priority);
-      let changed = self.cache.write().is_ok_and(|mut map| {
-         let same = matches!(map.get(user_id), Some(CacheEntry::Ready(old)) if *old == items);
-         map.insert(user_id, CacheEntry::Ready(items));
-         !same
-      });
-      if changed {
+   pub fn set_rendered(&'static self, user_id: u64, items: Vec<RenderedAccessory>) {
+      if self.store_js(user_id, items) {
          self.redraw();
       }
+   }
+
+   /// Caches what JS plugins drew for `user_id`, as `Partial` for the worker
+   /// to add wasm decorations to while any are active. Tells whether the
+   /// entry changed.
+   fn store_js(&'static self, user_id: u64, mut items: Vec<RenderedAccessory>) -> bool {
+      items.sort_by_key(|a| a.priority);
+      let wasm_after = self.wasm_active();
+      let entry = if wasm_after {
+         CacheEntry::Partial(items)
+      } else {
+         CacheEntry::Ready(items)
+      };
+      let changed = self.cache.write().is_ok_and(|mut map| {
+         let same = map.get(user_id) == Some(&entry);
+         map.insert(user_id, entry);
+         !same
+      });
+      if wasm_after {
+         let _ = self.ensure_worker().send(user_id);
+      }
+      changed
    }
 
    /// Repaints for a change, which for channels can wait on the frames the
@@ -152,24 +217,42 @@ impl Decorations {
                while let Ok(id) = rx.recv() {
                   let mut any_drawn = false;
                   for uid in batch(id, &rx) {
-                     if self.active.load(Ordering::Acquire) == 0 {
+                     if !self.active() {
                         break;
                      }
-                     let Some(revision) = self.cache.read().ok().and_then(|map| {
-                        if matches!(map.get(uid), Some(CacheEntry::Pending)) {
-                           map.revision(uid)
-                        } else {
-                           None
-                        }
+                     let Some((revision, partial)) = self.cache.read().ok().and_then(|map| {
+                        let partial = match map.get(uid)? {
+                           CacheEntry::Pending => false,
+                           CacheEntry::Partial(_) => true,
+                           CacheEntry::Ready(_) => return None,
+                        };
+                        Some((map.revision(uid)?, partial))
                      }) else {
                         continue;
                      };
-                     let mut items = phoenix_runtime::engine().map_or_default(|engine| {
-                        crate::js::ui::render_decorations(&engine, self.place, uid)
-                     });
-                     items.sort_by_key(|a| a.priority);
+                     let mut items = if partial {
+                        Vec::new()
+                     } else {
+                        phoenix_runtime::engine().map_or_default(|engine| {
+                           crate::js::ui::render_decorations(&engine, self.place, uid)
+                        })
+                     };
+                     for &(decoration, end) in self.place.wasm() {
+                        items.extend(
+                           phoenix_runtime::wasm_decorate(decoration, uid)
+                              .into_iter()
+                              .map(|rendered| RenderedAccessory::from_wasm(&rendered, end)),
+                        );
+                     }
                      let drawn = !items.is_empty();
                      let published = self.cache.write().is_ok_and(|mut map| {
+                        let mut items = match map.get(uid) {
+                           Some(CacheEntry::Partial(js)) => {
+                              js.iter().cloned().chain(items).collect()
+                           },
+                           _ => items,
+                        };
+                        items.sort_by_key(|a| a.priority);
                         map.replace_at(uid, revision, CacheEntry::Ready(items))
                            .is_some()
                      });
@@ -190,7 +273,9 @@ impl Decorations {
          && let Some(entry) = map.get(user_id)
       {
          return match entry {
-            CacheEntry::Ready(items) if !items.is_empty() => Some(items.clone()),
+            CacheEntry::Ready(items) | CacheEntry::Partial(items) if !items.is_empty() => {
+               Some(items.clone())
+            },
             _ => None,
          };
       }
@@ -211,9 +296,7 @@ impl Decorations {
          return None;
       };
       items.sort_by_key(|a| a.priority);
-      if let Ok(mut map) = self.cache.write() {
-         map.insert(user_id, CacheEntry::Ready(items.clone()));
-      }
+      self.store_js(user_id, items.clone());
       (!items.is_empty()).then_some(items)
    }
 }

@@ -1,14 +1,17 @@
 //! Plugin menu sheets, like the message long-press one, and their answers.
 
-use std::sync::{
-   atomic::{
-      AtomicU64,
-      Ordering,
+use std::{
+   sync::{
+      atomic::{
+         AtomicU64,
+         Ordering,
+      },
+      mpsc::{
+         Sender,
+         channel,
+      },
    },
-   mpsc::{
-      Sender,
-      channel,
-   },
+   thread,
 };
 
 use phoenix_ui_mobile::Op;
@@ -23,6 +26,7 @@ use crate::patches::{
    targets,
    worker::{
       Job,
+      WORKER_THREAD,
       queue,
    },
 };
@@ -34,6 +38,34 @@ pub struct MenuItem {
    pub danger: bool,
 }
 
+/// Who takes a menu sheet's chosen row.
+pub enum Answer {
+   /// A thread waiting in [`show`].
+   Wait(Sender<i32>),
+   /// Wasm action `action`, pressed on `message`, whose child row is chosen.
+   Submenu { action: u64, message: String },
+}
+
+impl Answer {
+   /// Hands over the chosen row, or -1 when the sheet was swiped away.
+   pub fn send(self, index: i32) {
+      match self {
+         Self::Wait(sender) => {
+            let _ = sender.send(index);
+         },
+         Self::Submenu { action, message } => {
+            if let Ok(child) = u32::try_from(index) {
+               queue(Job::ActionChild {
+                  action,
+                  child,
+                  message,
+               });
+            }
+         },
+      }
+   }
+}
+
 /// Scrollable text content shown inside a plugin sheet.
 pub struct SheetBody {
    pub text:      String,
@@ -43,14 +75,19 @@ pub struct SheetBody {
 
 /// Shows a menu sheet like the message long-press one, with `body` over the
 /// rows when given, and waits for the choice: the row's index, -1 when it was
-/// swiped away, or `None` before Phoenix's view tree is up.
+/// swiped away, or `None` before Phoenix's view tree is up. Also `None` on
+/// the worker, which can't draw the sheet while it waits here.
 pub fn show(title: Option<String>, body: Option<SheetBody>, items: Vec<MenuItem>) -> Option<i32> {
+   if thread::current().name() == Some(WORKER_THREAD) {
+      log::warn!("patches: a menu was asked for from a plugin callback, it can't open there");
+      return None;
+   }
    let (answer, receiver) = channel();
    queue(Job::Menu {
       title,
       body,
       items,
-      answer,
+      answer: Answer::Wait(answer),
    });
    receiver.recv().ok()
 }
@@ -63,7 +100,7 @@ impl Patches {
       title: Option<&str>,
       body: Option<&SheetBody>,
       items: Vec<MenuItem>,
-      answer: Sender<i32>,
+      answer: Answer,
    ) -> Vec<Op> {
       static NEXT: AtomicU64 = AtomicU64::new(1);
       #[expect(clippy::cast_possible_truncation, reason = "menus are few")]
@@ -112,7 +149,7 @@ impl Patches {
 
    pub fn close_menu(&mut self, menu: u32, index: i32) -> Vec<Op> {
       if let Some(answer) = self.menus.remove(&menu) {
-         let _ = answer.send(index);
+         answer.send(index);
       }
       let Some(at) = self
          .slots

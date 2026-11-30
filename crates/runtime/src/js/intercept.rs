@@ -28,6 +28,7 @@ use crate::{
    },
    permissions::{
       Links,
+      Permission,
       Permissions,
    },
 };
@@ -333,7 +334,13 @@ pub fn add_discord_hooks<'js>(
                .response_hooks
                .borrow_mut()
                .insert(id, (owner_res.clone(), handler));
-            discord::add_response_hook(id, owner_res.clone(), parsed, Arc::clone(&granted));
+            discord::add_response_hook(
+               id,
+               owner_res.clone(),
+               parsed,
+               Arc::clone(&granted),
+               Permission::DiscordWrite,
+            );
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
                if let Some(registry) = ctx.userdata::<Registry<'js>>() {
                   registry.response_hooks.borrow_mut().remove(&id);

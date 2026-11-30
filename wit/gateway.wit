@@ -3,18 +3,8 @@ package sunbird:plugin@0.1.0;
 /// Needs the `gateway` grant.
 interface gateway {
    use types.{snowflake};
-
-   /// Events the SDK types. A build missing one refuses it at `subscribe`.
-   enum event {
-      ready,
-      user-update,
-      message-create,
-      message-update,
-      message-delete,
-      message-delete-bulk,
-      guild-create,
-      guild-emojis-update,
-   }
+   use entities.{channel, message};
+   use json.{value};
 
    record filter {
       channel: option<snowflake>,
@@ -32,22 +22,47 @@ interface gateway {
 
    /// Parsed once by the host and shared by every plugin it reaches.
    resource payload {
-      /// None for an event taken through `subscribe-raw`.
-      event: func() -> option<event>;
+      /// The event's dispatch name, like `MESSAGE_CREATE`.
+      event: func() -> string;
       id: func() -> option<snowflake>;
       channel: func() -> option<snowflake>;
       guild: func() -> option<snowflake>;
       author: func() -> option<snowflake>;
       content: func() -> option<string>;
-      raw-json: func() -> string;
+      /// The message a message event carries.
+      message: func() -> option<message>;
+      /// The channels the event carries: a channel event's own, a guild's, and READY's guilds' and
+      /// private channels.
+      channels: func() -> list<channel>;
+      json: func() -> value;
    }
 
    resource subscription;
 
-   /// Runs after Discord's handler.
-   subscribe: func(tag: u32, event: event, filter: filter) -> result<subscription, gateway-error>;
-   /// Any event in the running build's registry, by its dispatch name.
-   subscribe-raw: func(tag: u32, name: string, filter: filter) -> result<subscription, gateway-error>;
+   /// Runs after Discord's handler. `event` is a dispatch name, like `MESSAGE_CREATE`, which the
+   /// SDK's `Event` names. Names stay strings so a new one never changes this interface, and a
+   /// name the running build's registry lacks is `not-in-this-build`.
+   subscribe: func(tag: u32, event: string, filter: filter) -> result<subscription, gateway-error>;
+}
+
+/// Needs the `gateway` grant. Read-only SQL over the client's own cache, at most 10000 rows.
+interface stores {
+   variant cell {
+      null,
+      integer(s64),
+      real(f64),
+      text(string),
+      blob(list<u8>),
+   }
+
+   record rows {
+      columns: list<string>,
+      /// Each row's cells, in `columns` order.
+      rows: list<list<cell>>,
+   }
+
+   /// `args` bind to `?` as text.
+   sql: async func(query: string, args: list<string>) -> result<rows, string>;
 }
 
 interface gateway-handler {
@@ -58,16 +73,18 @@ interface gateway-handler {
 
 /// Needs the `rewrite` grant.
 interface rewrite {
-   use gateway.{event, filter, gateway-error, payload, subscription};
+   use gateway.{filter, gateway-error, payload, subscription};
+   use entities.{message};
 
-   /// Runs before Discord's handler.
-   intercept: func(tag: u32, event: event, filter: filter) -> result<subscription, gateway-error>;
-   intercept-raw: func(tag: u32, name: string, filter: filter) -> result<subscription, gateway-error>;
+   /// Runs before Discord's handler, for `event` by dispatch name as in `gateway.subscribe`.
+   intercept: func(tag: u32, event: string, filter: filter) -> result<subscription, gateway-error>;
    /// Only during `rewrite-handler.on-event`, else `too-late`.
    set-content: func(payload: borrow<payload>, text: string) -> result<_, gateway-error>;
    set-raw-json: func(payload: borrow<payload>, json: string) -> result<_, gateway-error>;
    /// Feeds Discord's handler a payload no plugin sees, before its next event.
-   enqueue: func(event: event, json: string) -> result<_, gateway-error>;
+   enqueue: func(event: string, json: string) -> result<_, gateway-error>;
+   /// Feeds Discord's handler a MESSAGE_UPDATE carrying `message` as it is now, edits included.
+   enqueue-update: func(message: borrow<message>) -> result<_, gateway-error>;
 }
 
 interface rewrite-handler {

@@ -22,16 +22,30 @@ use crate::{
 };
 
 /// Puts what an `onEmojiPick` handler returned at the end of the message box,
-/// or gives Phoenix the press back when none returned anything.
-pub(super) fn pick(input: i32, id: &str, text: String, frame: &[u8]) -> Vec<Op> {
+/// or gives Phoenix the press back when none returned anything. Nothing is
+/// written once `input` is no longer the open message box.
+pub(super) fn pick(input: i32, id: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
-   let Some(insert) =
+   let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
+   let wasm = id
+      .parse()
+      .ok()
+      .and_then(|emoji| phoenix_runtime::wasm_emoji_pick(emoji, channel));
+   let Some(insert) = wasm.or_else(|| {
       phoenix_runtime::engine().and_then(|engine| pick_emoji(&engine, id, &context))
-   else {
+   }) else {
       give_back(frame);
       return Vec::new();
    };
-   let text = text + &insert;
+   let current = patches()
+      .mirror
+      .composer()
+      .filter(|(open, _)| *open == input)
+      .map(|(_, text)| text.to_owned());
+   let Some(text) = current.map(|text| text + &insert) else {
+      log::warn!("patches: the message box closed before the emoji went in");
+      return Vec::new();
+   };
    if !bridge::inject(&commands::change_text(input, &text)) {
       log::warn!("patches: the message box did not take the emoji");
    }
@@ -42,7 +56,11 @@ pub(super) fn pick(input: i32, id: &str, text: String, frame: &[u8]) -> Vec<Op> 
 /// Gives Phoenix the press back unless an `onStickerPick` handler took it.
 pub(super) fn pick_sticker_press(id: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
-   let taken = phoenix_runtime::engine().is_some_and(|engine| pick_sticker(&engine, id, &context));
+   let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
+   let taken = id
+      .parse()
+      .is_ok_and(|sticker| phoenix_runtime::wasm_sticker_pick(sticker, channel))
+      || phoenix_runtime::engine().is_some_and(|engine| pick_sticker(&engine, id, &context));
    if !taken {
       give_back(frame);
    }

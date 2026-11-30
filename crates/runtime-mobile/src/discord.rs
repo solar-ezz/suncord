@@ -400,8 +400,9 @@ pub fn send(
       });
    }
    Ok(Response {
-      status: reply.status,
-      body:   reply.body,
+      status:  reply.status,
+      headers: Vec::new(),
+      body:    reply.body,
    })
 }
 

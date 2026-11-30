@@ -1109,6 +1109,7 @@ pub fn send(
       method: method.to_owned(),
       headers: merged,
       body: (!body.is_empty()).then_some(body),
+      follow_redirects: true,
    };
    fetch::send(&request).map_err(|err| {
       DiscordError::Network {

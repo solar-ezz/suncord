@@ -20,7 +20,10 @@ const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x2000_0000;
 const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x8000_0000;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_RAW_HEADERS_CRLF: u32 = 22;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_OPTION_IPV6_FAST_FALLBACK: u32 = 140;
 const INTERNET_SCHEME_HTTP: i32 = 1;
 const INTERNET_SCHEME_HTTPS: i32 = 2;
@@ -296,6 +299,21 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
    if req.0.is_null() {
       return Err(os_err(url, "WinHttpOpenRequest"));
    }
+   if !request.follow_redirects {
+      let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+      // SAFETY: `req.0` is a live request handle and `policy` is a DWORD.
+      let set = unsafe {
+         WinHttpSetOption(
+            req.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&raw const policy).cast(),
+            4,
+         )
+      };
+      if set == 0 {
+         return Err(os_err(url, "WinHttpSetOption"));
+      }
+   }
 
    for (name, value) in &request.headers {
       let line = wide(&format!("{name}: {value}\r\n"));
@@ -351,6 +369,43 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       return Err(os_err(url, "WinHttpQueryHeaders"));
    }
 
+   let mut raw_size = 0u32;
+   // SAFETY: a null buffer asks only for the size in bytes, and fails with
+   // `ERROR_INSUFFICIENT_BUFFER`.
+   unsafe {
+      WinHttpQueryHeaders(
+         req.0,
+         WINHTTP_QUERY_RAW_HEADERS_CRLF,
+         ptr::null(),
+         ptr::null_mut(),
+         &raw mut raw_size,
+         ptr::null_mut(),
+      );
+   }
+   let mut raw = vec![0u16; (raw_size as usize).div_ceil(2)];
+   // SAFETY: `raw` holds `raw_size` writable bytes.
+   if raw_size > 0
+      && unsafe {
+         WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_RAW_HEADERS_CRLF,
+            ptr::null(),
+            raw.as_mut_ptr().cast(),
+            &raw mut raw_size,
+            ptr::null_mut(),
+         )
+      } == 0
+   {
+      return Err(os_err(url, "WinHttpQueryHeaders"));
+   }
+   raw.truncate(raw_size as usize / 2);
+   let headers = String::from_utf16_lossy(&raw)
+      .split("\r\n")
+      .skip(1)
+      .filter_map(|line| line.split_once(':'))
+      .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+      .collect();
+
    let mut body = Vec::new();
    loop {
       let mut available = 0u32;
@@ -390,6 +445,7 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
 
    Ok(Response {
       status: i32::try_from(status).unwrap_or(0),
+      headers,
       body,
    })
 }

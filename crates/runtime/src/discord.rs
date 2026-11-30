@@ -470,6 +470,7 @@ pub fn add_response_hook(
    plugin: String,
    filter: RequestFilter,
    permissions: Arc<Permissions>,
+   needs: Permission,
 ) {
    let mut hooks = RESPONSE_HOOKS
       .lock()
@@ -479,7 +480,7 @@ pub fn add_response_hook(
       plugin,
       filter,
       permissions,
-      needs: Permission::DiscordRead,
+      needs,
    });
    RESPONSE_HOOK_COUNT.store(hooks.len(), Ordering::Relaxed);
 }

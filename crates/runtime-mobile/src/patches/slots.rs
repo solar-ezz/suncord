@@ -40,10 +40,20 @@ impl Patches {
          self.slots = kept;
          self.grown.remove(id);
          for slot in gone {
-            if let SlotKind::Menu(menu) = slot.kind
-               && let Some(answer) = self.menus.remove(&menu)
-            {
-               let _ = answer.send(-1);
+            match slot.kind {
+               SlotKind::Menu(menu) => {
+                  if let Some(answer) = self.menus.remove(&menu) {
+                     answer.send(-1);
+                  }
+               },
+               SlotKind::Page(page) => {
+                  self.trees.remove(&page);
+                  queue(Job::ClosePage(page));
+               },
+               SlotKind::Target(_)
+               | SlotKind::Suggestions
+               | SlotKind::Banner(_)
+               | SlotKind::Mounted(_) => {},
             }
             self.forget_slot(&slot);
             orphans.extend(slot.all);
@@ -206,14 +216,29 @@ impl Patches {
       out: &mut Vec<Op>,
       all: &mut Vec<i32>,
    ) -> i32 {
+      self.emit_seen(draft, inherited, out, all, &mut Vec::new())
+   }
+
+   /// [`Self::emit`], noting the id each template node (by `src`) got.
+   pub fn emit_seen(
+      &mut self,
+      draft: Draft,
+      inherited: Option<&Handler>,
+      out: &mut Vec<Op>,
+      all: &mut Vec<i32>,
+      seen: &mut Vec<(u32, i32)>,
+   ) -> i32 {
       let handler = draft.press.or_else(|| inherited.cloned());
       let ids = draft
          .kids
          .into_iter()
-         .map(|kid| self.emit(kid, handler.as_ref(), out, all))
+         .map(|kid| self.emit_seen(kid, handler.as_ref(), out, all, seen))
          .collect::<Vec<_>>();
       let id = self.next_id;
       self.next_id += 1;
+      if let Some(src) = draft.src {
+         seen.push((src, id));
+      }
       if let Some(handler) = handler {
          self.handlers.insert(id, handler);
       }

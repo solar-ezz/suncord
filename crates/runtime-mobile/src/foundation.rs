@@ -156,6 +156,16 @@ fn exchange(request: &Request) -> Result<Response, FetchError> {
       return Err(fail(message));
    }
 
+   if !request.follow_redirects {
+      let landed = text(send!(send!(response, "URL"; Id), "absoluteString"; Id));
+      if !landed.is_empty() && landed != text(send!(url, "absoluteString"; Id)) {
+         return Ok(Response {
+            status:  302,
+            headers: vec![("Location".to_owned(), landed)],
+            body:    Vec::new(),
+         });
+      }
+   }
    let status = send!(response, "statusCode"; isize);
    let status = i32::try_from(status).map_err(|_| fail(format!("HTTP status {status}")))?;
    let length = send!(data, "length"; usize);
@@ -171,5 +181,27 @@ fn exchange(request: &Request) -> Result<Response, FetchError> {
       // SAFETY: `NSData` holds `length` bytes at `bytes` while the pool lives.
       unsafe { slice::from_raw_parts(bytes, length) }.to_vec()
    };
-   Ok(Response { status, body })
+   Ok(Response {
+      status,
+      headers: headers(response),
+      body,
+   })
+}
+
+/// Foundation follows every redirect itself and joins repeated header names
+/// with commas, so `Set-Cookie` lines arrive as one value.
+fn headers(response: Id) -> Vec<(String, String)> {
+   let fields = send!(response, "allHeaderFields"; Id);
+   if fields.is_null() {
+      return Vec::new();
+   }
+   let names = send!(fields, "allKeys"; Id);
+   let count = send!(names, "count"; usize);
+   (0..count)
+      .map(|index| {
+         let name = send!(names, "objectAtIndex:", index => usize; Id);
+         let value = send!(fields, "objectForKey:", name => Id; Id);
+         (text(name), text(value))
+      })
+      .collect()
 }
