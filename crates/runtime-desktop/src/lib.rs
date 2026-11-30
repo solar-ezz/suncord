@@ -232,7 +232,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
-   #[cfg(any(windows, target_os = "linux"))]
    match config::read(home) {
       Some(config) if config.patch_build_expiry => {
          feature("build_expiry", || remove_build_expiry(&image, &ix));
@@ -345,15 +344,11 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 
 /// Opens the access gate for testing Discord without the plugin runtime.
 pub fn open_gate_only(home: &Path) -> Result<(), Error> {
-   // The config read below is Windows and Linux only until the macos PR.
-   #[cfg(not(any(windows, target_os = "linux")))]
-   let _ = home;
    phoenix_runtime::set_platform(&Desktop);
    let image = phoenix_runtime::target()?;
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
-   #[cfg(any(windows, target_os = "linux"))]
    match config::read(home) {
       Some(config) if config.patch_build_expiry => {
          remove_build_expiry(&image, &ix);
@@ -546,7 +541,6 @@ fn open_notification_gate(image: &Image<'static>) {
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
 /// and blocking on "Build expired".
-#[cfg(any(windows, target_os = "linux"))]
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // The function's own no-expiry tail, which returns the "not expiring"
    // tag: `xor eax, eax; mov [slot], eax; mov rax, slot; ret` on x86-64 for
