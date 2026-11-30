@@ -44,6 +44,8 @@ pub mod video;
 #[cfg(desktop_locators)]
 pub mod gpui;
 #[cfg(desktop_locators)]
+pub mod key_recorder;
+#[cfg(desktop_locators)]
 pub mod mana_theme;
 
 use crate::{
@@ -313,6 +315,21 @@ pub const LOCATORS: &[Locator] = &[
          settings::settings_section(ix)
             .and_then(|section| settings::settings_page_changed(ix, section.page_offset))
             .and_then(|func| hookable(ix, func))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "key recorder",
+      families: DESKTOP,
+      run:      |ix| {
+         key_recorder::key_recorder(ix).and_then(|found| {
+            Ok(format!(
+               "on_modifiers_changed {}, extract_held {:#x}, on_key_down {:#x}",
+               hookable(ix, found.on_modifiers_changed)?,
+               found.extract_held,
+               found.recorder_on_key_down,
+            ))
+         })
       },
    },
    #[cfg(desktop_locators)]

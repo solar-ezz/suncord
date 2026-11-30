@@ -30,6 +30,8 @@ mod headers;
 mod health;
 mod icons;
 mod js;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod key_recorder;
 mod located;
 pub mod mana_theme;
 mod members;
@@ -289,6 +291,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
+   #[cfg(any(target_os = "macos", target_os = "linux"))]
+   feature("key_recorder", || key_recorder::install(&image, &ix));
    #[cfg(target_os = "linux")]
    feature("shortcuts", shortcuts::linux::install);
    let walked = located::get("registry::gateway", || {
