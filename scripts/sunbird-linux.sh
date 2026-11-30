@@ -204,6 +204,7 @@ Name=Sunbird
 Comment=Discord with Sunbird
 Exec="$home/sunbird"$exec_args %U
 Icon=discord
+StartupWMClass=com.discord.libdiscord
 Terminal=false
 Categories=Network;InstantMessaging;
 MimeType=x-scheme-handler/discord;
@@ -216,6 +217,7 @@ Name=Sunbird (access gate only)
 Comment=Discord past the access gate, without plugins
 Exec="$home/sunbird" --no-runtime %U
 Icon=discord
+StartupWMClass=com.discord.libdiscord
 Terminal=false
 Categories=Network;InstantMessaging;
 EOF
