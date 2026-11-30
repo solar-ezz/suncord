@@ -78,7 +78,7 @@ fn path() -> Option<PathBuf> {
 /// The config in `home`, for the startup paths that run before the runtime's
 /// state exists: the defaults when no config exists yet, `None` when one
 /// exists but cannot be read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[must_use]
 pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
    match std::fs::read_to_string(home.join("launcher.conf")) {

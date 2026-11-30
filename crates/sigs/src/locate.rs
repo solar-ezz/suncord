@@ -53,7 +53,6 @@ use crate::{
    index::{
       Func,
       Index,
-      Isa,
       Op,
       Reg,
       Step,
@@ -117,18 +116,11 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| access_gate(ix).map(|func| format!("{func:?}")),
    },
-   // The System V and arm64 openings land with the stacked linux and macos
-   // PRs; until then those builds read as left as shipped.
    #[cfg(desktop_locators)]
    Locator {
       name:     "build expiry",
       families: DESKTOP,
-      run:      |ix| match ix.isa {
-         Isa::X86_64 { win64: true } => {
-            build_expiry::state(ix).map(|state| format!("{state:#x}"))
-         },
-         _ => Ok("left as shipped until the linux and macos PRs land".to_owned()),
-      },
+      run:      |ix| build_expiry::state(ix).map(|state| format!("{state:#x}")),
    },
    Locator {
       name:     "media fetch",

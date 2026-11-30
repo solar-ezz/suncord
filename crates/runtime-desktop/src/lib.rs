@@ -232,7 +232,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
-   #[cfg(windows)]
+   #[cfg(any(windows, target_os = "linux"))]
    match config::read(home) {
       Some(config) if config.patch_build_expiry => {
          feature("build_expiry", || remove_build_expiry(&image, &ix));
@@ -345,15 +345,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 
 /// Opens the access gate for testing Discord without the plugin runtime.
 pub fn open_gate_only(home: &Path) -> Result<(), Error> {
-   // The config read below is Windows-only while the stacked PRs land.
-   #[cfg(not(windows))]
+   // The config read below is Windows and Linux only until the macos PR.
+   #[cfg(not(any(windows, target_os = "linux")))]
    let _ = home;
    phoenix_runtime::set_platform(&Desktop);
    let image = phoenix_runtime::target()?;
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
-   #[cfg(windows)]
+   #[cfg(any(windows, target_os = "linux"))]
    match config::read(home) {
       Some(config) if config.patch_build_expiry => {
          remove_build_expiry(&image, &ix);
@@ -546,11 +546,18 @@ fn open_notification_gate(image: &Image<'static>) {
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
 /// and blocking on "Build expired".
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   /// `xor eax, eax; mov [rcx], eax; mov rax, rcx; ret`: the function's own
-   /// no-expiry tail, which returns the "not expiring" tag.
-   const NEVER: [u8; 8] = [0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3];
+   // The function's own no-expiry tail, which returns the "not expiring"
+   // tag: `xor eax, eax; mov [slot], eax; mov rax, slot; ret` on x86-64 for
+   // the register each ABI passes the slot in, `str wzr, [x8]; ret` on arm64.
+   #[cfg(target_arch = "x86_64")]
+   let never: &[u8] = match phoenix_hook::x86::Abi::of(image) {
+      phoenix_hook::x86::Abi::SysV => &[0x31, 0xC0, 0x89, 0x07, 0x48, 0x89, 0xF8, 0xC3],
+      phoenix_hook::x86::Abi::Win64 => &[0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3],
+   };
+   #[cfg(not(target_arch = "x86_64"))]
+   let never: &[u8] = &[0x1F, 0x01, 0x00, 0xB9, 0xC0, 0x03, 0x5F, 0xD6];
    let state = match crate::located::get("locate::build_expiry_state", || {
       phoenix_sigs::locate::build_expiry::state(ix)
    }) {
@@ -562,7 +569,7 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    };
    // SAFETY: Discord's own code, written from `DllMain` or the constructor
    // before it runs.
-   match unsafe { image.write_code(state, &NEVER[..]) } {
+   match unsafe { image.write_code(state, never) } {
       Ok(()) => log::info!("build expiry: off"),
       Err(err) => log::error!("build expiry: {err}"),
    }
