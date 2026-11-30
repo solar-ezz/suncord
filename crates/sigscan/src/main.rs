@@ -619,6 +619,10 @@ fn check(
             locate::mobile::access_gate(ix)
                .map(|[first, second]| format!("{first:#x}, {second:#x}")),
          );
+         report(
+            "build expiry",
+            locate::mobile::build_expiry(ix).map(|check| format!("{check:#x}")),
+         );
       },
       Machine::Aarch64 | Machine::Arm => {},
    }
