@@ -2139,6 +2139,15 @@ pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
       .1;
    let reads_child = format!("movups xmm0,[{arg1}]");
    let tags_text = format!("mov dword ptr [{arg1}],1");
+   let kind = format!("lea {},", reg_name(abi.arg(2)));
+   let kind_of = |func: usize, len: usize| {
+      let code = image.read(func, len)?;
+      phoenix_hook::x86::disasm(code, func, 24)
+         .iter()
+         .find(|line| line.text.starts_with(&kind))
+         .and_then(|line| line.target)
+   };
+   let child_kind = kind_of(header.child_node, 0x30).ok_or("child_node passes no node kind")?;
    let mut pushes = callers(image, push_child)
       .into_iter()
       .filter(|&func| {
@@ -2146,7 +2155,7 @@ pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
             let head = phoenix_hook::x86::disasm(code, func, 12);
             head.iter().any(|line| line.text == reads_child)
                && head.iter().any(|line| line.text == tags_text)
-         })
+         }) && kind_of(func, 0x60) == Some(child_kind)
       })
       .collect::<Vec<_>>();
    pushes.sort_unstable();
@@ -2166,9 +2175,14 @@ pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
          let Some(target) = callee(image, line) else {
             continue;
          };
-         if lines.get(at + 1).is_some_and(|next| next.text == chained)
-            && takes_nothing(image, target)
-         {
+         // Win64 puts a `nop` and drop flag stores between the call and the
+         // chained `mov`.
+         let chains = lines[at + 1..]
+            .iter()
+            .take(8)
+            .take_while(|next| !next.text.starts_with("call "))
+            .any(|next| next.text == chained);
+         if chains && takes_nothing(image, target) {
             *opens.entry(target).or_default() += 1;
          }
          if converts_color(image, target, push_child, &arg0, &arg1) {
@@ -2239,7 +2253,7 @@ fn styles_name(image: &Image<'_>, func: usize, arg1: Register) -> Option<NameSty
    lines.iter().enumerate().find_map(|(at, line)| {
       let (reg, base) = line.text.strip_prefix("add ")?.split_once(',')?;
       let style = hex_disp(base).or_else(|| base.parse().ok())?;
-      let window = &lines[at + 1..lines.len().min(at + 6)];
+      let window = &lines[at + 1..lines.len().min(at + 12)];
       let call = window
          .iter()
          .position(|line| line.text.starts_with("call "))?;
@@ -2254,10 +2268,12 @@ fn styles_name(image: &Image<'_>, func: usize, arg1: Register) -> Option<NameSty
          return None;
       }
       let typography = callee(image, &window[call])?;
-      let after = &lines[at + 2 + call..lines.len().min(at + 18 + call)];
-      let load = after
-         .iter()
-         .position(|line| line.text.starts_with("movss xmm0,["))?;
+      let after = &lines[at + 2 + call..lines.len().min(at + 48 + call)];
+      let load = after.windows(2).position(|pair| {
+         pair[0].text.starts_with("movss xmm0,[")
+            && pair[0].target.is_some()
+            && callee(image, &pair[1]).is_some()
+      })?;
       let height = f32::from_le_bytes(image.read(after[load].target?, 4)?.try_into().ok()?);
       let scale = callee(image, after.get(load + 1)?)?;
       let line_height = after[load + 2..]
@@ -2325,7 +2341,11 @@ fn converts_color(
          .iter()
          .filter(|line| line.addr < before)
          .rev()
-         .find_map(|line| slot_of(line.text.strip_prefix(&format!("lea {reg},"))?, "rsp"))
+         .find_map(|line| {
+            let operand = line.text.strip_prefix(&format!("lea {reg},"))?;
+            // Win64 frames address locals from `rbp`.
+            signed_slot(operand, "rsp").or_else(|| signed_slot(operand, "rbp"))
+         })
    };
    let into = slot(arg0, calls[0].0);
    into.is_some()
