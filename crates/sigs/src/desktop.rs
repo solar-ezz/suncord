@@ -1968,41 +1968,6 @@ fn text_area_rows(code: &[u8], size: usize) -> Option<usize> {
    }
 }
 
-/// The Settings layer's render, `fn(sret: *mut AnyElement, layer, window, cx)`.
-///
-/// The one function that loads both its `layer-trap-` focus-trap id and
-/// `settings-layer`. It draws above `Workspace::render_overlays`, so plugin
-/// modals opened over Settings go inside it.
-pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
-   /// How far before a match a merged string literal can start.
-   const LITERAL_REACH: usize = 512;
-   let trap = one("layer-trap- literal", &image.find_data(b"layer-trap-"))?;
-   // Rust merges literals, so code loads the closest literal start before it.
-   let loads = lea_index(image).range(trap.saturating_sub(LITERAL_REACH)..=trap);
-   let start = loads.iter().map(|&(_, target)| target).max();
-   let mut funcs: Vec<usize> = loads
-      .into_iter()
-      .filter(|&(_, target)| Some(target) == start)
-      .filter_map(|(site, _)| Some(image.function_bounds(site)?.0))
-      .filter(|&func| {
-         image
-            .function_bounds(func)
-            .and_then(|(start, end)| image.read(start, end - start))
-            .is_some_and(|code| {
-               rip_leas(code, func)
-                  .any(|(_, target)| image.read(target, 14) == Some(b"settings-layer".as_slice()))
-            })
-      })
-      .collect();
-   funcs.sort_unstable();
-   funcs.dedup();
-   let func = one("settings layer render", &funcs)?;
-   if !prologues(image).frame.at(image, func) {
-      return Err("settings layer render prologue changed".to_owned());
-   }
-   Ok(func)
-}
-
 /// Decoded layout of `mana_gpui::components::motion::effects::ScaleFade` and
 /// its `ElementId` field.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]

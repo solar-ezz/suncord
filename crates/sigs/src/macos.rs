@@ -1495,31 +1495,6 @@ fn arm64_on_mouse_down_shape(
    })
 }
 
-/// [`crate::desktop::settings_layer`] for macOS arm64.
-pub fn settings_layer(image: &Image<'_>) -> Found<usize> {
-   const LITERAL_REACH: usize = 512;
-   let trap = one("layer-trap- literal", &image.find_data(b"layer-trap-"))?;
-   let range = trap.saturating_sub(LITERAL_REACH)..trap + 1;
-   let loads = arm64::code_refs(image, std::slice::from_ref(&range));
-   let start = loads.iter().map(|&(_, target)| target).max();
-   let funcs = sorted(
-      loads
-         .into_iter()
-         .filter(|&(_, target)| Some(target) == start)
-         .filter_map(|(site, _)| Some(image.function_bounds(site)?.0))
-         .filter(|&func| {
-            arm64::function(image, func).is_some_and(|(_, code)| {
-               loaded(&code)
-                  .into_iter()
-                  .flatten()
-                  .any(|(_, target)| image.read(target, 14) == Some(b"settings-layer".as_slice()))
-            })
-         })
-         .collect(),
-   );
-   one("settings layer render", &funcs)
-}
-
 /// Locates a hosted `into_any_element` function from its type-name literal on
 /// arm64, returning `(func, element_size)`.
 fn arm64_into_any(image: &Image<'_>, type_name: &[u8]) -> Found<(usize, usize)> {

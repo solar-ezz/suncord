@@ -731,3 +731,22 @@ pub fn optimistic_delete_of<'ix>(ix: &'ix Index<'ix>) -> Found<OptimisticDelete>
    let id = registry.id("MESSAGE_DELETE").ok_or("no MESSAGE_DELETE")?;
    optimistic_delete(ix, ix.func(registry.entry(id).handler)?)
 }
+
+/// The Settings layer's render, `fn(sret: *mut AnyElement, layer, window, cx)`.
+///
+/// The one function that loads both its `layer-trap-` focus-trap id and
+/// `settings-layer`. It draws above `Workspace::render_overlays`, so plugin
+/// modals opened over Settings go inside it.
+pub fn settings_layer(ix: &Index<'_>) -> Found<usize> {
+   const LAYER: &[u8] = b"settings-layer";
+   let names_layer = |func: &Func<'_>| {
+      func
+         .loads()
+         .into_iter()
+         .any(|target| ix.image.read(target, LAYER.len()) == Some(LAYER))
+   };
+   ix.literal(b"layer-trap-")
+      .filter(names_layer)
+      .one("settings layer render")
+      .map(|func| func.start)
+}

@@ -656,6 +656,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "settings layer",
+      families: DESKTOP,
+      run:      |ix| settings::settings_layer(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mana theme",
       families: DESKTOP,
       run:      |ix| {

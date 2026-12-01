@@ -343,7 +343,6 @@ fn check(
                None => Err("no http transport".to_owned()),
             },
          );
-         report("settings layer", desktop::settings_layer(image).map(at));
          report("animation frame", desktop::animation_frame(image).map(at));
          report("notification gate", desktop::notification_gate(image).map(at));
          if abi == x86::Abi::SysV {
@@ -555,10 +554,6 @@ fn check(
                .as_ref()
                .map(|layout| format!("{layout:x?}"))
                .map_err(Clone::clone),
-         );
-         report(
-            "settings layer",
-            phoenix_sigs::macos::settings_layer(image).map(at),
          );
          report(
             "animation frame",

@@ -56,13 +56,15 @@ use phoenix_runtime::{
    },
    js::At,
 };
-use phoenix_sigs::desktop::{
-   self,
-   Dismiss,
-   FieldLayout,
-   ModalLayout,
-   ScaleFadeLayout,
-   layout,
+use phoenix_sigs::{
+   desktop::{
+      Dismiss,
+      FieldLayout,
+      ModalLayout,
+      ScaleFadeLayout,
+      layout,
+   },
+   locate::settings,
 };
 #[cfg(arm64_desktop)]
 use phoenix_sigs::locate::gpui_layout::DivLayout;
@@ -84,6 +86,7 @@ use crate::{
       gpui_px,
       intern_str,
    },
+   located::LazyIndex,
    os::{
       DesktopOs,
       Os,
@@ -1999,7 +2002,7 @@ fn install_mouse_down_fallback(image: &Image<'static>, div: &DivLayout) {
 /// Locates Discord's native `Modal`, `Div::id`, `TextInput`/`TextArea`, and
 /// window root render, then hooks `WindowRoot::render`.
 #[expect(clippy::too_many_lines, reason = "one symbol table per located group")]
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let (Some(div_into_any), Some(gpui_layout)) = (gpui::div_into_any_addr(), gpui::layout()) else {
       log::warn!("desktop modal: GPUI builders unavailable, skipping");
       return;
@@ -2133,7 +2136,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
-   install_settings_layer(image);
+   install_settings_layer(image, ix);
    install_transitions(image, ix);
    crate::notices::enable();
    log::info!(
@@ -2146,14 +2149,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 
 /// Hooks the Settings layer's render, so modals opened over Settings draw
 /// above it.
-fn install_settings_layer(image: &Image<'static>) {
-   let located = if crate::X86_CODE {
-      crate::located::get("desktop::settings_layer", || desktop::settings_layer(image))
-   } else {
-      crate::located::get("macos::settings_layer", || {
-         phoenix_sigs::macos::settings_layer(image)
-      })
-   };
+fn install_settings_layer(image: &Image<'static>, ix: &LazyIndex<'_>) {
+   let located = crate::located::get("settings::settings_layer", || settings::settings_layer(ix));
    let func = match located {
       Ok(func) => func,
       Err(err) => {
