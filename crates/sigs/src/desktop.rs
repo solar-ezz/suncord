@@ -9,12 +9,6 @@
 //! differs is isolated here: argument registers and prologues come from the
 //! image's [`Abi`], and [`call_target`] follows the GOT calls ELF builds make.
 
-use std::sync::{
-   Arc,
-   Mutex,
-   PoisonError,
-};
-
 use phoenix_hook::{
    image::Image,
    pattern::Pattern,
@@ -158,134 +152,6 @@ pub mod layout {
    pub const ENTITY: usize = 0x20;
    /// `MenuItem::Separator`, a variant with no payload.
    pub const MENU_ITEM_SEPARATOR_TAG: u64 = 4;
-}
-
-/// Code references as `target << 32 | site` RVAs sorted by target: every
-/// [`call_target`] into code, or every RIP-relative `lea`. One pass replaces a
-/// `.text` scan per lookup, about a second each on `Discord.exe`.
-struct RefIndex {
-   key:  (usize, usize),
-   base: usize,
-   refs: Vec<u64>,
-}
-
-static CALLS: Mutex<Option<Arc<RefIndex>>> = Mutex::new(None);
-static LEAS: Mutex<Option<Arc<RefIndex>>> = Mutex::new(None);
-
-/// The shared index in `cache` for `image`, built on first use from the
-/// `(site, target)` pairs `refs` finds in each executable segment.
-fn ref_index(
-   image: &Image<'_>,
-   cache: &Mutex<Option<Arc<RefIndex>>>,
-   refs: impl Fn(usize, &[u8], &mut dyn FnMut(usize, usize)),
-) -> Arc<RefIndex> {
-   let base = image
-      .segments
-      .iter()
-      .map(|segment| segment.addr)
-      .min()
-      .unwrap_or(0);
-   let code_len = image
-      .segments
-      .iter()
-      .filter(|segment| segment.executable)
-      .map(|segment| segment.bytes.len())
-      .sum();
-   let key = (base, code_len);
-   let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
-   if let Some(index) = cached.as_ref().filter(|index| index.key == key) {
-      return Arc::clone(index);
-   }
-   let rva = |addr: usize| {
-      addr
-         .checked_sub(base)
-         .and_then(|rva| u32::try_from(rva).ok())
-         .map(u64::from)
-   };
-   let mut all = Vec::new();
-   for segment in image.segments.iter().filter(|segment| segment.executable) {
-      refs(segment.addr, &segment.bytes, &mut |site, target| {
-         if let (Some(target), Some(site)) = (rva(target), rva(site)) {
-            all.push(target << 32 | site);
-         }
-      });
-   }
-   all.sort_unstable();
-   let index = Arc::new(RefIndex {
-      key,
-      base,
-      refs: all,
-   });
-   *cached = Some(Arc::clone(&index));
-   index
-}
-
-/// Every `lea r, [rip + disp32]`, any REX.
-fn lea_index(image: &Image<'_>) -> Arc<RefIndex> {
-   ref_index(image, &LEAS, |addr, bytes, push| {
-      for pos in memchr::memchr_iter(0x8D, bytes) {
-         let (Some(&rex), Some(&modrm), Some(disp)) = (
-            pos.checked_sub(1).and_then(|at| bytes.get(at)),
-            bytes.get(pos + 1),
-            bytes.get(pos + 2..pos + 6),
-         ) else {
-            continue;
-         };
-         if rex & 0xF0 != 0x40 || modrm & 0xC7 != 0x05 {
-            continue;
-         }
-         let disp = i32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]]);
-         if let Some(target) = (addr + pos + 6).checked_add_signed(disp as isize) {
-            push(addr + pos - 1, target);
-         }
-      }
-   })
-}
-
-/// Frees the shared indexes once every locator has run.
-pub fn release_call_index() {
-   *CALLS.lock().unwrap_or_else(PoisonError::into_inner) = None;
-   *LEAS.lock().unwrap_or_else(PoisonError::into_inner) = None;
-}
-
-impl RefIndex {
-   /// The sites referencing a target in `targets`, as `(site, target)` in
-   /// target then site order.
-   fn range(&self, targets: std::ops::RangeInclusive<usize>) -> Vec<(usize, usize)> {
-      let rva = |addr: usize| {
-         u64::try_from(addr.saturating_sub(self.base))
-            .unwrap_or(u64::MAX)
-            .min(u64::from(u32::MAX))
-      };
-      let (low, high) = (rva(*targets.start()), rva(*targets.end()));
-      if *targets.end() < self.base {
-         return Vec::new();
-      }
-      let start = self.refs.partition_point(|&r| r >> 32 < low);
-      let end = self.refs.partition_point(|&r| r >> 32 <= high);
-      self.refs[start..end]
-         .iter()
-         .map(|&r| {
-            (
-               self.base + (r & 0xFFFF_FFFF) as usize,
-               self.base + (r >> 32) as usize,
-            )
-         })
-         .collect()
-   }
-
-   /// The sites referencing `target`, in address order.
-   fn sites(&self, target: usize) -> impl Iterator<Item = usize> {
-      self
-         .range(target..=target)
-         .into_iter()
-         .map(|(site, _)| site)
-   }
-}
-
-/// Starts of the `lea reg, [rip + target]` instructions, in address order.
-pub(crate) fn lea_refs(image: &Image<'_>, target: usize) -> Vec<usize> {
-   lea_index(image).sites(target).collect()
 }
 
 /// Where the runtime makes the `surfaces` notification provider decline.
@@ -494,23 +360,6 @@ pub(crate) fn validate_scale_fade_layout(layout: ScaleFadeLayout) -> Found<Scale
       (layout.fade, 1),
    ])?;
    Ok(layout)
-}
-
-/// Each `lea r64, [rip + disp32]` in `code` mapped at `addr`, as (instruction,
-/// target).
-pub(crate) fn rip_leas(code: &[u8], addr: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-   memchr::memchr_iter(0x8D, code).filter_map(move |pos| {
-      let rex = *code.get(pos.checked_sub(1)?)?;
-      let modrm = *code.get(pos + 1)?;
-      if rex & 0xFB != 0x48 || modrm & 0xC7 != 0x05 {
-         return None;
-      }
-      let disp = i32::from_le_bytes(code.get(pos + 2..pos + 6)?.try_into().ok()?);
-      Some((
-         addr + pos - 1,
-         (addr + pos + 6).checked_add_signed(disp as isize)?,
-      ))
-   })
 }
 
 /// Mana's icon names in id order: a `MenuItem`'s icon is the index of its

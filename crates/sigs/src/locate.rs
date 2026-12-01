@@ -24,6 +24,8 @@ pub mod fields;
 #[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
+pub mod gateway;
+#[cfg(desktop_locators)]
 pub mod header;
 #[cfg(desktop_locators)]
 pub mod http;

@@ -42,10 +42,6 @@ use phoenix_sigs::{
       BinaryFile,
       Machine,
    },
-   gateway_send::{
-      DesktopGatewayRecv,
-      DesktopGatewaySend,
-   },
    index::{
       Index,
       Isa,
@@ -302,7 +298,7 @@ fn check(
          );
          report(
             "gateway send",
-            DesktopGatewaySend::locate(image).map(|gw| {
+            locate::gateway::send(ix).map(|gw| {
                format!(
                   "{} ({} slots, ok {:#x})",
                   at(gw.start_send_fn),
@@ -313,7 +309,7 @@ fn check(
          );
          report(
             "gateway receive",
-            DesktopGatewayRecv::locate(image).map(|recv| {
+            locate::gateway::recv(ix).map(|recv| {
                recv
                   .streams
                   .iter()
@@ -484,7 +480,7 @@ fn check(
          );
          report(
             "gateway send",
-            phoenix_sigs::macos::gateway_send(image).map(|gw| {
+            locate::gateway::send(ix).map(|gw| {
                format!(
                   "{} ({} slots, ok {:#x})",
                   at(gw.start_send_fn),
@@ -495,7 +491,7 @@ fn check(
          );
          report(
             "gateway receive",
-            phoenix_sigs::macos::gateway_recv(image).map(|recv| {
+            locate::gateway::recv(ix).map(|recv| {
                recv
                   .streams
                   .iter()

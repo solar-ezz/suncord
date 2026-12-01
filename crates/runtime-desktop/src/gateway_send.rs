@@ -31,19 +31,22 @@ use phoenix_runtime::gateway::{
 };
 use phoenix_sigs::{
    Found,
-   gateway_send::{
-      DesktopGatewayRecv,
-      DesktopGatewaySend,
+   locate::gateway::{
+      self,
+      GatewayRecv,
       WS_MESSAGE_TEXT_TAG,
    },
 };
 use serde::Serialize;
 
-use crate::discord::{
-   HostAllocFn,
-   HostDeallocFn,
-   RawVec,
-   host_allocator,
+use crate::{
+   discord::{
+      HostAllocFn,
+      HostDeallocFn,
+      RawVec,
+      host_allocator,
+   },
+   located::LazyIndex,
 };
 
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -87,15 +90,8 @@ struct Dispatch<'a, T> {
    d:  &'a T,
 }
 
-pub fn install(image: &Image<'static>) {
-   let located = if crate::X86_CODE {
-      crate::located::get("gateway_send::send", || DesktopGatewaySend::locate(image))
-   } else {
-      crate::located::get("macos::gateway_send", || {
-         phoenix_sigs::macos::gateway_send(image)
-      })
-   };
-   let found = match located {
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
+   let found = match crate::located::get("gateway::send", || gateway::send(ix)) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("gateway send: {err}, phoenix.gateway.onSend inactive");
@@ -103,13 +99,7 @@ pub fn install(image: &Image<'static>) {
       },
    };
    // located first, since the start_send swap hides the SocketSink
-   let recv = if crate::X86_CODE {
-      crate::located::get("gateway_send::recv", || DesktopGatewayRecv::locate(image))
-   } else {
-      crate::located::get("macos::gateway_recv", || {
-         phoenix_sigs::macos::gateway_recv(image)
-      })
-   };
+   let recv = crate::located::get("gateway::recv", || gateway::recv(ix));
 
    let (start_send_addr, detour_addr) = if crate::X86_CODE {
       (found.start_send_fn, start_send_detour as *const () as usize)
@@ -152,7 +142,7 @@ pub fn install(image: &Image<'static>) {
    install_recv(image, recv, host_alloc.is_some());
 }
 
-fn install_recv(image: &Image<'static>, located: Found<DesktopGatewayRecv>, can_alloc: bool) {
+fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: bool) {
    if !can_alloc {
       log::warn!("gateway receive: no host allocator, frames can't be injected");
       return;

@@ -11,8 +11,6 @@ use std::ffi::c_void;
 #[cfg(desktop_locators)]
 pub mod desktop;
 #[cfg(feature = "file")] pub mod file;
-#[cfg(desktop_locators)]
-pub mod gateway_send;
 pub mod index;
 pub mod ios;
 pub mod locate;
