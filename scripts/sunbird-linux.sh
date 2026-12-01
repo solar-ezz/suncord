@@ -164,22 +164,12 @@ done
 # A second Discord hands off to the running one and exits, so one running
 # without Sunbird is restarted with it.
 pids= sunbird=
-# Forking readlink, tr, and grep for every process took seconds on a busy
-# desktop, so all of /proc is matched in a few processes. One ls -l prints
-# every exe link's target, which awk compares literally from the first " -> "
-# (the link name /proc/N/exe has no spaces).
+# Forking readlink, tr, and grep per process took seconds on a busy desktop.
+# awk reads each exe target literally from the first " -> ".
 exes=\$(QUOTING_STYLE=literal ls -l /proc/[0-9]*/exe 2>/dev/null | D=" -> \$discord" awk '
    substr(\$0, index(\$0, " -> ")) == ENVIRON["D"] {
       match(\$0, /\\/proc\\/[0-9]+\\/exe/); print substr(\$0, RSTART, RLENGTH - 4) }')
-if printf 'a\\0' | grep -qxzF a 2>/dev/null; then
-   envs=\$(grep -lxzF "APPIMAGE=\$discord" /proc/[0-9]*/environ 2>/dev/null | sed 's|/environ\$||')
-else
-   # BusyBox builds without CONFIG_EXTRA_COMPAT have no grep -z.
-   envs=
-   for p in /proc/[0-9]*; do
-      tr '\\0' '\\n' <"\$p/environ" 2>/dev/null | grep -qxF "APPIMAGE=\$discord" && envs="\$envs \$p"
-   done
-fi
+envs=\$(grep -lxzF "APPIMAGE=\$discord" /proc/[0-9]*/environ 2>/dev/null | sed 's|/environ\$||')
 for p in \$(printf '%s\\n' \$exes \$envs | sort -u); do
    pids="\$pids \${p#/proc/}"
    grep -q libphoenix "\$p/maps" 2>/dev/null && sunbird=1
