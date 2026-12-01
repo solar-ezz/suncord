@@ -37,7 +37,6 @@ use phoenix_hook::{
 };
 use phoenix_sigs::{
    Found,
-   desktop,
    file::{
       BinaryFile,
       Machine,
@@ -276,14 +275,14 @@ fn check(
          if abi == x86::Abi::Win64 {
             report(
                "Windows restart",
-               desktop::windows_restart_script(image).map(at),
+               locate::windows_restart_script(image).map(at),
             );
          }
          let http = locate::http::http_transport(ix);
          report(
             "http transport",
             http.as_ref().map_err(Clone::clone).and_then(|http| {
-               desktop::entry_moved(image, http.send_fn)
+               locate::entry_moved(image, http.send_fn)
                   .map(|_| format!("{} request {:x?}", at(http.send_fn), http.request))
             }),
          );
@@ -338,7 +337,7 @@ fn check(
                None => Err("no http transport".to_owned()),
             },
          );
-         report("notification gate", desktop::notification_gate(image).map(at));
+         report("notification gate", locate::notification_gate(ix).map(at));
          if abi == x86::Abi::SysV {
             report(
                "va scaler lookup",
@@ -385,7 +384,7 @@ fn check(
          );
          report(
             "icon names",
-            desktop::icon_names(image).map(|names| format!("{} names", names.len())),
+            locate::menu::icon_names(image).map(|names| format!("{} names", names.len())),
          );
          report(
             "native modal",

@@ -30,7 +30,6 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::{
    Found,
-   desktop::Gpui,
    index::{
       Index,
       Isa,
@@ -69,7 +68,10 @@ use phoenix_sigs::{
          self,
          TextFields,
       },
-      gpui,
+      gpui::{
+         self,
+         Gpui,
+      },
       gpui_layout::{
          self,
          GpuiLayout,
@@ -158,7 +160,7 @@ impl<'img> LazyIndex<'img> {
    /// never builds the index for it.
    pub fn hookable(&self, func: usize) -> Found<String> {
       #[cfg(target_arch = "x86_64")]
-      return phoenix_sigs::desktop::entry_moved(self.image, func)
+      return locate::entry_moved(self.image, func)
          .map(|moved| format!("{func:#x} ({moved} bytes moved)"));
       #[cfg(not(target_arch = "x86_64"))]
       match self.image.function_bounds(func) {

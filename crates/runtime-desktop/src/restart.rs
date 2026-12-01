@@ -1,5 +1,5 @@
 use phoenix_hook::image::Image;
-use phoenix_sigs::desktop::{
+use phoenix_sigs::locate::{
    WINDOWS_RESTART_SCRIPT,
    windows_restart_script,
 };
@@ -27,7 +27,7 @@ Start-Process -FilePath $exePath @opts
 "#;
 
 pub fn install(image: &Image<'static>) {
-   let addr = match crate::located::get("desktop::windows_restart_script", || {
+   let addr = match crate::located::get("locate::windows_restart_script", || {
       windows_restart_script(image)
    }) {
       Ok(addr) => addr,

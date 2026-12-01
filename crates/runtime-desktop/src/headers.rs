@@ -24,9 +24,9 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_sigs::{
-   desktop,
-   locate::header,
+use phoenix_sigs::locate::{
+   Frame,
+   header,
 };
 
 use crate::{
@@ -191,7 +191,7 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
 
 /// The symbols, the call adding the name in each header builder, and what the
 /// detours read the message id from.
-type Located = (Symbols, Vec<usize>, desktop::Frame);
+type Located = (Symbols, Vec<usize>, Frame);
 
 /// Finds [`Located`]. Runs before any hook goes in.
 pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<Located, String> {
@@ -241,11 +241,7 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
       }
    };
    let sites = found.sites.iter().map(|site| site.site).collect();
-   Ok((
-      symbols,
-      sites,
-      desktop::Frame::of(phoenix_hook::x86::Abi::of(image)),
-   ))
+   Ok((symbols, sites, Frame::of(phoenix_hook::x86::Abi::of(image))))
 }
 
 /// Message id to author id, `0` while the lookup is pending or found nothing.

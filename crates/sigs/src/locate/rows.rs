@@ -15,7 +15,6 @@ use phoenix_hook::arm64::Insn;
 
 use crate::{
    Found,
-   desktop::Frame,
    index::{
       Func,
       Index,
@@ -31,7 +30,10 @@ use crate::{
          Val,
       },
    },
-   locate::header::regs_at,
+   locate::{
+      Frame,
+      header::regs_at,
+   },
 };
 
 const MEMBER_ID: &[u8] = b"member-{}-{}";

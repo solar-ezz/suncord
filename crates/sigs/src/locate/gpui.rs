@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use crate::{
    Found,
-   desktop::Gpui,
    index::{
       Func,
       Index,
@@ -32,6 +31,34 @@ const BLOB: usize = 0x400;
 
 /// How many functions after `div_child_div` its `SharedString` sibling may sit.
 const NEIGHBOURS: usize = 6;
+
+/// Discord's own GPUI and Mana builders the settings page calls.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Gpui {
+   /// The `Location` `div_new` takes, a static in `.rdata`.
+   pub caller_loc:       usize,
+   pub div_new:          usize,
+   pub div_flex:         usize,
+   pub div_flex_col:     usize,
+   pub div_style_mut:    usize,
+   pub div_child_div:    usize,
+   pub div_child_button: usize,
+   pub div_into_any:     usize,
+   pub div_push_any:     Option<usize>,
+   pub str_into_any:     Option<usize>,
+   pub text_block:       usize,
+   pub switch_new:       usize,
+   pub switch_into_div:  usize,
+   pub button_new:       usize,
+   pub action_row:       usize,
+   pub alloc_or_oom:     usize,
+   /// Discord's `Switch` label, description and `on_change` setters, and a
+   /// `Button::on_click`, which the layouts are read from.
+   pub switch_label:     usize,
+   pub switch_desc:      usize,
+   pub switch_on_change: usize,
+   pub button_on_click:  usize,
+}
 
 /// The hover refinement box in `Interactivity` and its style initializer.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]

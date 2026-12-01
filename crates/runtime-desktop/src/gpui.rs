@@ -32,12 +32,10 @@ use phoenix_runtime::{
    },
 };
 use phoenix_sigs::{
-   desktop::{
-      self,
-      layout,
-   },
+   desktop::layout,
    locate::{
       self,
+      gpui::Gpui,
       gpui_layout::{
          GpuiLayout,
          StyleOffsets,
@@ -618,7 +616,7 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
       }
    });
    let (
-      desktop::Gpui {
+      Gpui {
          caller_loc,
          div_new,
          div_flex,
@@ -689,16 +687,14 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
 /// that returns through `x8` swapped for an `image::sret_caller` thunk, so they
 /// are called the x86 way, result slot first, like the types here say.
 #[cfg(arm64_desktop)]
-fn arm64_builders(
-   ix: &crate::located::LazyIndex<'_>,
-) -> Result<(desktop::Gpui, GpuiLayout, usize), String> {
+fn arm64_builders(ix: &crate::located::LazyIndex<'_>) -> Result<(Gpui, GpuiLayout, usize), String> {
    let gpui = crate::located::GPUI.get(ix)?;
    let layout = crate::located::GPUI_LAYOUTS.get(ix)?;
    let raw = gpui.div_into_any;
    let thunk = |addr: usize| {
       phoenix_hook::image::sret_caller(addr).ok_or_else(|| "no memory for a thunk".to_owned())
    };
-   let thunked = desktop::Gpui {
+   let thunked = Gpui {
       div_new: thunk(gpui.div_new)?,
       div_flex: thunk(gpui.div_flex)?,
       div_flex_col: thunk(gpui.div_flex_col)?,
@@ -719,7 +715,7 @@ fn arm64_builders(
 #[cfg(not(arm64_desktop))]
 fn arm64_builders(
    _ix: &crate::located::LazyIndex<'_>,
-) -> Result<(desktop::Gpui, GpuiLayout, usize), String> {
+) -> Result<(Gpui, GpuiLayout, usize), String> {
    Err("no arm64 builders off macOS".to_owned())
 }
 

@@ -23,9 +23,9 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::Decoration;
-use phoenix_sigs::{
-   desktop::Frame,
-   locate::rows::{
+use phoenix_sigs::locate::{
+   Frame,
+   rows::{
       self,
       DmRow,
       MemberName,

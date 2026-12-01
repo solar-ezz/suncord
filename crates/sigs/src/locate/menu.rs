@@ -6,6 +6,8 @@ use std::collections::{
    HashSet,
 };
 
+#[cfg(desktop_locators)] use phoenix_hook::image::Image;
+
 use crate::{
    Found,
    index::{
@@ -734,4 +736,39 @@ pub fn message_context_menu(ix: &Index<'_>) -> Found<MessageMenu> {
       separator_tag: separator_tag(ix, &push, &layout),
       layout,
    })
+}
+
+/// Mana's icon names in id order: a `MenuItem`'s icon is the index of its
+/// name in this list.
+///
+/// The icon table pairs each name with `icons/<Name>.svg`, and the ids are
+/// the names sorted, which Discord's own menu icons (`Copy` 0x99, `Id` 0x15b,
+/// `Link` 0x177, `Trash` 0x280 on 2026-11 builds) confirm. Linux builds share
+/// 46 of the paths with other strings outside the table's run, so every path
+/// in the image counts.
+#[cfg(desktop_locators)]
+pub fn icon_names(image: &Image<'_>) -> Found<Vec<String>> {
+   /// The longest name read.
+   const NAME: usize = 128;
+   let mut names = image
+      .find_bytes_iter(b"icons/")
+      .filter_map(|at| {
+         let rest = image.read(at + 6, NAME)?;
+         let end = rest.iter().position(|byte| !byte.is_ascii_alphanumeric())?;
+         // `Name.secondary.svg` is a second layer of `Name`, with no id.
+         (end > 0 && rest[end..].starts_with(b".svg"))
+            .then(|| String::from_utf8_lossy(&rest[..end]).into_owned())
+      })
+      .collect::<Vec<_>>();
+   names.sort_unstable();
+   names.dedup();
+   let has = |name: &str| {
+      names
+         .binary_search_by(|probe| probe.as_str().cmp(name))
+         .is_ok()
+   };
+   if names.len() < 100 || !["Copy", "Id", "Link", "Trash"].into_iter().all(has) {
+      return Err(format!("icon table holds {} names", names.len()));
+   }
+   Ok(names)
 }

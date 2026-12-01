@@ -491,7 +491,7 @@ fn open_access_gate(
 /// macOS the webview stacking hCaptcha needs.
 fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
    if X86_CODE {
-      health::feature("notification_gate", || open_notification_gate(image));
+      health::feature("notification_gate", || open_notification_gate(image, ix));
    } else {
       health::feature("notification_gate", || close_enforced(image, ix));
       // Linux's webviews have no frame to order under.
@@ -580,13 +580,13 @@ fn route_direct_calls(image: &Image<'static>) {
 /// Makes the `surfaces` notification provider decline message alerts, which it
 /// claims and returns empty on a gated client, so the planner's fallback builds
 /// the real one. The x86 counterpart of macOS's [`close_enforced`].
-fn open_notification_gate(image: &Image<'static>) {
+fn open_notification_gate(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
    let decline: &[u8] = match phoenix_hook::x86::Abi::of(image) {
       phoenix_hook::x86::Abi::SysV => &[0x31, 0xC0, 0xC3],
       phoenix_hook::x86::Abi::Win64 => &[0x31, 0xC0, 0x90],
    };
-   let gate = match crate::located::get("desktop::notification_gate", || {
-      phoenix_sigs::desktop::notification_gate(image)
+   let gate = match crate::located::get("locate::notification_gate", || {
+      phoenix_sigs::locate::notification_gate(ix)
    }) {
       Ok(gate) => gate,
       Err(err) => {

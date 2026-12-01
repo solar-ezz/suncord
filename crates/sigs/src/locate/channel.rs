@@ -6,10 +6,7 @@ use iced_x86::Mnemonic;
 
 use crate::{
    Found,
-   desktop::{
-      Frame,
-      layout,
-   },
+   desktop::layout,
    index::{
       Func,
       Index,
@@ -24,6 +21,7 @@ use crate::{
          Val,
       },
    },
+   locate::Frame,
    one,
 };
 

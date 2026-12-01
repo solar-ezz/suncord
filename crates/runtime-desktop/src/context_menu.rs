@@ -37,13 +37,11 @@ use phoenix_runtime::{
    WasmTab,
 };
 use phoenix_sigs::{
-   desktop::{
-      icon_names,
-      layout,
-   },
+   desktop::layout,
    locate::menu::{
       MenuLayout,
       SubmenuLayout,
+      icon_names,
    },
 };
 
@@ -486,7 +484,7 @@ fn legacy_icon(icon: &str) -> Option<u16> {
 
 /// Locates and hooks `MessageContextMenu` from `DllMain`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   match crate::located::get("desktop::icon_names", || icon_names(image)) {
+   match crate::located::get("menu::icon_names", || icon_names(image)) {
       Ok(names) => {
          let _ = ICON_NAMES.set(names);
       },
