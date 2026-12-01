@@ -291,6 +291,7 @@ impl Platform for Mobile {
          | Tweak::NoAfkMove
          | Tweak::SaveAvatars
          | Tweak::CollapseChannels
+         | Tweak::ExpandProfileRoles
          | Tweak::StayAfterForward
          | Tweak::QuickReactions(_)
          | Tweak::SpotifyKeepPlayingInVoice

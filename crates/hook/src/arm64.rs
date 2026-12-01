@@ -48,6 +48,14 @@ pub enum Insn {
       offset: usize,
       size:   usize,
    },
+   /// `ldr`/`ldrb`/`ldrh` of `size` bytes at `[rn, rm]`, with any extend or
+   /// shift of `rm`.
+   LoadReg {
+      rt:   Reg,
+      rn:   Reg,
+      rm:   Reg,
+      size: usize,
+   },
    /// `str`/`strb`/`strh` with an unsigned scaled offset.
    Store {
       rt:     Reg,
@@ -72,6 +80,13 @@ pub enum Insn {
    MovN {
       rd:   Reg,
       imm:  u64,
+      wide: bool,
+   },
+   /// `bic rd, rn, rm` with no shift, `rn & !rm`.
+   Bic {
+      rd:   Reg,
+      rn:   Reg,
+      rm:   Reg,
       wide: bool,
    },
    /// `mov rd, rm` (`orr rd, xzr, rm`).
@@ -277,6 +292,24 @@ pub fn decode(word: u32, pc: usize) -> Insn {
             wide,
          }
       },
+      // ldr (register offset), integer registers.
+      _ if word & 0x3FE0_0C00 == 0x3860_0800 => {
+         Insn::LoadReg {
+            rt: rd,
+            rn,
+            rm: ((word >> 16) & 0x1F) as Reg,
+            size: 1 << (word >> 30),
+         }
+      },
+      // bic rd, rn, rm (no shift).
+      _ if word & 0x7FE0_FC00 == 0x0A20_0000 => {
+         Insn::Bic {
+            rd,
+            rn,
+            rm: ((word >> 16) & 0x1F) as Reg,
+            wide,
+         }
+      },
       // orr rd, zr, rm (no shift).
       _ if word & 0x7FE0_FFE0 == 0x2A00_03E0 => {
          Insn::MovReg {
@@ -434,6 +467,10 @@ fn format_insn(word: u32, pc: usize) -> String {
          let (suffix, wide) = width(size);
          format!("str{suffix} {}, [{}, #{offset:#x}]", x(rt, wide), sp(rn))
       },
+      Insn::LoadReg { rt, rn, rm, size } => {
+         let (suffix, wide) = width(size);
+         format!("ldr{suffix} {}, [{}, {}]", x(rt, wide), sp(rn), x(rm, true))
+      },
       Insn::LdAdd { rs, rt, rn, size } => {
          let (suffix, wide) = width(size);
          format!("ldadd{suffix} {}, {}, [{}]", x(rs, wide), x(rt, wide), sp(rn))
@@ -446,6 +483,9 @@ fn format_insn(word: u32, pc: usize) -> String {
          wide,
       } => format!("movk {}, #{imm:#x}, lsl #{shift}", x(rd, wide)),
       Insn::MovN { rd, imm, wide } => format!("movn {}, #{imm:#x}", x(rd, wide)),
+      Insn::Bic { rd, rn, rm, wide } => {
+         format!("bic {}, {}, {}", x(rd, wide), x(rn, wide), x(rm, wide))
+      },
       Insn::MovReg { rd, rm, wide } => format!("mov {}, {}", x(rd, wide), x(rm, wide)),
       Insn::Cset { rd, cond } => format!("cset {}, {}", x(rd, false), cond_name(cond)),
       Insn::Bl { target } => format!("bl {target:#x}"),

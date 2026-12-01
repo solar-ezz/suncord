@@ -50,6 +50,7 @@ mod ready;
 mod recovery;
 #[cfg(windows)]
 mod restart;
+mod roles;
 mod rows;
 mod selectable;
 mod server_list;
@@ -361,6 +362,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("client_commands", || client_commands::install(&image, &ix));
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
+   feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
    feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
@@ -877,6 +879,7 @@ impl Platform for Desktop {
          Tweak::SaveAvatars => Hold::AvatarViewer,
          Tweak::FavoriteMedia => Hold::FavoriteMedia,
          Tweak::CollapseChannels => Hold::CollapsedChannels,
+         Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::SpotifyKeepPlayingInVoice => Hold::Spotify(spotify::Tweak::NoAutoPause),
          Tweak::SpotifyKeepActivityWhenIdle => Hold::Spotify(spotify::Tweak::IdleActivity),

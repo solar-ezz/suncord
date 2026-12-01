@@ -110,6 +110,8 @@ pub enum Tweak {
    SaveAvatars,
    FavoriteMedia,
    CollapseChannels,
+   /// Keeps the profile popout's role list drawn whole.
+   ExpandProfileRoles,
    StayAfterForward,
    NoHaptics,
    SpotifyKeepPlayingInVoice,
@@ -136,6 +138,7 @@ impl FromStr for Tweak {
          "save-avatars" => Self::SaveAvatars,
          "favorite-media" => Self::FavoriteMedia,
          "collapse-channels" => Self::CollapseChannels,
+         "expand-profile-roles" => Self::ExpandProfileRoles,
          "stay-after-forward" => Self::StayAfterForward,
          "no-haptics" => Self::NoHaptics,
          "spotify-keep-playing-in-voice" => Self::SpotifyKeepPlayingInVoice,

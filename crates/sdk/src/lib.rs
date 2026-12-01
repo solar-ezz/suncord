@@ -95,6 +95,8 @@ names! {
       /// Android.
       FavoriteMedia = "favorite-media",
       CollapseChannels = "collapse-channels",
+      /// Profile popouts draw every role in their list, not just the ones that fit.
+      ExpandProfileRoles = "expand-profile-roles",
       /// Forwarding to one destination keeps the current channel open.
       StayAfterForward = "stay-after-forward",
       NoHaptics = "no-haptics",

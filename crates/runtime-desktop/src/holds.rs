@@ -24,6 +24,7 @@ use crate::{
    },
    forward,
    reactions,
+   roles,
    sidebar,
    spotify::{
       self,
@@ -40,6 +41,7 @@ pub enum Hold {
    FavoriteMedia,
    StreamQuality,
    CollapsedChannels,
+   ExpandRoles,
    StayAfterForward,
    QuickReactions(u8),
    HiddenGift,
@@ -60,6 +62,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub fn take(owner: &str, hold: Hold) -> Option<u64> {
    let taken = match hold {
       Hold::CollapsedChannels => sidebar::collapse(true),
+      Hold::ExpandRoles => roles::acquire(),
       Hold::StayAfterForward => forward::acquire(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -116,6 +119,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
             sidebar::collapse(false);
          },
          Hold::StayAfterForward => forward::release(),
+         Hold::ExpandRoles => roles::release(),
          Hold::HiddenGift => {
             composer::hide_gift(false);
          },

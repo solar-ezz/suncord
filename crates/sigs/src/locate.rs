@@ -49,6 +49,8 @@ pub mod message;
 pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
+pub mod profile_roles;
+#[cfg(desktop_locators)]
 pub mod rail;
 #[cfg(desktop_locators)]
 pub mod reactions;
@@ -88,24 +90,23 @@ pub mod gpui_layout;
 #[cfg(desktop_locators)]
 pub mod mana_theme;
 
-#[cfg(desktop_locators)]
-use phoenix_hook::arm64::Insn;
-use phoenix_hook::image::Image;
+use phoenix_hook::{
+   arm64::Insn,
+   image::Image,
+};
 
 #[cfg(desktop_locators)]
-use crate::index::{
-   Native,
-   flow::{
-      self,
-      Regs,
-      Val,
-   },
+use crate::index::flow::{
+   self,
+   Regs,
+   Val,
 };
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Native,
       Op,
       Reg,
       Step,
@@ -668,6 +669,12 @@ pub const LOCATORS: &[Locator] = &[
          emoji_check(ix)
             .map(|check| format!("{:#x}, intention +{:#x}", check.func, check.intention))
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "profile roles",
+      families: DESKTOP,
+      run:      |ix| profile_roles::expand_roles(ix).map(|patches| format!("{patches:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1379,11 +1386,13 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
       else {
          return false;
       };
-      // `bic w0, w(one), w(flag)`, which has no `Op` of its own.
-      let bic_not = 0x0A20_0000 | u32::from(flag) << 16 | u32::from(one) << 5 | u32::from(this);
       base == this
          && from == this
-         && ix.image.read_u32(bic.at) == Some(bic_not)
+         && matches!(
+            bic.native,
+            Native::Arm64(Insn::Bic { rd, rn, rm, wide: false })
+               if rd == this && rn == one && rm == flag
+         )
          && tail.iter().take(2).any(|step| step.op == Op::Ret)
    })
 }

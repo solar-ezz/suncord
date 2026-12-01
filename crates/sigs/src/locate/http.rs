@@ -491,6 +491,7 @@ fn table_index(image: &Image<'_>, step: &Step) -> Option<[Reg; 2]> {
          let index = Reg::try_from(index.number()).ok()?;
          Some([index; 2])
       },
+      Native::Arm64(Insn::LoadReg { rn, rm, .. }) => Some([rn, rm]),
       Native::Arm64(Insn::Other(word))
          if word & 0x3F20_0C00 == 0x3820_0800 && word & 0x00C0_0000 != 0 =>
       {
