@@ -5,7 +5,7 @@
 //! mode's header row adds the name wrapper with one `child_node` call, found by
 //! [`header::message_header`]; those calls are pointed at [`name_detour`],
 //! which adds the decorations' icons as Discord's node SVG leaves right after,
-//! and their text as nodes of its own ([`desktop::node_text`]).
+//! and their text as nodes of its own ([`header::node_text`]).
 //!
 //! The header only knows the message id, so a worker looks its author up in
 //! Phoenix's message store once per message.
@@ -75,7 +75,7 @@ pub struct Symbols {
    svg_new:    SvgNewFn,
    push_svg:   PushSvgFn,
    svg_color:  usize,
-   /// Absent where [`desktop::node_text`] missed, so only icons are drawn.
+   /// Absent where [`header::node_text`] missed, so only icons are drawn.
    text:       Option<TextFns>,
    /// `[frame+slot]` holds the message id at each site.
    slots:      Vec<usize>,
@@ -85,7 +85,7 @@ struct TextFns {
    new:   NodeNewFn,
    color: TextColorFn,
    push:  PushTextFn,
-   /// Absent where [`desktop::name_style`] missed, so text keeps GPUI's font.
+   /// Absent where [`header::name_style`] missed, so text keeps GPUI's font.
    style: Option<NameStyle>,
 }
 
@@ -203,11 +203,11 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
    if svg.size > LEAF_WORDS * 8 {
       return Err(format!("the node SVG leaf is {:#x} bytes", svg.size));
    }
-   let text = crate::located::get("desktop::node_text", || desktop::node_text(image, &found))
+   let text = crate::located::get("header::node_text", || header::node_text(ix, &found))
       .inspect_err(|err| log::warn!("desktop headers: {err}, drawing icons only"))
       .ok();
    let style = text.and_then(|_| {
-      crate::located::get("desktop::name_style", || desktop::name_style(image, &found))
+      crate::located::get("header::name_style", || header::name_style(ix, &found))
          .inspect_err(|err| log::warn!("desktop headers: {err}, text keeps the default font"))
          .ok()
    });

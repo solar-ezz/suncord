@@ -489,7 +489,7 @@ fn check(
             header
                .as_ref()
                .map_err(|_| "needs the message header".to_owned())
-               .and_then(|header| desktop::node_text(image, header))
+               .and_then(|header| locate::header::node_text(ix, header))
                .map(|text| {
                   format!(
                      "node_new {}, text_color {}, push_text {}",
@@ -504,7 +504,7 @@ fn check(
             header
                .as_ref()
                .map_err(|_| "needs the message header".to_owned())
-               .and_then(|header| desktop::name_style(image, header))
+               .and_then(|header| locate::header::name_style(ix, header))
                .map(|style| {
                   format!(
                      "typography {} style {:#x}, scale {}, line_height {} {}px",

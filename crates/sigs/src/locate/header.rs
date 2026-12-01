@@ -522,3 +522,352 @@ fn leaf_size(ix: &Index<'_>, push: usize, color: usize) -> Found<usize> {
       })
       .ok_or_else(|| "node SVG leaf size not found".to_owned())
 }
+
+/// Discord's node text: a node of its own, colored, holding a text child.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct NodeText {
+   /// `node_new() -> node`, taking nothing.
+   pub new:   usize,
+   /// `text_color(node, rgba: u32) -> node`, `0xRRGGBBAA` as GPUI's `rgba`.
+   pub color: usize,
+   /// `push_text(node, &text) -> node`, moving a 24-byte `SmolStr` in.
+   pub push:  usize,
+}
+
+/// The typography of the author's name in message headers.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NameStyle {
+   /// `typography(node, style: u32) -> node`, setting the font, size, weight
+   /// and line height of Discord's text style `style`.
+   pub typography:  usize,
+   /// The name's text style, before a setting adds to it for bolder names.
+   pub style:       u32,
+   /// `scale(px: f32) -> f32`, applying Discord's zoom to a size.
+   pub scale:       usize,
+   /// `line_height(node, px: f32) -> node`.
+   pub line_height: usize,
+   /// The name's line height before `scale`, in px.
+   pub height:      f32,
+}
+
+/// The functions holding the header name calls.
+fn builders(header: &MessageHeader) -> Vec<usize> {
+   let mut builders = header
+      .sites
+      .iter()
+      .map(|site| site.builder)
+      .collect::<Vec<_>>();
+   builders.sort_unstable();
+   builders.dedup();
+   builders
+}
+
+/// The registers `step` reads.
+fn reads(ix: &Index<'_>, step: &Step) -> u32 {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      InstructionInfoFactory,
+      OpAccess,
+   };
+   let bit = |reg: Reg| 1_u32 << reg;
+   if let Native::X86(_) = step.native {
+      let Some(code) = ix.image.read(step.at, usize::from(step.len)) else {
+         return u32::MAX;
+      };
+      let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+      let mut factory = InstructionInfoFactory::new();
+      return factory
+         .info(&insn)
+         .used_registers()
+         .iter()
+         .filter(|used| {
+            matches!(
+               used.access(),
+               OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            )
+         })
+         .filter_map(|used| {
+            let full = used.register().full_register();
+            if !full.is_gpr64() {
+               return None;
+            }
+            Reg::try_from(full.number()).ok().map(bit)
+         })
+         .fold(0, |mask, reg| mask | reg);
+   }
+   match step.op {
+      Op::Move { src, .. } => bit(src),
+      Op::Offset { base, .. }
+      | Op::Load { base, .. }
+      | Op::LoadPair { base, .. }
+      | Op::CmpMem { base, .. }
+      | Op::TestMem { base, .. }
+      | Op::Atomic { base, .. }
+      | Op::Store {
+         value: Value::Imm(_),
+         base,
+         ..
+      } => bit(base),
+      Op::Store {
+         value: Value::Reg(value),
+         base,
+         ..
+      } => bit(base) | bit(value),
+      Op::StorePair {
+         values: [first, second],
+         base,
+         ..
+      } => bit(base) | bit(first) | bit(second),
+      Op::Cmp { reg, .. } => bit(reg),
+      Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Addr { .. } | Op::Imm { .. } | Op::Ret => 0,
+      Op::Global { .. } | Op::Other => u32::MAX,
+   }
+}
+
+/// Whether `func` calls or leaves before reading an argument register.
+fn takes_nothing(ix: &Index<'_>, func: usize) -> bool {
+   const HEAD: usize = 8;
+   let args = (0..4)
+      .filter_map(|index| ix.isa.arg(index))
+      .fold(0_u32, |mask, reg| mask | 1 << reg);
+   let Ok(func) = ix.func(func) else {
+      return false;
+   };
+   for step in func.head(HEAD) {
+      if flow::calls(&step) || matches!(step.op, Op::Jump(_) | Op::Ret) {
+         return true;
+      }
+      if reads(ix, &step) & args != 0 {
+         return false;
+      }
+   }
+   false
+}
+
+/// The calls `func` makes before its first return, a tail jump counting as
+/// the last.
+fn straight_calls(ix: &Index<'_>, func: usize) -> Vec<(usize, usize)> {
+   let Ok(func) = ix.func(func) else {
+      return Vec::new();
+   };
+   let mut calls = Vec::new();
+   for step in func.steps() {
+      match step.op {
+         Op::Call(callee) => calls.push((step.at, callee)),
+         Op::Jump(target) if !(func.start..func.end).contains(&target) => {
+            calls.push((step.at, target));
+            break;
+         },
+         Op::Ret => break,
+         _ => {},
+      }
+   }
+   calls
+}
+
+/// Whether `func` converts its second argument into a stack slot with its
+/// first call and sets the node's color from that slot with its second, as
+/// the child pushes convert their argument before pushing it.
+fn converts_color(ix: &Index<'_>, func: usize, push_child: usize) -> bool {
+   let (Some(node), Some(color)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return false;
+   };
+   let calls = straight_calls(ix, func);
+   let ([(convert, _), (set, callee)], Ok(func)) = (calls.as_slice(), ix.func(func)) else {
+      return false;
+   };
+   if *callee == push_child {
+      return false;
+   }
+   let steps = func.steps();
+   let regs = regs_at(ix.isa, &steps);
+   let at = |site: usize| steps.iter().position(|step| step.at == site);
+   let (Some(convert), Some(set)) = (at(*convert), at(*set)) else {
+      return false;
+   };
+   let mut kept = false;
+   flow::follow(ix.isa, &steps[..=convert], color, |step, holds| {
+      if step.at == steps[convert].at {
+         kept = holds(color);
+      }
+   });
+   let into = regs[convert][usize::from(node)];
+   kept && matches!(into, Val::Stack(_)) && regs[set][usize::from(color)] == into
+}
+
+/// Locates [`NodeText`] from the header builders `header` found.
+///
+/// `child_node` tags its child 0 and pushes it with one call; the text push
+/// tags its `SmolStr` 1 and pushes it with that same call, passing the same
+/// node kind. Every node the builders make opens a chain with `node_new`,
+/// which reads no argument, and each builder colors its timestamp with
+/// `text_color`.
+pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
+   const HEAD: usize = 24;
+   let isa = ix.isa;
+   let (Some(node), Some(kind_arg)) = (isa.arg(0), isa.arg(2)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let child_node = ix.func(header.child_node)?;
+   let push_child = child_node.call(0)?;
+   let kind_of = |steps: &[Step]| {
+      steps.iter().find_map(|step| {
+         match step.op {
+            Op::Addr { reg, target } if reg == kind_arg => Some(target),
+            _ => None,
+         }
+      })
+   };
+   let child_kind = kind_of(&child_node.head(HEAD)).ok_or("child_node passes no node kind")?;
+   let pushes = push_child
+      .flat_callers()
+      .filter(|func| {
+         let steps = func.head(HEAD);
+         let regs = regs_at(isa, &steps);
+         let tags_text = steps.iter().zip(&regs).any(|(step, regs)| {
+            matches!(
+               step.op,
+               Op::Store { value: Value::Imm(1), base, offset: 0, size: 4 }
+                  if matches!(regs[usize::from(base)], Val::Stack(_))
+            )
+         });
+         tags_text && kind_of(&steps) == Some(child_kind)
+      })
+      .iter()
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   let push = one("node push_text", &pushes)?;
+
+   let builders = builders(header);
+   let ret = isa.ret();
+   let mut opens = Vec::<usize>::new();
+   let mut colors = Vec::<(usize, usize)>::new();
+   for &builder in &builders {
+      let steps = ix.func(builder)?.flat_steps();
+      for (at, step) in steps.iter().enumerate() {
+         let Op::Call(target) = step.op else {
+            continue;
+         };
+         let next = (at + 1..steps.len()).find(|&index| flow::calls(&steps[index]));
+         if let Some(next) = next {
+            let mut chains = false;
+            flow::follow(isa, &steps[at + 1..=next], ret, |step, holds| {
+               if step.at == steps[next].at {
+                  chains = holds(node);
+               }
+            });
+            if chains && takes_nothing(ix, target) {
+               opens.push(target);
+            }
+         }
+         if converts_color(ix, target, push_child.start) {
+            colors.push((target, builder));
+         }
+      }
+   }
+   // The builders open more nodes than anything else they chain from.
+   let count = |func: usize| opens.iter().filter(|&&open| open == func).count();
+   let most = opens.iter().map(|&func| count(func)).max().unwrap_or(0);
+   let mut news = opens
+      .iter()
+      .copied()
+      .filter(|&func| most >= 2 && count(func) == most)
+      .collect::<Vec<_>>();
+   news.sort_unstable();
+   news.dedup();
+   let new = one("node_new", &news)?;
+   // Each header colors its timestamp; other colors are set by one builder.
+   colors.sort_unstable();
+   colors.dedup();
+   let mut shared = colors
+      .iter()
+      .map(|&(func, _)| func)
+      .filter(|&func| colors.iter().filter(|&&(other, _)| other == func).count() == builders.len())
+      .collect::<Vec<_>>();
+   shared.dedup();
+   let color = one("node text_color", &shared)?;
+   Ok(NodeText { new, color, push })
+}
+
+/// Locates [`NameStyle`] in the header builders or the calls they make.
+///
+/// The name builder picks its style as `reg += style; arg1 = reg; call
+/// typography`, then sets the line height by loading the height, calling
+/// `scale` and then `line_height`.
+pub fn name_style(ix: &Index<'_>, header: &MessageHeader) -> Found<NameStyle> {
+   let mut funcs = builders(header);
+   for builder in builders(header) {
+      funcs.extend(ix.func(builder)?.calls());
+   }
+   funcs.sort_unstable();
+   funcs.dedup();
+   let mut styles = funcs
+      .into_iter()
+      .filter_map(|func| styles_name(ix, func))
+      .collect::<Vec<_>>();
+   styles.sort_by_key(|style| style.typography);
+   styles.dedup();
+   one("name style", &styles)
+}
+
+/// The [`NameStyle`] `func` sets on a node, if it styles one as a name.
+fn styles_name(ix: &Index<'_>, func: usize) -> Option<NameStyle> {
+   const PICK: usize = 12;
+   const HEIGHT: usize = 48;
+   let arg1 = ix.isa.arg(1)?;
+   let steps = ix.func(func).ok()?.steps();
+   steps.iter().enumerate().find_map(|(at, step)| {
+      let Op::Offset { reg, base, offset } = step.op else {
+         return None;
+      };
+      let style = u32::try_from(offset).ok().filter(|&style| style < 0x100)?;
+      if reg != base || reg == ix.isa.sp() {
+         return None;
+      }
+      let window = &steps[at + 1..steps.len().min(at + PICK)];
+      let call = window
+         .iter()
+         .position(|step| matches!(step.op, Op::Call(_)))?;
+      let moved = window[..call].iter().any(|step| {
+         step.op
+            == Op::Move {
+               dst: arg1,
+               src: reg,
+            }
+      });
+      let Op::Call(typography) = window[call].op else {
+         return None;
+      };
+      if !moved {
+         return None;
+      }
+      let after = &steps[at + 2 + call..steps.len().min(at + HEIGHT + call)];
+      after.windows(2).enumerate().find_map(|(load, pair)| {
+         let (
+            Op::Global {
+               target,
+               store: false,
+            },
+            Op::Call(scale),
+         ) = (pair[0].op, pair[1].op)
+         else {
+            return None;
+         };
+         let height = f32::from_le_bytes(ix.image.read(target, 4)?.try_into().ok()?);
+         let line_height = after[load + 2..].iter().find_map(|step| {
+            match step.op {
+               Op::Call(callee) => Some(callee),
+               _ => None,
+            }
+         })?;
+         (8.0..=64.0).contains(&height).then_some(NameStyle {
+            typography,
+            style,
+            scale,
+            line_height,
+            height,
+         })
+      })
+   })
+}
