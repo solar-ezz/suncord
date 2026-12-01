@@ -79,6 +79,12 @@ impl VisibilityGuard {
    pub const fn imm8(&self) -> usize {
       self.cmp + self.len as usize - 1
    }
+
+   /// `cmp wN, #0xe`, written over the arm64 guard's `cmp wN, #0xf`.
+   #[must_use]
+   pub const fn lowered(cmp: u32) -> u32 {
+      (cmp & !(0xFFF << 10)) | (0xE << 10)
+   }
 }
 
 /// Every copy of `is_page_visible`'s page-range guard, which the runtime

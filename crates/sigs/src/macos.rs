@@ -25,12 +25,6 @@ macro_rules! pick {
    };
 }
 
-/// `cmp wN, #0xe`, written over the visibility guard's `cmp wN, #0xf`.
-#[must_use]
-pub const fn lowered_guard(cmp: u32) -> u32 {
-   (cmp & !(0xFFF << 10)) | (0xE << 10)
-}
-
 /// `fn`'s instructions with each outlined stub inlined: a `bl` to a short
 /// frameless stub becomes the stub's instructions, and its tail `b T` a `bl T`.
 /// A stub's instructions carry its call's address.
