@@ -2753,11 +2753,14 @@ fn plugin_page(name: &str) -> Option<PageModalSpec> {
    });
 
    let mut actions = Vec::new();
-   let owned = plugin.name.clone();
-   actions.push(page_button("Edit Code", false, move || {
-      // Edit Code does not touch the GPUI window or app context.
-      run(Action::EditPluginCode(owned.clone()), std::ptr::null_mut(), std::ptr::null_mut());
-   }));
+   // A wasm plugin has no JS source to edit.
+   if !phoenix_runtime::runs_wasm(&plugin.name) {
+      let owned = plugin.name.clone();
+      actions.push(page_button("Edit Code", false, move || {
+         // Edit Code does not touch the GPUI window or app context.
+         run(Action::EditPluginCode(owned.clone()), std::ptr::null_mut(), std::ptr::null_mut());
+      }));
+   }
 
    if plugin.state.is_on() && plugin.installed {
       let owned = plugin.name.clone();
