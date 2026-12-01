@@ -10,7 +10,7 @@
 //   libphoenix-{arm64,armv7}.so and libshadowhook_nothing-{arm64,armv7}.so. The site job adds
 //   libphoenix-ios.dylib from the macOS ios workflow.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
 
@@ -109,12 +109,21 @@ if (existsSync(so)) {
     bytes.write(`phoenix-version:${loader};`, slot, 'latin1');
     writeFileSync(path, bytes);
   }
-  const loader_crcs = Object.fromEntries(
-    readdirSync(out)
-      .filter((name) => /^(libphoenix-.*\.(so|dylib)|phoenix-.*\.dll)$/.test(name))
-      .sort()
-      .map((name) => [name, crc32(readFileSync(`${out}${name}`))]),
-  );
+  // Installed loaders refuse a download over `fetch::LIMIT`, so a larger loader never reaches them.
+  const limit = Number(
+    readFileSync(fileURLToPath(new URL('../../crates/runtime/src/fetch.rs', import.meta.url)), 'utf8').match(
+      /pub const LIMIT: usize = (\d+) << 20;/,
+    )?.[1] ?? NaN,
+  ) * 2 ** 20;
+  if (!(limit > 0)) throw new Error('no LIMIT in crates/runtime/src/fetch.rs');
+  const loaders = readdirSync(out)
+    .filter((name) => /^(libphoenix-.*\.(so|dylib)|phoenix-.*\.dll)$/.test(name))
+    .sort();
+  for (const name of loaders) {
+    const size = statSync(`${out}${name}`).size;
+    if (size > limit) throw new Error(`${name} is ${size} bytes, over the ${limit} byte download limit`);
+  }
+  const loader_crcs = Object.fromEntries(loaders.map((name) => [name, crc32(readFileSync(`${out}${name}`))]));
   // The desktop launchers compare these with their own copy and replace themselves before starting Discord.
   const launcher_crcs = Object.fromEntries(
     ['sunbird-linux.sh', 'sunbird-macos.sh', 'sunbird-windows-x86_64.exe']
