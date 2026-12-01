@@ -563,13 +563,11 @@ fn check(
             "message json",
             phoenix_sigs::macos::message_writer(image).map(|found| format!("{found:x?}")),
          );
+         report(
+            "access enforced",
+            phoenix_sigs::locate::access_enforced(ix).map(|func| at(func.start)),
+         );
          if macho {
-            report(
-               "access enforced",
-               phoenix_sigs::macos::access_read(image)
-                  .and_then(|read| phoenix_sigs::macos::access_enforced(image, read))
-                  .map(at),
-            );
             report(
                "pages under frame",
                phoenix_sigs::macos::pages_under_frame(image).map(at),
@@ -579,10 +577,6 @@ fn check(
                phoenix_sigs::macos::relaunch_script(image).map(at),
             );
          } else {
-            report(
-               "access enforced",
-               phoenix_sigs::locate::elf_access_enforced(ix).map(|func| at(func.start)),
-            );
             report(
                "va scaler",
                locate::video::va_scaler(ix).map(|skip| at(skip.site)),

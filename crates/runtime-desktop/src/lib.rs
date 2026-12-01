@@ -468,7 +468,7 @@ fn open_access_gate(
    let allowed = if X86_CODE {
       &ALLOWED[..]
    } else {
-      &phoenix_sigs::macos::NO_GATE[..]
+      &phoenix_sigs::locate::NO_GATE[..]
    };
    let access = located::ACCESS_GATE
       .get(ix)
@@ -500,29 +500,15 @@ fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
    }
 }
 
-/// Makes macOS's `client_access::enforced` answer false. `push_access` asks it
-/// without the access function and drops every message alert for a gated
+/// Makes arm64's `client_access::enforced` answer false. `push_access` asks
+/// it without the access function and drops every message alert for a gated
 /// account, notifications and their sounds included.
-#[cfg_attr(
-   not(target_os = "linux"),
-   expect(
-      unused_variables,
-      reason = "macOS reads `enforced` off the access read"
-   )
-)]
 fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   // Linux's access read doesn't call `enforced`, which is found by shape.
-   #[cfg(target_os = "linux")]
-   let enforced = located::get("locate::elf_access_enforced", || {
-      phoenix_sigs::locate::elf_access_enforced(ix).map(|func| func.start)
-   });
-   #[cfg(not(target_os = "linux"))]
-   let enforced = located::get("macos::access_enforced", || {
-      phoenix_sigs::macos::access_read(image)
-         .and_then(|read| phoenix_sigs::macos::access_enforced(image, read))
+   let enforced = located::get("locate::access_enforced", || {
+      phoenix_sigs::locate::access_enforced(ix).map(|func| func.start)
    });
    // SAFETY: as for the access function in `open_access_gate`.
-   match enforced.map(|at| unsafe { image.write_code(at, &phoenix_sigs::macos::NOT_ENFORCED) }) {
+   match enforced.map(|at| unsafe { image.write_code(at, &phoenix_sigs::locate::RETURN_FALSE) }) {
       Ok(Ok(())) => log::info!("access gate: not enforced, message alerts are on"),
       Ok(Err(err)) => log::error!("access gate: {err}"),
       Err(err) => log::warn!("access gate: {err}, message alerts stay off"),

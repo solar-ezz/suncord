@@ -1148,17 +1148,28 @@ pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    crate::one("access gate read", &reads)
 }
 
-/// `client_access::enforced` on Linux arm64, which the access read does not
-/// call there.
+/// `mov w0, #2; ret`, the access read answering "no gate".
+pub const NO_GATE: [u8; 8] = [0x40, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
+
+/// `mov w0, #0; ret`, an arm64 `bool` function answering false.
+pub const RETURN_FALSE: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
+
+/// `client_access::enforced` on arm64, the first call of macOS's access read.
+/// Linux's read does not call it, so there it is found by shape.
 ///
 /// `push_access` asks it and drops every message alert while it is true. In
-/// a frame it runs `ldr r, [x0]; bl state; ldrb f, [x0, #flag];
-/// mov o, #1; bic w0, o, f; ret`, with `add x0, r, #state; b read` outlined
-/// into `state` (reached through a veneer).
-pub fn elf_access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
+/// a frame it runs `ldr r, [x0]; add x0, r, #state; bl read; ldrb f, [x0,
+/// #flag]; mov o, #1; bic w0, o, f; ret`. Linux outlines the `add` and a `b
+/// read` into a stub reached through a veneer.
+pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    const OPEN: usize = 3;
    const MOST: usize = 0x40;
    let this = ix.isa.arg(0).ok_or("no first argument register")?;
+   if let Ok(first) = access_gate(ix).and_then(|read| read.call(0))
+      && enforced_shape(ix, &first.steps(), this)
+   {
+      return Ok(first);
+   }
    // `ldr r, [x0]` in the frame's first instructions keeps the scan short.
    let loads_this =
       |step: &Step| matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == this);
@@ -1169,19 +1180,35 @@ pub fn elf_access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
 
 /// Whether `steps` answer the inverse of a flag of the state `this` leads to.
 fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
-   // The frame's `ldp` and the `ret` follow the `bic`.
-   steps.windows(7).any(|window| {
-      let [load, call, flag, one, bic, ret @ ..] = window else {
+   steps.iter().enumerate().any(|(at, load)| {
+      let Op::Load {
+         reg: state,
+         base,
+         offset: 0,
+         size: 8,
+      } = load.op
+      else {
+         return false;
+      };
+      let offsets = |step: &Step| {
+         matches!(step.op, Op::Offset { reg, base, .. } if reg == this && base == state)
+      };
+      let outlined = |stub: usize| {
+         matches!(
+            ix.outlined(stub, 2).as_deref(),
+            Some([add, Step { op: Op::Jump(_), .. }]) if offsets(add)
+         )
+      };
+      let rest = match &steps[at + 1..] {
+         [add, Step { op: Op::Call(_), .. }, rest @ ..] if offsets(add) => rest,
+         [Step { op: Op::Call(stub), .. }, rest @ ..] if outlined(*stub) => rest,
+         _ => return false,
+      };
+      // The frame's `ldp` and the `ret` follow the `bic`.
+      let [flag, one, bic, tail @ ..] = rest else {
          return false;
       };
       let (
-         Op::Load {
-            reg: state,
-            base,
-            offset: 0,
-            size: 8,
-         },
-         Op::Call(stub),
          Op::Load {
             reg: flag,
             base: from,
@@ -1189,7 +1216,7 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
             ..
          },
          Op::Imm { reg: one, value: 1 },
-      ) = (load.op, call.op, flag.op, one.op)
+      ) = (flag.op, one.op)
       else {
          return false;
       };
@@ -1198,14 +1225,7 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
       base == this
          && from == this
          && ix.image.read_u32(bic.at) == Some(bic_not)
-         && ret.iter().any(|step| step.op == Op::Ret)
-         && matches!(
-            ix.outlined(stub, 2).as_deref(),
-            Some([
-               Step { op: Op::Offset { reg, base, .. }, .. },
-               Step { op: Op::Jump(_), .. },
-            ]) if *reg == this && *base == state
-         )
+         && tail.iter().take(2).any(|step| step.op == Op::Ret)
    })
 }
 
