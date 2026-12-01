@@ -84,6 +84,7 @@ use phoenix_sigs::{
          self,
          AvatarViewer,
       },
+      modal,
       menu::{
          self,
          MessageMenu,
@@ -235,9 +236,8 @@ pub static MODAL: Locator<Modal> = Locator::new("desktop::modal", |ix| {
 pub static TEXT_FIELDS: Locator<TextFields> = Locator::new("desktop::text_fields", |ix| {
    desktop::text_fields(ix.image())
 });
-pub static ANIMATION_FRAME: Locator<usize> = Locator::new("desktop::animation_frame", |ix| {
-   desktop::animation_frame(ix.image())
-});
+pub static ANIMATION_FRAME: Locator<usize> =
+   Locator::new("modal::animation_frame", |ix| modal::animation_frame(ix));
 pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
    Locator::new("menu::message_context_menu", |ix| {
       menu::message_context_menu(ix)
@@ -298,7 +298,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ACCESS_GATE,
       #[cfg(x86_desktop)]
       &TEXT_FIELDS,
-      #[cfg(x86_desktop)]
       &ANIMATION_FRAME,
       &MESSAGE_CONTEXT_MENU,
       &DM_ROW,

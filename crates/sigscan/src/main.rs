@@ -343,7 +343,6 @@ fn check(
                None => Err("no http transport".to_owned()),
             },
          );
-         report("animation frame", desktop::animation_frame(image).map(at));
          report("notification gate", desktop::notification_gate(image).map(at));
          if abi == x86::Abi::SysV {
             report(
@@ -554,10 +553,6 @@ fn check(
                .as_ref()
                .map(|layout| format!("{layout:x?}"))
                .map_err(Clone::clone),
-         );
-         report(
-            "animation frame",
-            phoenix_sigs::macos::animation_frame(image).map(at),
          );
          report(
             "scale fade",

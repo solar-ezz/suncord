@@ -977,16 +977,6 @@ fn calls(code: &[Insn]) -> impl Iterator<Item = usize> + '_ {
       .filter_map(pick!(&Insn::Bl { target } => target))
 }
 
-/// `(after, x0, x1, target)` for each `mov w0, #x0; mov w1, #x1; bl target`.
-fn allocs(code: &[Insn]) -> impl Iterator<Item = (usize, u64, u64, usize)> + '_ {
-   code.windows(3).enumerate().filter_map(|(at, window)| {
-      pick!(in *window,
-         [Insn::MovZ { rd: 0, imm: x0, .. }, Insn::MovZ { rd: 1, imm: x1, .. }, Insn::Bl { target }]
-            => (at + 3, x0, x1, target)
-      )
-   })
-}
-
 /// The body of `<ClientAccessGate as ClientSelector>::read` after its
 /// prologue: `mov x19, x2; mov x20, x0; bl enforced; cbz w0, open; ldr x1,
 /// [x19, #ready]; add x8, sp, #8; mov x0, x20; mov w2, #1; bl access_at; ldrb
@@ -2528,66 +2518,6 @@ fn arm64_pick_cx_new(
          (func, entity_clone, entity_downgrade, weak_drop)
       })
       .ok_or_else(|| format!("{name} not found"))
-}
-
-/// GPUI's per-view next-frame scheduler, `fn(window: *mut c_void, app: *mut
-/// c_void)`.
-pub fn animation_frame(image: &Image<'_>) -> Found<usize> {
-   let scrim = one("modal-layer-scrim", &image.find_data(b"modal-layer-scrim"))?;
-   let mut roots = Vec::new();
-   for (site, _) in refs_to(image, &[scrim]) {
-      let Some((_, body)) = arm64::function(image, site) else {
-         continue;
-      };
-      let Some(at) = body.iter().position(|&(pc, _)| pc == site) else {
-         continue;
-      };
-      for &(_, insn) in body[at + 1..].iter().take(28) {
-         if let Insn::Bl { target } = insn
-            && image.is_function(target)
-         {
-            roots.push(target);
-         }
-      }
-   }
-   let func_targets = |func: usize| -> Vec<usize> {
-      let Some((_, body)) = arm64::function(image, func) else {
-         return Vec::new();
-      };
-      sorted(
-         body
-            .iter()
-            .filter_map(|&(_, insn)| {
-               match insn {
-                  Insn::Bl { target } | Insn::B { target } if image.is_function(target) => {
-                     Some(target)
-                  },
-                  _ => None,
-               }
-            })
-            .collect(),
-      )
-   };
-   let is_notify = |func: usize| -> bool {
-      let Some((_, body)) = arm64::function(image, func) else {
-         return false;
-      };
-      (32..=128).contains(&body.len())
-         && body.iter().any(|&(_, insn)| matches!(insn, Insn::Blr { .. }))
-         && allocs(&flattened(image, func)).any(|(_, size, align, _)| size == 12 && align == 4)
-   };
-   let callers_of = |notify_fn: usize| {
-      sorted(
-         refs_to(image, &[notify_fn])
-            .into_iter()
-            .filter_map(|(site, _)| image.function_containing(site))
-            .collect(),
-      )
-   };
-
-   crate::desktop::find_animation_frame(sorted(roots), func_targets, is_notify, callers_of, |f| {
-      arm64::function(image, f).is_some_and(|(_, body)| body.len() <= 64)
-   })
 }
 
 /// Decodes `ScaleFade`'s byte size from the `[x0 + off]` copies in

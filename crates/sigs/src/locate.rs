@@ -29,6 +29,8 @@ pub mod image;
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
+#[cfg(desktop_locators)]
+pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
 pub mod rail;
@@ -659,6 +661,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "settings layer",
       families: DESKTOP,
       run:      |ix| settings::settings_layer(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "animation frame",
+      families: DESKTOP,
+      run:      |ix| modal::animation_frame(ix).map(|func| format!("{func:#x}")),
    },
    #[cfg(desktop_locators)]
    Locator {
