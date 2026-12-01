@@ -8,14 +8,12 @@
 
 use std::ffi::c_void;
 
-#[cfg(desktop_locators)]
-pub mod desktop;
 #[cfg(feature = "file")] pub mod file;
 pub mod index;
+#[cfg(desktop_locators)]
+pub mod layout;
 pub mod ios;
 pub mod locate;
-#[cfg(desktop_locators)]
-pub mod macos;
 pub mod registry;
 
 /// What a locator found, or why this build does not match it.

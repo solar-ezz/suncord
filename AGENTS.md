@@ -39,7 +39,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `crates/ui-desktop` | Desktop UI host primitives (clipboard, URLs, notifications, tray, GPUI surface hooks), one file per OS. |
 | `crates/wire` | Tagged values and bridge frames (`HostCall`, `DispatchEvent`). |
 | `crates/hook` | Image scanner, `swap_words`, and every inline hook through ShadowHook (`sunhook-sys`) on Android ARM, Windows and Linux x86-64, and macOS arm64. It runs in unique mode, so a second hook on one function (including `phoenix.native.hook`) is refused. |
-| `crates/sigs`, `crates/sigscan` | Gateway registry walk, handler ABI, and binary locators (`desktop.rs`, `mobile.rs`, `macos.rs`). `sigscan` dumps a library's registry, runs `check` (every locator for that platform, exit 1 on a miss), and looks up strings, refs, and disassembly. |
+| `crates/sigs`, `crates/sigscan` | Gateway registry walk, handler ABI, and binary locators (`locate/`, on the `index` engine). `sigscan` dumps a library's registry, runs `check` (every locator for that platform, exit 1 on a miss), and looks up strings, refs, and disassembly. |
 | `wit/` | `sunbird:plugin` WIT package for wasm plugins. Each grant is an interface, and a plugin includes the `with-*` world for each grant it needs, so its component imports list its grants. |
 | `crates/patcher` | Patches and signs split APKs as a library and CLI (merged single APK or individually signed splits). |
 | `crates/patcher-web` | `crates/patcher` compiled to wasm for the site. |

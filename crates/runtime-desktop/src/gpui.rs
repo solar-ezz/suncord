@@ -32,7 +32,7 @@ use phoenix_runtime::{
    },
 };
 use phoenix_sigs::{
-   desktop::layout,
+   layout,
    locate::{
       self,
       gpui::Gpui,

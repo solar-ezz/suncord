@@ -695,36 +695,48 @@ impl Tools<'_> {
    /// pairs load (with the bytes there when they read as text).
    fn flat(&self, from: usize, to: usize) {
       use phoenix_hook::arm64::Insn;
-      let Some(func) = self.image.function_containing(from) else {
-         println!("{} is in no function", self.at(from));
-         return;
+      use phoenix_sigs::index::{
+         Native,
+         Op,
       };
-      let mut pages = [None::<usize>; 32];
-      for (pc, insn) in phoenix_sigs::macos::flattened_at(self.image, func) {
-         if let Insn::Adrp { rd, page } = insn {
-            pages[usize::from(rd)] = Some(page);
-         }
-         if !(from..to).contains(&pc) {
+      let ix = Index::new(self.image, Isa::Aarch64);
+      let func = match self.image.function_containing(from).map(|func| ix.func(func)) {
+         Some(Ok(func)) => func,
+         Some(Err(err)) => {
+            println!("{err}");
+            return;
+         },
+         None => {
+            println!("{} is in no function", self.at(from));
+            return;
+         },
+      };
+      // An inlined stub's steps print at the call they replace, the
+      // instruction after the last one of the function's own.
+      let mut next = func.start;
+      for step in func.flat_steps() {
+         let site = if (func.start..func.end).contains(&step.at) {
+            next = step.at + 4;
+            step.at
+         } else {
+            next
+         };
+         if !(from..to).contains(&site) {
             continue;
          }
-         let text = match insn {
-            Insn::Bl { target } => format!("call {target:#x}"),
-            Insn::AddImm { rd, rn, imm } => {
-               match pages[usize::from(rn)] {
-                  Some(page) if rn != 31 => {
-                     let addr = page + imm;
-                     let preview = self.image.read(addr, 24).map_or_else(String::new, |bytes| {
-                        String::from_utf8_lossy(bytes).replace(|c: char| c.is_control(), ".")
-                     });
-                     format!("x{rd} = {addr:#x} \"{preview}\"")
-                  },
-                  _ => format!("{insn:x?}"),
-               }
+         let text = match (step.op, step.native) {
+            (_, Native::Arm64(Insn::Adrp { .. })) => continue,
+            (Op::Call(target), _) => format!("call {target:#x}"),
+            (Op::Addr { reg, target }, _) => {
+               let preview = self.image.read(target, 24).map_or_else(String::new, |bytes| {
+                  String::from_utf8_lossy(bytes).replace(|c: char| c.is_control(), ".")
+               });
+               format!("x{reg} = {target:#x} \"{preview}\"")
             },
-            Insn::Adrp { .. } => continue,
-            other => format!("{other:x?}"),
+            (_, Native::Arm64(insn)) => format!("{insn:x?}"),
+            (op, _) => format!("{op:x?}"),
          };
-         println!("{pc:#x}  {text}");
+         println!("{site:#x}  {text}");
       }
    }
 

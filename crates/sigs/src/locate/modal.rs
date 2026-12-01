@@ -16,7 +16,6 @@ use phoenix_hook::arm64::Insn;
 
 use crate::{
    Found,
-   desktop::layout,
    index::{
       Func,
       Index,
@@ -32,6 +31,7 @@ use crate::{
          walk,
       },
    },
+   layout,
    locate::{
       clear_winner,
       gpui_layout::DivLayout,

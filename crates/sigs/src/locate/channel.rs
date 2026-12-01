@@ -6,7 +6,7 @@ use iced_x86::Mnemonic;
 
 use crate::{
    Found,
-   desktop::layout,
+   layout,
    index::{
       Func,
       Index,

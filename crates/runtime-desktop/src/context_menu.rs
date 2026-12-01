@@ -37,7 +37,7 @@ use phoenix_runtime::{
    WasmTab,
 };
 use phoenix_sigs::{
-   desktop::layout,
+   layout,
    locate::menu::{
       MenuLayout,
       SubmenuLayout,

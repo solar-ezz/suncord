@@ -20,7 +20,6 @@ use crate::{
 };
 #[cfg(desktop_locators)]
 use crate::{
-   desktop::layout,
    index::{
       Func,
       flow::{
@@ -29,6 +28,7 @@ use crate::{
          Val,
       },
    },
+   layout,
    locate::{
       arg_offset,
       clears,

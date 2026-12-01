@@ -28,7 +28,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_sigs::{
-   desktop::layout,
+   layout,
    locate::channel,
 };
 
