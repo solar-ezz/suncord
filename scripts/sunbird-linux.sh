@@ -217,7 +217,6 @@ Name=Sunbird (access gate only)
 Comment=Discord past the access gate, without plugins
 Exec="$home/sunbird" --no-runtime %U
 Icon=discord
-StartupWMClass=com.discord.libdiscord
 Terminal=false
 Categories=Network;InstantMessaging;
 EOF
