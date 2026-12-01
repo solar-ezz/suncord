@@ -3,10 +3,23 @@ name: ios
 # Discord IPA. iOS's SDK only ships with Xcode, so this runs on macOS.
 on:
   workflow_dispatch:
+    inputs:
+      artifact:
+        description: Build and upload the release dylib, which only the site uses.
+        type: boolean
+        default: true
+      clippy:
+        description: Run clippy before building.
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       artifact:
         description: Build and upload the release dylib, which only the site uses.
+        type: boolean
+        default: true
+      clippy:
+        description: Run clippy before building.
         type: boolean
         default: true
 permissions:
@@ -30,7 +43,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --release --target aarch64-apple-ios -p phoenix-loader
+      - if: inputs.clippy != false
+        run: cargo clippy --release --target aarch64-apple-ios -p phoenix-loader
       - if: inputs.artifact != false
         run: cargo build --release --target aarch64-apple-ios -p phoenix-loader
       - if: inputs.artifact != false
