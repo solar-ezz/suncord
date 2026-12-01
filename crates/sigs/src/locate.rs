@@ -47,6 +47,8 @@ pub mod ready;
 #[cfg(desktop_locators)]
 pub mod rows;
 #[cfg(desktop_locators)]
+pub mod scale_fade;
+#[cfg(desktop_locators)]
 pub mod scroll;
 #[cfg(desktop_locators)]
 pub mod selectable;

@@ -521,7 +521,7 @@ fn check(
          );
          report(
             "scale fade",
-            phoenix_sigs::macos::scale_fade(image).map(|sf| {
+            locate::scale_fade::scale_fade(ix).map(|sf| {
                format!(
                   "{} (loc {}) {:x?}",
                   at(sf.into_any),

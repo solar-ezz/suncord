@@ -494,13 +494,6 @@ const PAIR_REACH: usize = 12;
 /// Words each worker thread scans when building the reference index.
 const CHUNK_WORDS: usize = 1 << 21;
 
-/// Frees the cached arm64 reference index once startup locators have finished.
-pub fn release_ref_index() {
-   *REF_INDEX
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-}
-
 struct RefIndex {
    base:       usize,
    exec_bytes: usize,

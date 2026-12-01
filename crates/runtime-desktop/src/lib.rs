@@ -397,7 +397,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::save();
    // The indexes are tens of MB and nothing reads them after startup.
    drop(ix);
-   phoenix_hook::arm64::release_ref_index();
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
    Ok(())
 }

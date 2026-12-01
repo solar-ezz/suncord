@@ -62,16 +62,14 @@ use phoenix_sigs::locate::{
    modal,
 };
 use phoenix_sigs::{
-   desktop::{
-      ScaleFadeLayout,
-      layout,
-   },
+   desktop::layout,
    locate::{
       fields::FieldLayout,
       modal::{
          Dismiss,
          ModalLayout,
       },
+      scale_fade::ScaleFadeLayout,
       settings,
    },
 };
@@ -2129,7 +2127,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    };
    let _ = ORIG_OVERLAY_RENDER.set(orig);
    install_settings_layer(image, ix);
-   install_transitions(image, ix);
+   install_transitions(ix);
    crate::notices::enable();
    log::info!(
       "desktop modal: hooked Workspace::render_overlays @ {:#x} (push={:#x}) {:x?}",
@@ -2165,7 +2163,7 @@ fn install_settings_layer(image: &Image<'static>, ix: &LazyIndex<'_>) {
    }
 }
 
-fn install_transitions(image: &Image<'static>, ix: &LazyIndex<'_>) {
+fn install_transitions(ix: &LazyIndex<'_>) {
    let anim = crate::located::ANIMATION_FRAME.get(ix);
    match anim {
       Ok(addr) => {
@@ -2179,8 +2177,8 @@ fn install_transitions(image: &Image<'static>, ix: &LazyIndex<'_>) {
    }
 
    if !crate::X86_CODE {
-      match crate::located::get("macos::scale_fade", || {
-         phoenix_sigs::macos::scale_fade(image)
+      match crate::located::get("scale_fade::scale_fade", || {
+         phoenix_sigs::locate::scale_fade::scale_fade(ix)
       }) {
          Ok(sf) => {
             match sret_wrap(sf.into_any) {
