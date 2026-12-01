@@ -13,6 +13,7 @@ members  = [
   "font-changer",
   "global-badges",
   "hide-composer-buttons",
+  "keyword-notify",
   "member-count",
   "message-latency",
   "message-logger",
