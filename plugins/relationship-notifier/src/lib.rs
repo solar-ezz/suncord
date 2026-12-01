@@ -49,8 +49,10 @@ use sunbird::plugin::{
       sql,
    },
    ui::{
+      PictureShape,
       copy,
       notify,
+      notify_picture,
       toast,
    },
 };
@@ -135,6 +137,9 @@ struct State {
    people:       HashMap<String, Person>,
    servers:      HashMap<String, String>,
    groups:       HashMap<String, String>,
+   /// Avatars and icons by `user:`, `server:` or `group:` and the id, kept
+   /// after a removal so its banner can show the picture.
+   pictures:     HashMap<String, String>,
    self_actions: HashMap<String, SelfAction>,
    me:           Option<String>,
    previous:     HashMap<String, Option<Snapshot>>,
@@ -198,6 +203,31 @@ fn person_name(username: Option<&str>, display: Option<&str>, id: &str) -> Strin
    }
 }
 
+/// What a picture is keyed by for `kind`.
+const fn target(kind: Kind) -> &'static str {
+   match kind {
+      Kind::Friend | Kind::Request => "user",
+      Kind::Server => "server",
+      Kind::Group => "group",
+   }
+}
+
+/// The CDN picture of `id` under `target`, from its image `hash`. A user
+/// without one gets Discord's default avatar; a server or group, nothing.
+fn picture_url(target: &str, id: &str, hash: Option<&str>) -> Option<String> {
+   let hash = hash.filter(|hash| {
+      !hash.is_empty() && hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+   });
+   let path = match (target, hash) {
+      ("user", Some(hash)) => format!("avatars/{id}/{hash}.png?size=80"),
+      ("user", None) => format!("embed/avatars/{}.png", (id.parse::<u64>().ok()? >> 22) % 6),
+      ("server", Some(hash)) => format!("icons/{id}/{hash}.png?size=80"),
+      ("group", Some(hash)) => format!("channel-icons/{id}/{hash}.png?size=80"),
+      _ => return None,
+   };
+   Some(format!("https://cdn.discordapp.com/{path}"))
+}
+
 fn user_name(user: &Value, id: &str) -> String {
    let username = user.get("username").and_then(|value| value.text());
    let display = user.get("global_name").and_then(|value| value.text());
@@ -222,14 +252,16 @@ fn cell_opt(rows: &Rows, column: &str, row: usize) -> Option<String> {
 async fn load_cache() -> Result<(), String> {
    let users = sql(
       format!(
-         "SELECT k, {} AS username, {} AS global_name FROM users",
+         "SELECT k, {} AS username, {} AS global_name, {} AS avatar FROM users",
          json_extract("username"),
          json_extract("global_name"),
+         json_extract("avatar"),
       ),
       Vec::new(),
    )
    .await?;
    let mut user_names: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+   let mut pictures: HashMap<String, String> = HashMap::new();
    for i in 0..users.rows.len() {
       let Some(k) = cell_opt(&users, "k", i) else {
          continue;
@@ -239,6 +271,10 @@ async fn load_cache() -> Result<(), String> {
       };
       let username = cell_opt(&users, "username", i).filter(|text| !text.is_empty());
       let global = cell_opt(&users, "global_name", i).filter(|text| !text.is_empty());
+      let avatar = cell_opt(&users, "avatar", i);
+      if let Some(url) = picture_url("user", &id, avatar.as_deref()) {
+         pictures.insert(format!("user:{id}"), url);
+      }
       user_names.insert(id, (username, global));
    }
 
@@ -272,8 +308,9 @@ async fn load_cache() -> Result<(), String> {
 
    let guilds_rows = sql(
       format!(
-         "SELECT k, {} AS name FROM guilds",
-         json_extract("properties.name")
+         "SELECT k, {} AS name, {} AS icon FROM guilds",
+         json_extract("properties.name"),
+         json_extract("properties.icon"),
       ),
       Vec::new(),
    )
@@ -287,14 +324,19 @@ async fn load_cache() -> Result<(), String> {
          continue;
       };
       let name = cell_opt(&guilds_rows, "name", i).filter(|text| !text.is_empty());
+      let icon = cell_opt(&guilds_rows, "icon", i);
+      if let Some(url) = picture_url("server", &id, icon.as_deref()) {
+         pictures.insert(format!("server:{id}"), url);
+      }
       servers.insert(id.clone(), name.unwrap_or_else(|| format!("server {id}")));
    }
 
    let groups_rows = sql(
       format!(
-         "SELECT k, {} AS name, {} AS recipients FROM channels WHERE {} = {GROUP_DM}",
+         "SELECT k, {} AS name, {} AS recipients, {} AS icon FROM channels WHERE {} = {GROUP_DM}",
          json_extract("name"),
          json_extract("recipient_ids"),
+         json_extract("icon"),
          json_extract("type"),
       ),
       Vec::new(),
@@ -308,6 +350,10 @@ async fn load_cache() -> Result<(), String> {
       let Some(id) = plain(&k) else {
          continue;
       };
+      let icon = cell_opt(&groups_rows, "icon", i);
+      if let Some(url) = picture_url("group", &id, icon.as_deref()) {
+         pictures.insert(format!("group:{id}"), url);
+      }
       let name_text = cell_opt(&groups_rows, "name", i).filter(|text| !text.is_empty());
       let mut name = name_text.unwrap_or_default();
       if name.is_empty() {
@@ -337,6 +383,7 @@ async fn load_cache() -> Result<(), String> {
       state.people = people;
       state.servers = servers;
       state.groups = groups;
+      state.pictures.extend(pictures);
    });
    Ok(())
 }
@@ -431,7 +478,7 @@ fn saved_name(key: &str, id: &str) -> Option<String> {
    })
 }
 
-fn report(kind: Kind, name: String, offline: bool) {
+fn report(kind: Kind, id: &str, name: String, offline: bool) {
    if !enabled(kind) {
       return;
    }
@@ -443,7 +490,18 @@ fn report(kind: Kind, name: String, offline: bool) {
    } else {
       format!("{name} {live}")
    };
-   notify(title, Some(&body), true);
+   let key = format!("{}:{id}", target(kind));
+   match STATE.with_borrow(|state| state.pictures.get(&key).cloned()) {
+      Some(url) => {
+         let shape = if kind == Kind::Server {
+            PictureShape::Square
+         } else {
+            PictureShape::Circle
+         };
+         notify_picture(title, Some(&body), true, &url, shape);
+      },
+      None => notify(title, Some(&body), true),
+   }
    let entry = Entry {
       at: now(),
       kind,
@@ -648,7 +706,7 @@ async fn check_offline(previous: &Snapshot) {
          if still.as_ref().is_none_or(|set| set.contains(&id)) {
             restore(kind, id.clone(), name.clone());
          } else {
-            report(kind, name.clone(), true);
+            report(kind, &id, name.clone(), true);
          }
       }
    }
@@ -765,8 +823,9 @@ struct RelationshipNotifier;
    tags: Hook,
    grants: [gateway, discord_read, discord_write],
    description: "Notifies you when you lose a friend, a friend request, a server or a group",
-   version: "1.0.3",
+   version: "1.1.0",
    author: "acasamit",
+   min_sunbird: "0.6.3",
 )]
 impl Plugin for RelationshipNotifier {
    async fn init() -> Result<(), String> {
@@ -856,7 +915,7 @@ impl Plugin for RelationshipNotifier {
          state.self_actions.remove(&key)?.held
       });
       if let Some((kind, name)) = held {
-         report(kind, name, false);
+         report(kind, &id, name, false);
       }
    }
 
@@ -877,7 +936,15 @@ impl Plugin for RelationshipNotifier {
                   .get("user")
                   .map(|user| user_name(&user, &id))
                   .unwrap_or_else(|| format!("user {id}"));
+               let avatar = json
+                  .get("user")
+                  .and_then(|user| user.get("avatar"))
+                  .and_then(|hash| hash.text());
+               let picture = picture_url("user", &id, avatar.as_deref());
                STATE.with_borrow_mut(|state| {
+                  if let Some(url) = picture {
+                     state.pictures.insert(format!("user:{id}"), url);
+                  }
                   state.people.insert(id.clone(), Person { typ, name });
                });
                save_snapshot();
@@ -929,7 +996,7 @@ impl Plugin for RelationshipNotifier {
                _ => return,
             };
             if !self_removal("user", &id, kind, &name) {
-               report(kind, name, false);
+               report(kind, &id, name, false);
             }
          },
          Hook::GuildCreate => {
@@ -943,7 +1010,18 @@ impl Plugin for RelationshipNotifier {
                .and_then(|text| text.text())
                .or_else(|| STATE.with_borrow(|state| state.servers.get(&id).cloned()))
                .unwrap_or_else(|| format!("server {id}"));
+            let icon = json
+               .get("properties")
+               .and_then(|props| props.get("icon"))
+               .or_else(|| json.get("icon"));
             STATE.with_borrow_mut(|state| {
+               let key = format!("server:{id}");
+               if let Some(icon) = icon {
+                  match picture_url("server", &id, icon.text().as_deref()) {
+                     Some(url) => state.pictures.insert(key, url),
+                     None => state.pictures.remove(&key),
+                  };
+               }
                state.servers.insert(id, name);
             });
             save_snapshot();
@@ -964,7 +1042,7 @@ impl Plugin for RelationshipNotifier {
             });
             save_snapshot();
             if !self_removal("server", &id, Kind::Server, &name) {
-               report(Kind::Server, name, false);
+               report(Kind::Server, &id, name, false);
             }
          },
          Hook::ChannelRecipientRemove => {
@@ -1002,7 +1080,7 @@ impl Plugin for RelationshipNotifier {
             });
             save_snapshot();
             if !self_removal("group", &id, Kind::Group, &name) {
-               report(Kind::Group, name, false);
+               report(Kind::Group, &id, name, false);
             }
          },
          Hook::ChannelDelete => {
