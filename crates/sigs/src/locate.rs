@@ -62,6 +62,8 @@ pub mod views;
 #[cfg(desktop_locators)]
 pub mod gpui;
 #[cfg(desktop_locators)]
+pub mod gpui_layout;
+#[cfg(desktop_locators)]
 pub mod mana_theme;
 
 use phoenix_hook::image::Image;

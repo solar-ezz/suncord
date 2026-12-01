@@ -22,7 +22,6 @@ use std::{
    },
 };
 
-use phoenix_hook::image::Image;
 use phoenix_runtime::{
    Chosen,
    Control,
@@ -35,12 +34,14 @@ use phoenix_runtime::{
 use phoenix_sigs::{
    desktop::{
       self,
-      GpuiLayout,
-      StyleOffsets,
       layout,
    },
    locate::{
       self,
+      gpui_layout::{
+         GpuiLayout,
+         StyleOffsets,
+      },
       svg::{
          SvgBuilders,
          svg_builders,
@@ -588,7 +589,7 @@ pub fn located() -> bool {
 
 /// Resolves Discord's native GPUI / Mana widget builders from unique string
 /// anchors. Safe to call from `DllMain` (`prepare()`).
-pub fn locate(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> bool {
+pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
    if SYMBOLS.get().is_some() {
       return true;
    }
@@ -600,7 +601,7 @@ pub fn locate(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> boo
          Ok((gpui, layout, raw))
       })
    } else {
-      arm64_builders(image, ix)
+      arm64_builders(ix)
    };
    #[cfg(windows)]
    let hover_style = found.as_ref().ok().and_then(|(gpui, layout, _)| {
@@ -689,13 +690,10 @@ pub fn locate(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) -> boo
 /// are called the x86 way, result slot first, like the types here say.
 #[cfg(arm64_desktop)]
 fn arm64_builders(
-   image: &Image<'_>,
    ix: &crate::located::LazyIndex<'_>,
 ) -> Result<(desktop::Gpui, GpuiLayout, usize), String> {
-   let gpui = crate::located::get("locate::gpui::gpui", || locate::gpui::gpui(ix))?;
-   let layout = crate::located::get("macos::gpui_layouts", || {
-      phoenix_sigs::macos::gpui_layouts(image, &gpui)
-   })?;
+   let gpui = crate::located::GPUI.get(ix)?;
+   let layout = crate::located::GPUI_LAYOUTS.get(ix)?;
    let raw = gpui.div_into_any;
    let thunk = |addr: usize| {
       phoenix_hook::image::sret_caller(addr).ok_or_else(|| "no memory for a thunk".to_owned())
@@ -720,7 +718,6 @@ fn arm64_builders(
 
 #[cfg(not(arm64_desktop))]
 fn arm64_builders(
-   _image: &Image<'_>,
    _ix: &crate::located::LazyIndex<'_>,
 ) -> Result<(desktop::Gpui, GpuiLayout, usize), String> {
    Err("no arm64 builders off macOS".to_owned())

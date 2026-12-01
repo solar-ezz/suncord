@@ -1,9 +1,6 @@
 //! Locators for macOS Phoenix, the arm64 desktop client.
 
-use std::collections::{
-   BTreeMap,
-   HashMap,
-};
+use std::collections::HashMap;
 
 use phoenix_hook::{
    arm64::{
@@ -22,12 +19,7 @@ use phoenix_hook::{
 use crate::{
    Found,
    desktop::{
-      ButtonLayout,
-      DivLayout,
-      Gpui,
-      GpuiLayout,
       MenuLayout,
-      SwitchLayout,
       layout,
    },
    http::{
@@ -36,6 +28,7 @@ use crate::{
       ResponseLayout,
       find_vtable_method_slots,
    },
+   locate::gpui_layout::DivLayout,
    one,
 };
 
@@ -783,124 +776,6 @@ fn reads_before_write(code: &[(usize, Insn)], reg: Reg) -> bool {
       })
 }
 
-/// Every call in `body` with the registers that reach it on every path, from
-/// `entry` at the start. Branches are followed, and where paths meet a
-/// register keeps a value only when they agree.
-fn calls_with_regs(body: &[(usize, Insn)], entry: &Regs) -> Vec<(usize, usize, Regs)> {
-   let mut seen: HashMap<usize, Regs> = HashMap::new();
-   let mut calls = BTreeMap::new();
-   let mut work = vec![(0usize, *entry)];
-   // Bounded, since each revisit only forgets registers.
-   let mut budget = body.len() * 8;
-   while let Some((mut index, mut regs)) = work.pop() {
-      loop {
-         if budget == 0 {
-            return Vec::new();
-         }
-         budget -= 1;
-         let Some(&(pc, insn)) = body.get(index) else {
-            break;
-         };
-         if let Some(known) = seen.get(&index) {
-            let merged =
-               std::array::from_fn(|at| (known[at] == regs[at]).then_some(known[at]).flatten());
-            if merged == *known {
-               break;
-            }
-            regs = merged;
-         }
-         seen.insert(index, regs);
-         if let Insn::Bl { target } = insn {
-            calls.insert(pc, (target, regs));
-         }
-         let branch = match insn {
-            Insn::BCond { target, .. } | Insn::Cbz { target, .. } | Insn::Tbz { target, .. } => {
-               Some((target, true))
-            },
-            Insn::B { target } => Some((target, false)),
-            Insn::Ret | Insn::Br { .. } => break,
-            _ => None,
-         };
-         step(&mut regs, insn);
-         if let Some((target, falls_through)) = branch {
-            if let Ok(to) = body.binary_search_by_key(&target, |&(pc, _)| pc) {
-               work.push((to, regs));
-            }
-            if !falls_through {
-               break;
-            }
-         }
-         index += 1;
-      }
-   }
-   calls
-      .into_iter()
-      .map(|(pc, (target, regs))| (pc, target, regs))
-      .collect()
-}
-
-/// Field name to offset in a `Debug::fmt` that calls `DebugStruct::field`
-/// with `x1`/`w2` the name, `x3` `self + offset` and `x4` the field's `Debug`
-/// vtable, with nested structs as `outer.inner`, followed through the
-/// vtable's `fmt` `depth` deep. The `field` call is the one most calls in
-/// the function go to with that shape.
-fn debug_offsets(image: &Image<'_>, func: usize, depth: usize) -> HashMap<String, usize> {
-   let mut out = HashMap::new();
-   let Some((_, body)) = arm64::function(image, func) else {
-      return out;
-   };
-   let entry: Regs = std::array::from_fn(|at| (at == 0).then_some(Held::SelfAt(0)));
-   let calls = calls_with_regs(&body, &entry)
-      .into_iter()
-      .filter_map(|(_, target, regs)| {
-         let (name, len, offset) = pick!(in (regs[1], regs[2], regs[3]),
-            (Some(Held::Addr(name) | Held::Page(name)), Some(Held::Imm(len)), Some(Held::SelfAt(offset)))
-               => (name, len, offset)
-         )?;
-         let bytes = usize::try_from(len)
-            .ok()
-            .filter(|bytes| (1..64).contains(bytes))?;
-         let vtable = regs[4].and_then(pick!(Held::Addr(vtable) | Held::Page(vtable) => vtable));
-         Some((target, name, bytes, offset, vtable))
-      })
-      .collect::<Vec<_>>();
-   let Some(field_fn) = most_common(calls.iter().map(|&(target, ..)| target), 1) else {
-      return out;
-   };
-   for (target, name_at, bytes, offset, vtable) in calls {
-      let text = image
-         .read(name_at, bytes)
-         .and_then(|text| std::str::from_utf8(text).ok());
-      let Some(name) = text.filter(|name| target == field_fn && !out.contains_key(*name)) else {
-         continue;
-      };
-      out.insert(name.to_owned(), offset);
-      let fmt = vtable.and_then(|vtable| image.read_usize(vtable + 0x18));
-      if depth > 0
-         && let Some(fmt) = fmt.filter(|&fmt| image.is_function(fmt))
-      {
-         for (inner, at) in debug_offsets(image, fmt, depth - 1) {
-            out.entry(format!("{name}.{inner}")).or_insert(offset + at);
-         }
-      }
-   }
-   out
-}
-
-/// `<StyleRefinement as Debug>::fmt`'s fields, from the one function that
-/// loads the bare name and prints `padding` and `gap`.
-pub fn style_fields(image: &Image<'_>) -> Found<HashMap<String, usize>> {
-   let mut found = loaders(image, &image.find_data(b"StyleRefinement"))
-      .into_iter()
-      .map(|func| debug_offsets(image, func, 1))
-      .filter(|fields| fields.contains_key("padding.top") && fields.contains_key("gap.width"))
-      .collect::<Vec<_>>();
-   match found.len() {
-      1 => Ok(found.remove(0)),
-      count => Err(format!("StyleRefinement Debug matched {count} functions")),
-   }
-}
-
 /// What `phoenix.ui.addMessageAction` needs from `MessageContextMenu` on
 /// arm64: the builder, where its input holds the message and channel ids,
 /// and the `MenuItem` constructors its items are made with.
@@ -1379,23 +1254,6 @@ fn calls(code: &[Insn]) -> impl Iterator<Item = usize> + '_ {
       .filter_map(pick!(&Insn::Bl { target } => target))
 }
 
-/// `div_child_div`'s push of the child onto `self.children`: `add x0, xS,
-/// #children`, the element into `x1`, then the call. The offset and `push`.
-fn children_push(code: &[Insn]) -> Option<(usize, usize)> {
-   code.windows(3).find_map(pick!(
-      &[Insn::AddImm { rd: 0, rn, imm }, Insn::Bl { target }, ..]
-         | &[Insn::AddImm { rd: 0, rn, imm }, _, Insn::Bl { target }]
-         if rn != 31 => (imm, target)
-   ))
-}
-
-/// The first register `code` copies `source` into.
-fn copy_of(code: &[Insn], source: u8) -> Option<u8> {
-   code
-      .iter()
-      .find_map(pick!(&Insn::MovReg { rd, rm, .. } if rm == source => rd))
-}
-
 /// `(after, x0, x1, target)` for each `mov w0, #x0; mov w1, #x1; bl target`.
 fn allocs(code: &[Insn]) -> impl Iterator<Item = (usize, u64, u64, usize)> + '_ {
    code.windows(3).enumerate().filter_map(|(at, window)| {
@@ -1403,215 +1261,6 @@ fn allocs(code: &[Insn]) -> impl Iterator<Item = (usize, u64, u64, usize)> + '_ 
          [Insn::MovZ { rd: 0, imm: x0, .. }, Insn::MovZ { rd: 1, imm: x1, .. }, Insn::Bl { target }]
             => (at + 3, x0, x1, target)
       )
-   })
-}
-
-/// The `Rc<dyn Fn>` a handler setter stores, and the size of what it returns:
-/// it allocates the `Rc` (`mov w0, #8; mov w1, #size; bl alloc`), stores it
-/// into its copy of `self`, and copies that out (`mov w2, #size; b memcpy`).
-fn handler_store(image: &Image<'_>, setter: usize) -> Option<(usize, usize)> {
-   let code = flattened(image, setter);
-   let (alloc, ..) = allocs(&code).find(|&(_, size, ..)| size == 8)?;
-   let tail = &code[alloc..];
-   let boxed = copy_of(tail, 0)?;
-   let offset = tail
-      .iter()
-      .find_map(pick!(&Insn::Store { rt, offset, size: 8, .. } if rt == boxed => offset))?;
-   // An epilogue `ldp` may sit between the size and the tail call.
-   let size = tail.windows(3).find_map(pick!(
-      &[Insn::MovZ { rd: 2, imm, .. }, Insn::B { .. } | Insn::Bl { .. }, _]
-         | &[Insn::MovZ { rd: 2, imm, .. }, _, Insn::B { .. } | Insn::Bl { .. }] => imm
-   ))?;
-   Some((offset, usize::try_from(size).ok()?))
-}
-
-/// Where a `Switch` setter keeps its `Option<SharedString>`: it reads the tag
-/// with a writeback load off `self` (`ldrb w8, [x23, #off]!`) and checks it for
-/// `None` (`cmp w8, #0xff`). Some monomorphizations wrap the setter of the
-/// `Switch`'s leading field struct, which keeps the same offsets, so a setter
-/// without the load is read through its first call.
-fn option_string_field(image: &Image<'_>, setter: usize) -> Option<usize> {
-   let code = flattened(image, setter);
-   let tagged_load = |code: &[Insn]| {
-      let mut selves = vec![0u8];
-      for (index, &insn) in code.iter().enumerate() {
-         selves.extend(pick!(in insn, Insn::MovReg { rd, rm, .. } if selves.contains(&rm) => rd));
-         let Some((rt, imm)) = pick!(in insn,
-            Insn::Writeback { rt, rn, imm, load: true } if selves.contains(&rn) && imm > 0
-               => (rt, imm)
-         ) else {
-            continue;
-         };
-         let mut following = code[index + 1..].iter().take(2);
-         if following.any(|next| matches!(*next, Insn::CmpImm { rn, imm: 0xff, .. } if rn == rt)) {
-            return Some(imm.unsigned_abs());
-         }
-      }
-      None
-   };
-   tagged_load(&code)
-      .or_else(|| calls(&code).find_map(|target| tagged_load(&flattened(image, target))))
-}
-
-/// The bytes Discord stores into a constructor's result right after calling
-/// it, most common first, as `(count, offset)`.
-///
-/// The result is the stack slot `x8` points at (`add x8, sp, #base`); a store
-/// lands at `sp + base + field`, directly or through a register set to `sp + k`
-/// after the call.
-#[must_use]
-fn post_ctor_byte_stores(image: &Image<'_>, ctor: usize, size: usize) -> Vec<(usize, usize)> {
-   let mut counts = HashMap::<usize, usize>::new();
-   for func in loaders(image, &[ctor]) {
-      let code = flattened_at(image, func);
-      for (at, &(_, insn)) in code.iter().enumerate() {
-         if insn != (Insn::Bl { target: ctor }) {
-            continue;
-         }
-         let Some(base) = code[at.saturating_sub(12)..at]
-            .iter()
-            .rev()
-            .find_map(pick!(&(_, Insn::AddImm { rd: 8, rn: 31, imm }) => imm))
-         else {
-            continue;
-         };
-         let mut regs: Regs = [None; 32];
-         regs[31] = Some(Held::SelfAt(0));
-         let mut seen = std::collections::HashSet::new();
-         for &(_, insn) in code[at + 1..].iter().take(14) {
-            if matches!(insn, Insn::Bl { .. } | Insn::B { .. }) {
-               break;
-            }
-            if let Insn::Store {
-               rn,
-               offset,
-               size: 1,
-               ..
-            } = insn
-               && let Some(Held::SelfAt(from)) = regs[usize::from(rn)]
-               && let Some(field) = (from + offset)
-                  .checked_sub(base)
-                  .filter(|&field| field < size)
-               && seen.insert(field)
-            {
-               *counts.entry(field).or_default() += 1;
-            }
-            step(&mut regs, insn);
-         }
-      }
-   }
-   let mut ranked = counts
-      .into_iter()
-      .map(|(field, count)| (count, field))
-      .collect::<Vec<_>>();
-   ranked.sort_unstable_by(|a, b| b.cmp(a));
-   ranked
-}
-
-/// [`GpuiLayout`] for arm64, from the builders [`crate::locate::gpui::gpui`] found.
-pub fn gpui_layouts(image: &Image<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
-   // `div_child_div` pushes the child at `self + children`, then copies `self`
-   // out through its `x8` copy field by field; the last store is the end.
-   let child = flattened(image, gpui.div_child_div);
-   let (children, _) = children_push(&child).ok_or("Div children SmallVec offset not found")?;
-   let out = copy_of(&child, 8).ok_or("div_child_div result register not found")?;
-   let div_size = child
-      .iter()
-      .filter_map(pick!(
-         &Insn::Store { rn, offset, size, .. } if rn == out => offset + size,
-         &Insn::Other(word)
-            if word & 0xFFC0_0000 == 0xAD00_0000 && (word >> 5) & 31 == u32::from(out) => {
-            let imm = (((word >> 15) & 0x7F) << 25).cast_signed() >> 25;
-            usize::try_from(imm * 16 + 32).ok()?
-         },
-      ))
-      .max()
-      .ok_or("Div size not found")?;
-
-   // `div_new` boxes `Interactivity` (`mov w0, #size; mov w1, #8; bl`) and
-   // stores the box in its result with an `stp`.
-   let new = flattened(image, gpui.div_new);
-   let (interactivity_size, boxed_at) = allocs(&new)
-      .find_map(pick!(
-         (after, size, 8, _) if (0x100..0x2000).contains(&size)
-            => (usize::try_from(size).ok()?, after)
-      ))
-      .ok_or("Div::new Interactivity allocation not found")?;
-   let boxed = copy_of(&new[boxed_at..], 0).ok_or("Div::new Interactivity register not found")?;
-   let interactivity = new[boxed_at..]
-      .iter()
-      .find_map(|&insn| {
-         pair(insn).and_then(pick!(
-            (false, rt, _, _, offset) if rt == boxed => usize::try_from(offset).ok()?,
-            (false, _, rt2, _, offset) if rt2 == boxed => usize::try_from(offset + 8).ok()?,
-         ))
-      })
-      .ok_or("Div::new Interactivity store not found")?;
-   if children + 0x48 > div_size || interactivity + 8 > div_size || div_size > layout::DIV_CAP {
-      return Err(format!("Div fields don't fit (size {div_size:#x})"));
-   }
-
-   // `Interactivity::default` boxes the `StyleRefinement`.
-   let style_bytes = calls(&new)
-      .find_map(|callee| {
-         let mut head = flattened(image, callee);
-         head.truncate(40);
-         allocs(&head).find_map(pick!(
-            (_, size, 8, _) if (0x200..=0x400).contains(&size) => usize::try_from(size).ok()?
-         ))
-      })
-      .ok_or("Interactivity::default StyleRefinement allocation not found")?;
-   let style = crate::desktop::style_from_fields(&style_fields(image)?, style_bytes)?;
-
-   let (on_change, switch_size) =
-      handler_store(image, gpui.switch_on_change).ok_or("Switch::on_change Rc store not found")?;
-   let label = option_string_field(image, gpui.switch_label).ok_or("Switch::label not found")?;
-   let description =
-      option_string_field(image, gpui.switch_desc).ok_or("Switch::description not found")?;
-   if label.max(description) + 24 > switch_size
-      || on_change + 16 > switch_size
-      || switch_size > layout::SCRATCH_CAP
-   {
-      return Err("Switch fields sit past the Switch".to_owned());
-   }
-
-   let (on_click, button_size) =
-      handler_store(image, gpui.button_on_click).ok_or("Button::on_click Rc store not found")?;
-   if on_click + 16 > button_size || button_size > layout::SCRATCH_CAP {
-      return Err("Button on_click sits past the Button".to_owned());
-   }
-   // The variant is the byte set most often after `Button::new`, the size the
-   // next (666 and 117 stores, then 37, on 2026-11 builds). When that isn't
-   // clear, both are left past the scratch buffer so the runtime skips them.
-   let (variant, scale) = match post_ctor_byte_stores(image, gpui.button_new, button_size)[..] {
-      [(top, variant), (second, scale), ref rest @ ..]
-         if top >= 3 * second && rest.first().is_none_or(|&(third, _)| second >= 3 * third) =>
-      {
-         (variant, scale)
-      },
-      _ => (layout::SCRATCH_CAP, layout::SCRATCH_CAP),
-   };
-
-   Ok(GpuiLayout {
-      style,
-      div: DivLayout {
-         size: div_size,
-         children,
-         interactivity,
-         interactivity_size,
-      },
-      switch: SwitchLayout {
-         size: switch_size,
-         label,
-         description,
-         on_change,
-      },
-      button: ButtonLayout {
-         size: button_size,
-         on_click,
-         variant,
-         scale,
-      },
    })
 }
 

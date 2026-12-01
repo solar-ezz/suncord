@@ -356,7 +356,7 @@ fn check(
          let layouts = gpui
             .as_ref()
             .map_err(|_| "needs the builders".to_owned())
-            .and_then(|gpui| desktop::gpui_layouts(image, gpui));
+            .and_then(|gpui| locate::gpui_layout::gpui_layouts(ix, gpui));
          report(
             "gpui layouts",
             layouts
@@ -565,7 +565,7 @@ fn check(
          let gpui_layout = gpui
             .as_ref()
             .map_err(|_| "needs gpui builders".to_owned())
-            .and_then(|gpui| phoenix_sigs::macos::gpui_layouts(image, gpui));
+            .and_then(|gpui| locate::gpui_layout::gpui_layouts(ix, gpui));
          report(
             "gpui layouts",
             gpui_layout

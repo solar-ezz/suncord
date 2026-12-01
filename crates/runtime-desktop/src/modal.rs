@@ -64,6 +64,8 @@ use phoenix_sigs::desktop::{
    ScaleFadeLayout,
    layout,
 };
+#[cfg(arm64_desktop)]
+use phoenix_sigs::locate::gpui_layout::DivLayout;
 
 use crate::{
    gpui::{
@@ -1982,7 +1984,7 @@ fn set_dismiss(found: &Dismiss, interactivity: usize) {
 /// Fallback on macOS if native modal resolution fails: still resolve
 /// `mouse_down` so `rowDoubleTap` keeps working.
 #[cfg(arm64_desktop)]
-fn install_mouse_down_fallback(image: &Image<'static>, div: &desktop::DivLayout) {
+fn install_mouse_down_fallback(image: &Image<'static>, div: &DivLayout) {
    match crate::located::get("macos::mouse_down", || {
       phoenix_sigs::macos::mouse_down(image, div)
    }) {

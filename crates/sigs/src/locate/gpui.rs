@@ -48,7 +48,7 @@ pub struct HoverStyle {
 pub fn hover_style(
    ix: &Index<'_>,
    gpui: &Gpui,
-   layout: &crate::desktop::GpuiLayout,
+   layout: &crate::locate::gpui_layout::GpuiLayout,
 ) -> Found<HoverStyle> {
    if ix.isa != (Isa::X86_64 { win64: true }) {
       return Err("hover style needs Win64 code".to_owned());

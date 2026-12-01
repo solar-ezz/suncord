@@ -33,7 +33,6 @@ use phoenix_sigs::{
    desktop::{
       self,
       Gpui,
-      GpuiLayout,
       MessageContextMenu,
       Modal,
       TextFields,
@@ -73,6 +72,10 @@ use phoenix_sigs::{
          DismissStack,
       },
       gpui,
+      gpui_layout::{
+         self,
+         GpuiLayout,
+      },
       mana_theme::{
          self,
          ManaTheme,
@@ -222,8 +225,8 @@ pub static ACCESS_GATE: Locator<usize> = Locator::new("locate::access_gate", |ix
 pub static BUILD_EXPIRY: Locator<BuildExpiry> =
    Locator::new("build_expiry::state", |ix| build_expiry::state(ix));
 pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::gpui(ix));
-pub static GPUI_LAYOUTS: Locator<GpuiLayout> = Locator::new("desktop::gpui_layouts", |ix| {
-   desktop::gpui_layouts(ix.image(), &GPUI.get(ix)?)
+pub static GPUI_LAYOUTS: Locator<GpuiLayout> = Locator::new("gpui_layout::gpui_layouts", |ix| {
+   gpui_layout::gpui_layouts(ix, &GPUI.get(ix)?)
 });
 pub static MODAL: Locator<Modal> = Locator::new("desktop::modal", |ix| {
    let layout = GPUI_LAYOUTS.get(ix)?;

@@ -175,14 +175,6 @@ pub enum Abi {
    SysV,
 }
 
-/// Where an integer argument sits at the `call`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Slot {
-   Reg(Register),
-   /// `[rsp + offset]`.
-   Stack(u64),
-}
-
 impl Abi {
    #[must_use]
    pub const fn of(image: &Image<'_>) -> Self {
@@ -224,21 +216,6 @@ impl Abi {
          "Win64 passes four integer arguments in registers"
       );
       self.arg_regs()[index]
-   }
-
-   /// Where the `index`th integer argument sits at the `call`. Win64 keeps a
-   /// 32-byte shadow space below the stacked ones.
-   #[must_use]
-   pub const fn arg_slot(self, index: usize) -> Slot {
-      let regs = self.arg_regs();
-      if index < regs.len() {
-         return Slot::Reg(regs[index]);
-      }
-      let shadow = match self {
-         Self::Win64 => 0x20,
-         Self::SysV => 0,
-      };
-      Slot::Stack(shadow + 8 * (index - regs.len()) as u64)
    }
 
    /// The registers a call may clobber.
@@ -691,182 +668,6 @@ pub fn sret_stores(abi: Abi, code: &[u8], ip: usize) -> Vec<(usize, usize)> {
       }
    }
    stores
-}
-
-/// One `DebugStruct::field(name, &self.field)` call in a derived `Debug::fmt`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DebugField {
-   /// Address and length of the field name literal.
-   pub name:     usize,
-   pub name_len: usize,
-   /// Offset of the field in `self`.
-   pub offset:   usize,
-   /// The `&dyn Debug` vtable passed for the field, whose slot 3 is its `fmt`.
-   pub vtable:   Option<usize>,
-}
-
-/// The fields a derived `Debug::fmt` prints, in code order.
-///
-/// Each field is a call `field(builder, name, len, &self.field, vtable)` with
-/// its arguments in `abi`'s slots: a `lea` of the name, a constant length,
-/// `lea [self + off]` (or `self` after `add self, off`) and a `lea` of the
-/// vtable. `self` is the register the first argument is first copied into.
-/// Cold blocks are decoded linearly too, so fields printed out of line count.
-#[must_use]
-#[expect(clippy::too_many_lines, reason = "one match arm per instruction shape")]
-pub fn debug_fields(abi: Abi, code: &[u8], ip: usize) -> Vec<DebugField> {
-   use std::collections::HashMap;
-
-   use iced_x86::{
-      Code,
-      Mnemonic,
-      OpKind,
-   };
-
-   #[derive(Clone, Copy)]
-   enum Value {
-      Rip(usize),
-      Field(usize),
-      Imm(u64),
-   }
-
-   let mut decoder = Decoder::with_ip(64, code, ip as u64, DecoderOptions::NONE);
-   let mut constants = Constants::default();
-   let mut this = None;
-   let mut added = 0usize;
-   let mut regs: HashMap<Register, Value> = HashMap::new();
-   let mut stack: HashMap<u64, Value> = HashMap::new();
-   let mut fields = Vec::new();
-   while decoder.can_decode() {
-      let ins = decoder.decode();
-      if ins.is_invalid() {
-         continue;
-      }
-      let constant = constants.loaded(&ins);
-      let dst = (ins.op_count() > 0 && ins.op0_kind() == OpKind::Register)
-         .then(|| ins.op0_register().full_register());
-      let to_this = dst.is_some() && dst == this;
-      let self_lea = ins.mnemonic() == Mnemonic::Lea
-         && Some(ins.memory_base()) == this
-         && ins.memory_index() == Register::None;
-      // Any other write to `self`'s register means it no longer holds `self`.
-      // The epilogue's `pop` is the exception: cold blocks decoded after the
-      // `ret` are reached from the body and still have `self` there.
-      if to_this
-         && !matches!(
-            ins.mnemonic(),
-            Mnemonic::Add | Mnemonic::Inc | Mnemonic::Pop
-         )
-         && !self_lea
-      {
-         this = None;
-         added = 0;
-      }
-      match (ins.mnemonic(), dst) {
-         (Mnemonic::Mov, Some(_))
-            if this.is_none()
-               && matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-               && ins.op1_kind() == OpKind::Register
-               && ins.op1_register() == abi.arg(0) =>
-         {
-            this = dst;
-         },
-         (Mnemonic::Lea, Some(dst)) => {
-            let value = if ins.is_ip_rel_memory_operand() {
-               Some(Value::Rip(addr(ins.ip_rel_memory_address())))
-            } else if self_lea {
-               added
-                  .checked_add(addr(ins.memory_displacement64()))
-                  .map(Value::Field)
-            } else {
-               None
-            };
-            match value {
-               Some(Value::Field(offset)) if to_this => added = offset,
-               Some(value) => {
-                  regs.insert(dst, value);
-               },
-               None => {
-                  regs.remove(&dst);
-               },
-            }
-         },
-         (Mnemonic::Add, Some(_)) if to_this => {
-            // A register, a negative or an overflowing step loses track of
-            // `self`.
-            if let Some(sum) = ins
-               .try_immediate(1)
-               .ok()
-               .and_then(|step| i64::try_from(step).ok())
-               .and_then(|step| usize::try_from(step).ok())
-               .and_then(|step| added.checked_add(step))
-            {
-               added = sum;
-            } else {
-               this = None;
-               added = 0;
-            }
-         },
-         (Mnemonic::Inc, Some(_)) if to_this => added = added.saturating_add(1),
-         (Mnemonic::Mov | Mnemonic::Pop, Some(dst)) => {
-            let value = match constant {
-               Some(value) => Some(Value::Imm(value)),
-               None if ins.op_count() < 2 || ins.op1_kind() != OpKind::Register => None,
-               None if Some(ins.op1_register().full_register()) == this => {
-                  Some(Value::Field(added))
-               },
-               None => regs.get(&ins.op1_register().full_register()).copied(),
-            };
-            match value {
-               Some(value) => regs.insert(dst, value),
-               None => regs.remove(&dst),
-            };
-         },
-         (Mnemonic::Mov, None)
-            if ins.op0_kind() == OpKind::Memory
-               && ins.memory_base() == Register::RSP
-               && ins.memory_index() == Register::None
-               && ins.op1_kind() == OpKind::Register =>
-         {
-            match regs.get(&ins.op1_register().full_register()) {
-               Some(&value) => stack.insert(ins.memory_displacement64(), value),
-               None => stack.remove(&ins.memory_displacement64()),
-            };
-         },
-         (Mnemonic::Call, _) => {
-            let arg = |index: usize| {
-               match abi.arg_slot(index) {
-                  Slot::Reg(register) => regs.get(&register),
-                  Slot::Stack(offset) => stack.get(&offset),
-               }
-            };
-            if let (Some(Value::Rip(name)), Some(Value::Imm(len)), Some(Value::Field(offset))) =
-               (arg(1), arg(2), arg(3))
-               && (1..64).contains(len)
-            {
-               fields.push(DebugField {
-                  name:     *name,
-                  name_len: addr(*len),
-                  offset:   *offset,
-                  vtable:   match arg(4) {
-                     Some(Value::Rip(at)) => Some(*at),
-                     _ => None,
-                  },
-               });
-            }
-            // `self` lives in a callee-saved register, so it survives the call.
-            regs.clear();
-            stack.clear();
-         },
-         (Mnemonic::Jmp | Mnemonic::Ret, _) => {
-            regs.clear();
-            stack.clear();
-            added = 0;
-         },
-         _ => {},
-      }
-   }
-   fields
 }
 
 /// `(offset, value)` of each `mov byte [..], imm8` into the struct a call
@@ -1370,28 +1171,6 @@ mod tests {
          after_calls: 2,
       }]);
       assert_eq!(used.dispatches, [0x60]);
-   }
-
-   #[test]
-   fn debug_fields_follow_sysv_argument_registers() {
-      // The head of `<StyleRefinement as Debug>::fmt` in the Linux build: the
-      // name in `rsi`, its length in `edx`, the field in `rcx` and the vtable
-      // in `r8`.
-      let code = [
-         0x55, 0x53, 0x48, 0x83, 0xEC, 0x18, 0x48, 0x89, 0xFB, 0x48, 0x8D, 0x15, 0x84, 0x1C, 0x56,
-         0xF0, 0x48, 0x8D, 0x7C, 0x24, 0x08, 0xB9, 0x0F, 0x00, 0x00, 0x00, 0xFF, 0x15, 0xA8, 0x02,
-         0x95, 0x04, 0x80, 0xBB, 0x77, 0x02, 0x00, 0x00, 0xFF, 0x40, 0x0F, 0x95, 0xC5, 0x74, 0x25,
-         0x48, 0x8D, 0x8B, 0x77, 0x02, 0x00, 0x00, 0x48, 0x8D, 0x35, 0x8D, 0x0C, 0x3F, 0xEF, 0x4C,
-         0x8D, 0x05, 0x06, 0x51, 0x5C, 0x04, 0x48, 0x8D, 0x7C, 0x24, 0x08, 0xBA, 0x07, 0x00, 0x00,
-         0x00, 0xFF, 0x15, 0x6E, 0xAD, 0x9E, 0x04,
-      ];
-      assert_eq!(debug_fields(Abi::SysV, &code, 0x1546_E250), [DebugField {
-         name:     0x485_EF18,
-         name_len: 7,
-         offset:   0x277,
-         vtable:   Some(0x19A3_3398),
-      }]);
-      assert_eq!(debug_fields(Abi::Win64, &code, 0x1546_E250), []);
    }
 
    #[cfg(windows)]

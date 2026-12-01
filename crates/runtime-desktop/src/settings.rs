@@ -211,7 +211,7 @@ pub fn hooked() -> bool {
 /// page 24 over where the entry can't be added.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    patch_page_visibility(image, ix);
-   if !gpui::locate(image, ix) {
+   if !gpui::locate(ix) {
       return;
    }
    let Some(page_offset) = hook_section(

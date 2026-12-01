@@ -1,0 +1,923 @@
+//! [`GpuiLayout`], the GPUI and Mana structs the runtime builds by hand, read
+//! off the builders [`crate::locate::gpui::gpui`] finds.
+
+use std::collections::{
+   HashMap,
+   HashSet,
+};
+
+use phoenix_hook::arm64::Insn;
+
+use crate::{
+   Found,
+   desktop::{
+      Gpui,
+      layout,
+   },
+   index::{
+      Func,
+      Index,
+      Native,
+      Op,
+      Reg,
+      Step,
+      Value,
+      flow::{
+         self,
+         Regs,
+         Val,
+      },
+   },
+   locate::clears,
+};
+
+/// `StyleRefinement` field offsets, read by name from its derived `Debug`.
+/// Edges are `[top, right, bottom, left]`, corners `[top_left, top_right,
+/// bottom_right, bottom_left]` and sizes `[width, height]`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct StyleOffsets {
+   /// `StyleRefinement` bytes, from `Interactivity::default`'s box.
+   pub bytes:           usize,
+   pub font_size:       usize,
+   pub line_height:     usize,
+   pub font_family:     usize,
+   /// `Option<FontWeight>`, which builds from before it may not print.
+   pub font_weight:     Option<usize>,
+   pub text_color:      usize,
+   pub white_space:     usize,
+   pub flex_shrink:     usize,
+   pub opacity:         usize,
+   pub background:      usize,
+   pub border_color:    usize,
+   pub overflow_x:      usize,
+   /// `Option<bool>`: a box scrolling one axis keeps the other axis's wheel
+   /// for its parents. Builds from before it may not print.
+   pub restrict_scroll: Option<usize>,
+   pub overflow_y:      usize,
+   pub position:        usize,
+   pub flex_wrap:       usize,
+   pub display:         usize,
+   pub align_items:     usize,
+   pub justify_content: usize,
+   /// `Option<CursorStyle>`, the pointer shown over the element.
+   pub mouse_cursor:    usize,
+   pub border_widths:   [usize; 4],
+   pub corner_radii:    [usize; 4],
+   pub padding:         [usize; 4],
+   pub inset:           [usize; 4],
+   pub gap:             [usize; 2],
+   pub size:            [usize; 2],
+   pub min_size:        [usize; 2],
+   pub max_size:        [usize; 2],
+}
+
+/// `gpui::Div`: its size, `SmallVec<[AnyElement; 2]>` children, and boxed
+/// `Interactivity`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct DivLayout {
+   pub size:               usize,
+   pub children:           usize,
+   pub interactivity:      usize,
+   pub interactivity_size: usize,
+}
+
+/// `mana_gpui::components::switch::Switch`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct SwitchLayout {
+   pub size:        usize,
+   pub label:       usize,
+   pub description: usize,
+   pub on_change:   usize,
+}
+
+/// `mana_gpui::components::button::Button`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct ButtonLayout {
+   pub size:     usize,
+   pub on_click: usize,
+   /// [`layout::SCRATCH_CAP`] when no store stands out, which the runtime
+   /// skips.
+   pub variant:  usize,
+   /// The `ButtonSize` field, [`layout::SCRATCH_CAP`] like `variant`.
+   pub scale:    usize,
+}
+
+/// What the settings page and accessories build by hand.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct GpuiLayout {
+   pub style:  StyleOffsets,
+   pub div:    DivLayout,
+   pub switch: SwitchLayout,
+   pub button: ButtonLayout,
+}
+
+/// Each step's registers before it.
+fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
+   let mut regs = Vec::with_capacity(steps.len());
+   flow::walk(ix.isa, steps, |_, _, before| regs.push(*before));
+   regs
+}
+
+/// Whether `base` addresses a struct elsewhere than the stack frame.
+fn off_stack(ix: &Index<'_>, regs: &Regs, base: Reg) -> bool {
+   base != ix.isa.sp() && !matches!(regs[usize::from(base)], Val::Stack(_))
+}
+
+/// `(step, arg0, arg1)` for each call made with constants in both of its
+/// first argument registers, such as `alloc(size, align)`.
+fn const_calls(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<(usize, u64, u64)> {
+   let (Some(first), Some(second)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return Vec::new();
+   };
+   steps
+      .iter()
+      .enumerate()
+      .filter(|&(_, step)| flow::calls(step))
+      .filter_map(|(at, _)| {
+         match (regs[at][usize::from(first)], regs[at][usize::from(second)]) {
+            (Val::Imm(arg0), Val::Imm(arg1)) => Some((at, arg0, arg1)),
+            _ => None,
+         }
+      })
+      .collect()
+}
+
+/// The first 8-byte store of the value a call at `steps[call]` returned, into
+/// a struct off the stack, as `(step, base, offset)`.
+fn stored_result(
+   ix: &Index<'_>,
+   steps: &[Step],
+   regs: &[Regs],
+   call: usize,
+) -> Option<(usize, Reg, isize)> {
+   let mut found = None;
+   let mut index = call;
+   flow::follow(ix.isa, &steps[call + 1..], ix.isa.ret(), |step, holds| {
+      index += 1;
+      if found.is_some() {
+         return;
+      }
+      let offset = match step.op {
+         Op::Store {
+            value: Value::Reg(value),
+            base,
+            offset,
+            size: 8,
+         } if holds(value) => Some((base, offset)),
+         Op::StorePair {
+            values,
+            base,
+            offset,
+            size: 8,
+         } => {
+            let at = values.iter().position(|&value| holds(value));
+            at.map(|at| (base, offset + 8 * isize::from(at == 1)))
+         },
+         _ => None,
+      };
+      if let Some((base, offset)) = offset
+         && off_stack(ix, &regs[index], base)
+      {
+         found = Some((index, base, offset));
+      }
+   });
+   found
+}
+
+/// The length a copy right after `steps[from]` moves: `mov ecx, len; rep
+/// movsb` on x86, `memcpy(_, _, len)` through a call or tail jump elsewhere.
+fn copy_len(ix: &Index<'_>, steps: &[Step], from: usize) -> Option<usize> {
+   const REACH: usize = 8;
+   const RCX: Reg = 1;
+   let len = ix.isa.arg(2)?;
+   let end = steps.len().min(from + REACH);
+   (from..end).find_map(|at| {
+      let Op::Imm { reg, value } = steps[at].op else {
+         return None;
+      };
+      let next = &steps[at + 1..steps.len().min(at + 7)];
+      let copies =
+         next.iter().take(4).any(|step| {
+            matches!(step.native, Native::X86(iced_x86::Mnemonic::Movsb)) && reg == RCX
+         }) || (reg == len
+            && next.iter().any(|step| {
+               flow::calls(step)
+                  || matches!(step.op, Op::Jump(_))
+                  || matches!(step.native, Native::Arm64(Insn::Br { .. }))
+            }));
+      copies.then(|| usize::try_from(value).ok()).flatten()
+   })
+}
+
+/// The `Rc<dyn Fn>` a handler setter stores, and the size of what it returns.
+///
+/// It stores the boxed closure into its copy of `self` with the closure's
+/// vtable in the next word, and copies that copy out to its return slot.
+fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
+   const VTABLE: usize = 6;
+   let steps = ix.func(setter).ok()?.flat_steps();
+   let regs = regs_of(ix, &steps);
+   let (field, vtable) = steps.iter().enumerate().find_map(|(at, step)| {
+      let Op::Store {
+         value: Value::Reg(_),
+         base,
+         offset: field,
+         size: 8,
+      } = step.op
+      else {
+         return None;
+      };
+      if !off_stack(ix, &regs[at], base) {
+         return None;
+      }
+      let vtable = (at + 1..steps.len().min(at + VTABLE)).find(|&next| {
+         matches!(steps[next].op, Op::Store {
+            value: Value::Reg(value),
+            base: vtable_base,
+            offset,
+            size: 8,
+         } if vtable_base == base
+            && offset == field + 8
+            && matches!(regs[next][usize::from(value)], Val::Addr(_)))
+      })?;
+      Some((field, vtable))
+   })?;
+   Some((
+      usize::try_from(field).ok()?,
+      copy_len(ix, &steps, vtable + 1)?,
+   ))
+}
+
+/// Where a `Switch` setter keeps its `Option<SharedString>`: it reads the tag
+/// byte (`movzx eax, byte [self + off]`, `ldrb w8, [x23, #off]!`) and checks it
+/// for `None` (`cmp al, 0xff`). Some monomorphizations wrap the setter of the
+/// `Switch`'s leading field struct, which keeps the same offsets, so a setter
+/// without the load is read through its calls.
+fn option_string_field(ix: &Index<'_>, setter: usize) -> Option<usize> {
+   let tag_load = |func: &Func<'_>| {
+      let steps = func.flat_steps();
+      let regs = regs_of(ix, &steps);
+      steps.iter().enumerate().find_map(|(at, step)| {
+         let (reg, base, offset) = match (step.op, step.native) {
+            (
+               Op::Load {
+                  reg,
+                  base,
+                  offset,
+                  size: 1,
+               },
+               _,
+            ) => (reg, base, offset),
+            (
+               _,
+               Native::Arm64(Insn::Writeback {
+                  rt,
+                  rn,
+                  imm,
+                  load: true,
+               }),
+            ) => (rt, rn, imm),
+            _ => return None,
+         };
+         let none = steps[at + 1..]
+            .iter()
+            .take(2)
+            .any(|next| next.op == (Op::Cmp { reg, value: 0xFF }));
+         (none && off_stack(ix, &regs[at], base) && offset > 0)
+            .then(|| usize::try_from(offset).ok())?
+      })
+   };
+   let func = ix.func(setter).ok()?;
+   tag_load(&func).or_else(|| {
+      func
+         .calls()
+         .into_iter()
+         .find_map(|callee| tag_load(&ix.func(callee).ok()?))
+   })
+}
+
+/// How often each byte of a `size`-byte struct is set to a constant right
+/// after `ctor` returns it, over every call site, as `(count, offset)` with
+/// the most set first.
+///
+/// The caller passes a stack slot as the return slot and stores through it,
+/// or through a register pointing into it, before its next call or branch.
+fn post_ctor_byte_stores(ix: &Index<'_>, ctor: usize, size: usize) -> Vec<(usize, usize)> {
+   const AFTER: usize = 16;
+   let Some(slot) = ix.isa.slot() else {
+      return Vec::new();
+   };
+   let Ok(ctor_fn) = ix.func(ctor) else {
+      return Vec::new();
+   };
+   let mut counts = HashMap::<usize, usize>::new();
+   for caller in ctor_fn.flat_callers() {
+      let steps = caller.flat_steps();
+      let regs = regs_of(ix, &steps);
+      for (at, step) in steps.iter().enumerate() {
+         if step.op != Op::Call(ctor) {
+            continue;
+         }
+         let Val::Stack(base) = regs[at][usize::from(slot)] else {
+            continue;
+         };
+         let mut held = regs[at];
+         held[usize::from(ix.isa.ret())] = Val::Stack(base);
+         let mut seen = HashSet::new();
+         for next in steps[at + 1..].iter().take(AFTER) {
+            if flow::calls(next) || matches!(next.op, Op::Jump(_) | Op::Branch(_) | Op::Ret) {
+               break;
+            }
+            if let Op::Store {
+               value,
+               base: store_base,
+               offset,
+               size: 1,
+            } = next.op
+               && let Val::Stack(from) = held[usize::from(store_base)]
+               && match value {
+                  Value::Imm(_) => true,
+                  Value::Reg(reg) => {
+                     Some(reg) == ix.isa.zero() || matches!(held[usize::from(reg)], Val::Imm(_))
+                  },
+               }
+               && let Ok(field) = usize::try_from(from + offset - base)
+               && field < size
+               && seen.insert(field)
+            {
+               *counts.entry(field).or_default() += 1;
+            }
+            let before = held;
+            for (reg, val) in held.iter_mut().enumerate() {
+               if next.writes & 1 << reg != 0 {
+                  *val = Val::Unknown;
+               }
+            }
+            match next.op {
+               Op::Imm { reg, value } => held[usize::from(reg)] = Val::Imm(value),
+               Op::Move { dst, src } => held[usize::from(dst)] = before[usize::from(src)],
+               Op::Offset { reg, base, offset } => {
+                  held[usize::from(reg)] = match before[usize::from(base)] {
+                     Val::Stack(from) => Val::Stack(from + offset),
+                     _ => Val::Unknown,
+                  };
+               },
+               _ => {},
+            }
+         }
+      }
+   }
+   let mut ranked = counts
+      .into_iter()
+      .map(|(field, count)| (count, field))
+      .collect::<Vec<_>>();
+   ranked.sort_unstable_by(|a, b| b.cmp(a));
+   ranked
+}
+
+/// `steps` behind synthetic first steps pointing each seeded register at
+/// [`ARG`] plus its offset, so that [`Val::Stack`] values past `ARG / 2` are
+/// offsets into what the seeds point into. An x86 `inc` and an arm64
+/// pre- or post-indexed access, which `Op` leaves out, move their register.
+fn seeded_steps(ix: &Index<'_>, mut steps: Vec<Step>, seeds: &[(Reg, isize)]) -> Vec<Step> {
+   for step in &mut steps {
+      match step.native {
+         Native::Arm64(Insn::Writeback { rn, imm, .. }) => step.writeback = Some((rn, imm)),
+         _ => {
+            if let Some(reg) = incremented(ix, step) {
+               step.op = Op::Offset {
+                  reg,
+                  base: reg,
+                  offset: 1,
+               };
+            }
+         },
+      }
+   }
+   let sp = ix.isa.sp();
+   let Some(&first) = steps.first() else {
+      return steps;
+   };
+   let seeded = seeds.iter().map(|&(reg, offset)| {
+      Step {
+         at: first.at.wrapping_sub(1),
+         len: 0,
+         op: Op::Offset {
+            reg,
+            base: sp,
+            offset: ARG + offset,
+         },
+         writeback: None,
+         writes: 0,
+         ..first
+      }
+   });
+   steps.splice(0..0, seeded);
+   steps
+}
+
+/// The offset a value [`seeded_steps`] walked stands for.
+const fn arg_offset(value: Val) -> Option<isize> {
+   match value {
+      Val::Stack(at) if at >= ARG / 2 => Some(at - ARG),
+      _ => None,
+   }
+}
+
+/// The bytes a constructor writes through its return slot, as `(offset,
+/// len)`: its stores, a `memcpy` into the slot, and what the functions it
+/// calls with a pointer into the slot write, `depth` calls down. arm64
+/// constructors call shared tails that keep writing through the caller's
+/// registers, so each callee starts with every register the caller pointed
+/// into the slot.
+fn slot_stores(ix: &Index<'_>, ctor: usize, depth: usize) -> Vec<(usize, usize)> {
+   let Some(slot) = ix.isa.slot() else {
+      return Vec::new();
+   };
+   let mut stores = Vec::new();
+   seeded_stores(ix, ctor, &[(slot, 0)], depth, &mut stores);
+   stores
+      .into_iter()
+      .filter_map(|(at, len)| Some((usize::try_from(at).ok()?, len)))
+      .collect()
+}
+
+fn seeded_stores(
+   ix: &Index<'_>,
+   func: usize,
+   seeds: &[(Reg, isize)],
+   depth: usize,
+   stores: &mut Vec<(isize, usize)>,
+) {
+   let (Some(dest), Some(len)) = (ix.isa.arg(0), ix.isa.arg(2)) else {
+      return;
+   };
+   let Ok(func) = ix.func(func) else {
+      return;
+   };
+   let sp = ix.isa.sp();
+   let steps = seeded_steps(ix, func.flat_steps(), seeds);
+   let regs = regs_of(ix, &steps);
+   for (at, step) in steps.iter().enumerate() {
+      let into = |base: Reg| arg_offset(regs[at][usize::from(base)]);
+      if flow::calls(step) {
+         if let (Some(to), Val::Imm(bytes)) = (into(dest), regs[at][usize::from(len)]) {
+            stores.extend(usize::try_from(bytes).ok().map(|bytes| (to, bytes)));
+            continue;
+         }
+         let Op::Call(callee) = step.op else {
+            continue;
+         };
+         let inner = (0..32)
+            .filter(|&reg| reg != sp)
+            .filter_map(|reg| Some((reg, into(reg)?)))
+            .collect::<Vec<_>>();
+         if depth > 0 && !inner.is_empty() {
+            seeded_stores(ix, callee, &inner, depth - 1, stores);
+         }
+         continue;
+      }
+      let (base, offset, size, count) = match step.op {
+         Op::Store {
+            base, offset, size, ..
+         } => (base, offset, size, 1),
+         Op::StorePair {
+            base, offset, size, ..
+         } => (base, offset, size, 2),
+         _ => {
+            let Some((base, offset, size)) = clears(ix, step) else {
+               continue;
+            };
+            (base, offset, size, 1)
+         },
+      };
+      let Some(to) = into(base) else {
+         continue;
+      };
+      for word in 0..count {
+         stores.push((to + offset + isize::from(size) * word, usize::from(size)));
+      }
+   }
+}
+
+/// Whether `ctor` still sets each of `fields` and fills no more than `size`
+/// bytes.
+fn check(ix: &Index<'_>, name: &str, ctor: usize, size: usize, fields: &[usize]) -> Found<()> {
+   let stores = slot_stores(ix, ctor, 2);
+   let extent = stores.iter().map(|&(at, len)| at + len).max().unwrap_or(0);
+   if extent == 0 || extent > size {
+      return Err(format!("{name} fills {extent:#x} bytes of {size:#x}"));
+   }
+   if let Some(field) = fields
+      .iter()
+      .find(|&&field| !stores.iter().any(|&(at, _)| at == field))
+   {
+      return Err(format!("{name} no longer sets +{field:#x}"));
+   }
+   Ok(())
+}
+
+fn fits(name: &str, size: usize, cap: usize) -> Found<usize> {
+   if size == 0 || size > cap {
+      return Err(format!(
+         "{name} is {size:#x} bytes, the runtime reserves {cap:#x}"
+      ));
+   }
+   Ok(size)
+}
+
+/// A frame address far above any real one, which [`seeded_steps`] points an
+/// entry argument at.
+const ARG: isize = 1 << 40;
+
+/// Win64 passes the fifth argument in the stack slot above the four register
+/// homes.
+const WIN64_ARG4: isize = 0x20;
+
+/// The register an x86 `inc r64` steps, which `Op` leaves as `Op::Other`.
+fn incremented(ix: &Index<'_>, step: &Step) -> Option<Reg> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+   };
+   if !matches!(step.native, Native::X86(Mnemonic::Inc)) {
+      return None;
+   }
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+   let reg = insn.op0_register();
+   (insn.op0_kind() == OpKind::Register && reg.is_gpr64())
+      .then(|| Reg::try_from(reg.number()).ok())?
+}
+
+/// Field name to offset in a derived `Debug::fmt`, with nested structs as
+/// `outer.inner`, following each field's `&dyn Debug` vtable `depth` deep.
+///
+/// Each field is a call `field(builder, name, len, &self.field, vtable)`: the
+/// name and vtable are addresses, the length a constant, and the field `self`
+/// plus its offset. The `field` call is the one most such calls go to.
+fn debug_fields(ix: &Index<'_>, func: &Func<'_>, depth: usize) -> HashMap<String, usize> {
+   let mut out = HashMap::new();
+   let Some(this) = ix.isa.arg(0) else {
+      return out;
+   };
+   let steps = seeded_steps(ix, func.steps(), &[(this, 0)]);
+   let regs = regs_of(ix, &steps);
+   let arg = |at: usize, index: usize| -> Val {
+      if let Some(reg) = ix.isa.arg(index) {
+         return regs[at][usize::from(reg)];
+      }
+      let sp = ix.isa.sp();
+      steps[..at]
+         .iter()
+         .enumerate()
+         .rev()
+         .take_while(|(_, step)| !flow::calls(step))
+         .find_map(|(store, step)| {
+            match step.op {
+               Op::Store {
+                  value: Value::Reg(reg),
+                  base,
+                  offset: WIN64_ARG4,
+                  size: 8,
+               } if base == sp => Some(regs[store][usize::from(reg)]),
+               _ => None,
+            }
+         })
+         .unwrap_or_default()
+   };
+   let calls = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         let Op::Call(target) = step.op else {
+            return None;
+         };
+         let (Val::Addr(name), Val::Imm(len)) = (arg(at, 1), arg(at, 2)) else {
+            return None;
+         };
+         let len = usize::try_from(len)
+            .ok()
+            .filter(|len| (1..64).contains(len))?;
+         let offset = usize::try_from(arg_offset(arg(at, 3))?).ok()?;
+         let vtable = match arg(at, 4) {
+            Val::Addr(vtable) => Some(vtable),
+            _ => None,
+         };
+         Some((target, name, len, offset, vtable))
+      })
+      .collect::<Vec<_>>();
+   let mut targets = HashMap::<usize, usize>::new();
+   for &(target, ..) in &calls {
+      *targets.entry(target).or_default() += 1;
+   }
+   let Some(field_fn) = targets
+      .into_iter()
+      .max_by_key(|&(target, count)| (count, std::cmp::Reverse(target)))
+      .map(|(target, _)| target)
+   else {
+      return out;
+   };
+   for (target, name, len, offset, vtable) in calls {
+      let text = ix
+         .image
+         .read(name, len)
+         .and_then(|text| std::str::from_utf8(text).ok());
+      let Some(text) = text.filter(|text| target == field_fn && !out.contains_key(*text)) else {
+         continue;
+      };
+      out.insert(text.to_owned(), offset);
+      let fmt = vtable
+         .and_then(|vtable| ix.image.read_usize(vtable + 0x18))
+         .and_then(|fmt| ix.func(fmt).ok());
+      if depth > 0
+         && let Some(fmt) = fmt
+      {
+         for (inner, at) in debug_fields(ix, &fmt, depth - 1) {
+            out.entry(format!("{text}.{inner}")).or_insert(offset + at);
+         }
+      }
+   }
+   out
+}
+
+/// `<StyleRefinement as Debug>::fmt`, the one loader of the bare type name that
+/// prints `text`, `padding` and `gap`.
+fn style_offsets(ix: &Index<'_>, bytes: usize) -> Found<StyleOffsets> {
+   let names = ix
+      .text(b"StyleRefinement")
+      .into_iter()
+      .flat_map(|hit| ix.loaders(hit..hit + 1))
+      .map(|func| func.start)
+      .collect::<HashSet<_>>();
+   let mut found = names
+      .into_iter()
+      .filter_map(|start| ix.func(start).ok())
+      .map(|func| debug_fields(ix, &func, 1))
+      .filter(|fields| {
+         ["text", "padding", "gap", "padding.top", "gap.width"]
+            .iter()
+            .all(|field| fields.contains_key(*field))
+      })
+      .collect::<Vec<_>>();
+   if found.len() != 1 {
+      return Err(format!(
+         "StyleRefinement Debug matched {} functions",
+         found.len()
+      ));
+   }
+   style_from_fields(&found.remove(0), bytes)
+}
+
+/// [`StyleOffsets`] from `StyleRefinement`'s fields by name, checked against
+/// its size.
+#[expect(clippy::too_many_lines, reason = "one line per StyleRefinement field")]
+fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<StyleOffsets> {
+   let get = |name: &str| -> Found<usize> {
+      fields
+         .get(name)
+         .copied()
+         .ok_or_else(|| format!("StyleRefinement Debug has no {name}"))
+   };
+   let edges = |name: &str| -> Found<[usize; 4]> {
+      Ok([
+         get(&format!("{name}.top"))?,
+         get(&format!("{name}.right"))?,
+         get(&format!("{name}.bottom"))?,
+         get(&format!("{name}.left"))?,
+      ])
+   };
+   let axes = |name: &str| -> Found<[usize; 2]> {
+      Ok([
+         get(&format!("{name}.width"))?,
+         get(&format!("{name}.height"))?,
+      ])
+   };
+   let style = StyleOffsets {
+      bytes,
+      font_size: get("text.font_size")?,
+      line_height: get("text.line_height")?,
+      font_family: get("text.font_family")?,
+      font_weight: fields.get("text.font_weight").copied(),
+      text_color: get("text.color")?,
+      white_space: get("text.white_space")?,
+      flex_shrink: get("flex_shrink")?,
+      opacity: get("opacity")?,
+      background: get("background")?,
+      border_color: get("border_color")?,
+      overflow_x: get("overflow.x")?,
+      restrict_scroll: fields.get("restrict_scroll_to_axis").copied(),
+      overflow_y: get("overflow.y")?,
+      position: get("position")?,
+      flex_wrap: get("flex_wrap")?,
+      display: get("display")?,
+      align_items: get("align_items")?,
+      justify_content: get("justify_content")?,
+      mouse_cursor: get("mouse_cursor")?,
+      border_widths: edges("border_widths")?,
+      corner_radii: [
+         get("corner_radii.top_left")?,
+         get("corner_radii.top_right")?,
+         get("corner_radii.bottom_right")?,
+         get("corner_radii.bottom_left")?,
+      ],
+      padding: edges("padding")?,
+      inset: edges("inset")?,
+      gap: axes("gap")?,
+      size: axes("size")?,
+      min_size: axes("min_size")?,
+      max_size: axes("max_size")?,
+   };
+   // The widest value the runtime writes into each field: `Option<Hsla>` is
+   // 20 bytes, `Option<Background>` 0x48, a `SharedString` 24, a length 8.
+   let single = [
+      (style.font_size, 8),
+      (style.line_height, 8),
+      (style.font_family, 24),
+      (style.font_weight.unwrap_or_default(), 8),
+      (style.text_color, 20),
+      (style.white_space, 1),
+      (style.flex_shrink, 8),
+      (style.opacity, 8),
+      (style.background, 0x48),
+      (style.border_color, 20),
+      (style.overflow_x, 1),
+      (style.restrict_scroll.unwrap_or_default(), 1),
+      (style.overflow_y, 1),
+      (style.position, 1),
+      (style.flex_wrap, 1),
+      (style.display, 1),
+      (style.align_items, 1),
+      (style.justify_content, 1),
+      (style.mouse_cursor, 1),
+   ];
+   let lengths = [
+      &style.border_widths[..],
+      &style.corner_radii,
+      &style.padding,
+      &style.inset,
+      &style.gap,
+      &style.size,
+      &style.min_size,
+      &style.max_size,
+   ]
+   .into_iter()
+   .flatten()
+   .map(|&at| (at, 8));
+   if let Some(end) = single
+      .into_iter()
+      .chain(lengths)
+      .map(|(at, len)| at.saturating_add(len))
+      .max()
+      && end > bytes
+   {
+      return Err(format!(
+         "StyleRefinement is {bytes:#x} bytes, its fields reach {end:#x}"
+      ));
+   }
+   Ok(style)
+}
+
+/// [`DivLayout`] from `div_child_div` and `Div::new`.
+///
+/// `div_child_div` pushes the child at `self + children` (`lea arg0, [div +
+/// children]; ..; call push`), then moves the `Div` out: a `memcpy` of its size
+/// on x86, a copy field by field through the return slot on arm64.
+/// `Div::new` boxes `Interactivity` (`alloc(size, 8)`) and stores the box in
+/// the `Div`.
+fn div_layout(ix: &Index<'_>, gpui: &Gpui) -> Found<DivLayout> {
+   let first = ix.isa.arg(0).ok_or("ISA has no arg0 register")?;
+   let child = ix.func(gpui.div_child_div)?.flat_steps();
+   let regs = regs_of(ix, &child);
+   let children = child
+      .iter()
+      .enumerate()
+      .find_map(|(at, step)| {
+         let Op::Offset { reg, base, offset } = step.op else {
+            return None;
+         };
+         let pushes = child[at + 1..].iter().take(3).any(flow::calls);
+         (reg == first && off_stack(ix, &regs[at], base) && offset > 0 && pushes)
+            .then(|| usize::try_from(offset).ok())?
+      })
+      .ok_or("Div children SmallVec offset not found")?;
+   let copied = slot_stores(ix, gpui.div_child_div, 0)
+      .into_iter()
+      .map(|(at, len)| at + len)
+      .max();
+   let div_size = fits("Div", copied.ok_or("Div size not found")?, layout::DIV_CAP)?;
+
+   let new = ix.func(gpui.div_new)?.flat_steps();
+   let regs = regs_of(ix, &new);
+   let (alloc, interactivity_size) = const_calls(ix, &new, &regs)
+      .into_iter()
+      .find_map(|(at, size, align)| {
+         (align == 8 && (0x100..0x2000).contains(&size))
+            .then(|| Some((at, usize::try_from(size).ok()?)))
+            .flatten()
+      })
+      .ok_or("Div::new Interactivity allocation not found")?;
+   let (_, _, interactivity) =
+      stored_result(ix, &new, &regs, alloc).ok_or("Div::new Interactivity store not found")?;
+   let interactivity = usize::try_from(interactivity).map_err(|err| err.to_string())?;
+   if children + 0x48 > div_size || interactivity + 8 > div_size {
+      return Err("Div children or Interactivity sit past the Div".to_owned());
+   }
+   check(ix, "Div::new", gpui.div_new, div_size, &[interactivity])?;
+   Ok(DivLayout {
+      size: div_size,
+      children,
+      interactivity,
+      interactivity_size,
+   })
+}
+
+/// `Interactivity::default`, a callee of `Div::new`, boxes the
+/// `StyleRefinement` with `alloc(size, 8)` in its first steps.
+fn style_bytes(ix: &Index<'_>, div_new: usize) -> Found<usize> {
+   const HEAD: usize = 40;
+   let mut callees = ix.func(div_new)?.calls();
+   callees.dedup();
+   callees
+      .into_iter()
+      .filter_map(|callee| ix.func(callee).ok())
+      .find_map(|callee| {
+         let mut head = callee.flat_steps();
+         head.truncate(HEAD);
+         let regs = regs_of(ix, &head);
+         const_calls(ix, &head, &regs)
+            .into_iter()
+            .find_map(|(_, size, align)| {
+               (align == 8 && (0x200..=0x400).contains(&size))
+                  .then(|| usize::try_from(size).ok())
+                  .flatten()
+            })
+      })
+      .ok_or_else(|| "Interactivity::default StyleRefinement allocation not found".to_owned())
+}
+
+/// Decodes the [`GpuiLayout`] from the builders.
+///
+/// Each constructor must still set the fields the runtime overwrites and fit
+/// its buffer. A layout that does not decode turns the settings page and
+/// accessories off.
+pub fn gpui_layouts(ix: &Index<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
+   let div = div_layout(ix, gpui)?;
+
+   let (on_change, switch_size) =
+      handler_store(ix, gpui.switch_on_change).ok_or("Switch::on_change Rc store not found")?;
+   let switch_size = fits("Switch", switch_size, layout::SCRATCH_CAP)?;
+   let label = option_string_field(ix, gpui.switch_label).ok_or("Switch::label not found")?;
+   let description =
+      option_string_field(ix, gpui.switch_desc).ok_or("Switch::description not found")?;
+   if label.max(description) + 24 > switch_size || on_change + 16 > switch_size {
+      return Err("Switch fields sit past the Switch".to_owned());
+   }
+   check(ix, "Switch::new", gpui.switch_new, switch_size, &[
+      on_change,
+   ])?;
+   let switch = SwitchLayout {
+      size: switch_size,
+      label,
+      description,
+      on_change,
+   };
+
+   let (on_click, button_size) =
+      handler_store(ix, gpui.button_on_click).ok_or("Button::on_click Rc store not found")?;
+   let button_size = fits("Button", button_size, layout::SCRATCH_CAP)?;
+   if on_click + 16 > button_size {
+      return Err("Button on_click sits past the Button".to_owned());
+   }
+   // The variant is the byte set most often after `Button::new`, the size the
+   // next (877 and 153 stores, then 33, on the 2026-11 Windows build).
+   let (variant, scale) = match post_ctor_byte_stores(ix, gpui.button_new, button_size)[..] {
+      [(top, variant), (second, scale), ref rest @ ..]
+         if top >= 3 * second && rest.first().is_none_or(|&(third, _)| second >= 3 * third) =>
+      {
+         (variant, scale)
+      },
+      _ => (layout::SCRATCH_CAP, layout::SCRATCH_CAP),
+   };
+   let set = [on_click, variant, scale]
+      .into_iter()
+      .filter(|&field| field < button_size)
+      .collect::<Vec<_>>();
+   check(ix, "Button::new", gpui.button_new, button_size, &set)?;
+   let button = ButtonLayout {
+      size: button_size,
+      on_click,
+      variant,
+      scale,
+   };
+
+   let style = style_offsets(ix, style_bytes(ix, gpui.div_new)?)?;
+   Ok(GpuiLayout {
+      style,
+      div,
+      switch,
+      button,
+   })
+}
