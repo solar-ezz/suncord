@@ -1541,10 +1541,13 @@ fn install_update(
    use phoenix_runtime::update;
 
    slot.step(format!("Downloading Sunbird {version}..."));
-   recovery::install_loader(version, update)?;
-   *INSTALLED_UPDATE
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
+   if !loader_is_installed(version) {
+      recovery::install_loader(version, update)?;
+      *INSTALLED_UPDATE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
+   }
+
    let failed_plugins = update::stage_plugins(version, update);
    Ok(if failed_plugins.is_empty() {
       format!("Updated to Sunbird {version}. Restart Sunbird to apply.")
