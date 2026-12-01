@@ -1137,12 +1137,12 @@ fn update_macos_loader(
    use phoenix_runtime::update;
 
    slot.step(format!("Downloading Sunbird {version}..."));
-   let installed = recovery::install_loader(version, update)?;
+   recovery::install_loader(version, update)?;
    *INSTALLED_MACOS_UPDATE
       .lock()
       .unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
    let failed_plugins = update::stage_plugins(version, update);
-   let result = if failed_plugins.is_empty() {
+   Ok(if failed_plugins.is_empty() {
       format!("Updated to Sunbird {version}. Restart Sunbird to apply.")
    } else {
       format!(
@@ -1151,13 +1151,6 @@ fn update_macos_loader(
          failed_plugins.len(),
          failed_plugins.join("; ")
       )
-   };
-   Ok(match installed {
-      recovery::LoaderInstall::Complete => result,
-      recovery::LoaderInstall::VersionStampFailed(err) => {
-         log::warn!("loader update: {err}");
-         format!("{result} Could not save the installed version: {err}")
-      },
    })
 }
 

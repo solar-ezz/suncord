@@ -91,26 +91,13 @@ fn run() {
       );
       return;
    };
-   match install_loader(&version, &update) {
-      Ok(LoaderInstall::Complete) => {},
-      Ok(LoaderInstall::VersionStampFailed(err)) => {
-         log::warn!("recovery: {err}");
-         alert(
-            TITLE,
-            &format!(
-               "Installed the Sunbird {version} loader, but could not save its version: {err}\n\nQuit and reopen the Sunbird client to apply it."
-            ),
-         );
-         return;
-      },
-      Err(err) => {
-         log::error!("recovery: {err}");
-         alert(
-            TITLE,
-            &format!("Installing Sunbird {version} failed: {err}"),
-         );
-         return;
-      },
+   if let Err(err) = install_loader(&version, &update) {
+      log::error!("recovery: {err}");
+      alert(
+         TITLE,
+         &format!("Installing Sunbird {version} failed: {err}"),
+      );
+      return;
    }
    let failed_plugins = update::stage_plugins(&version, &update);
    if !failed_plugins.is_empty() {
@@ -349,15 +336,10 @@ fn swap_in(
    swapped
 }
 
-pub enum LoaderInstall {
-   Complete,
-   VersionStampFailed(String),
-}
-
 /// Downloads loader `version` and puts it where the running one was loaded
 /// from, stamping the version file the launcher reads. A loader without that
 /// file was not installed by a launcher (a dev build), so it is left alone.
-pub fn install_loader(version: &str, update: &Update) -> Result<LoaderInstall, String> {
+pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
    let dest = loaded_path()?;
    let dir = dest
       .parent()
@@ -371,10 +353,8 @@ pub fn install_loader(version: &str, update: &Update) -> Result<LoaderInstall, S
    }
    let bytes = update::download_loader(ASSET, MAGIC, version, update)?;
    swap(&dest, &bytes)?;
-   Ok(match std::fs::write(&stamp, format!("{version}\n")) {
-      Ok(()) => LoaderInstall::Complete,
-      Err(err) => LoaderInstall::VersionStampFailed(format!("write {}: {err}", stamp.display())),
-   })
+   std::fs::write(&stamp, format!("{version}\n"))
+      .map_err(|err| format!("write {}: {err}", stamp.display()))
 }
 
 #[cfg(windows)]
