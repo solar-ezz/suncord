@@ -395,19 +395,6 @@ fn check(
             desktop::icon_names(image).map(|names| format!("{} names", names.len())),
          );
          report(
-            "message context menu",
-            desktop::message_context_menu(image).map(|menu| {
-               format!(
-                  "{} (msg +{:#x}, id +{:#x}, ch +{:#x}) {:x?}",
-                  at(menu.build_fn),
-                  menu.msg_ptr_offset,
-                  menu.msg_id_offset,
-                  menu.channel_id_offset,
-                  menu.layout,
-               )
-            }),
-         );
-         report(
             "native modal",
             gpui
                .as_ref()
@@ -548,10 +535,6 @@ fn check(
                   .collect::<Vec<_>>()
                   .join(", ")
             }),
-         );
-         report(
-            "message context menu",
-            phoenix_sigs::macos::message_context_menu(image).map(|menu| format!("{menu:x?}")),
          );
          let gpui = locate::gpui::gpui(ix);
          report(

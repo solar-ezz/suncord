@@ -1,5 +1,11 @@
 //! `MenuItem::Submenu`, which plugin message actions copy for their submenus.
 
+#[cfg(desktop_locators)]
+use std::collections::{
+   HashMap,
+   HashSet,
+};
+
 use crate::{
    Found,
    index::{
@@ -9,6 +15,26 @@ use crate::{
       Step,
       Value,
    },
+};
+#[cfg(desktop_locators)]
+use crate::{
+   desktop::layout,
+   index::{
+      Func,
+      flow::{
+         self,
+         Regs,
+         Val,
+      },
+   },
+   locate::{
+      arg_offset,
+      clears,
+      copies,
+      regs_of,
+      seeded_steps,
+   },
+   one,
 };
 
 /// `MenuItem::Submenu`, from the constructor Discord's own submenus ("Create
@@ -217,5 +243,495 @@ fn shape(head: &[Step], sp: Reg, copied: impl Fn(usize) -> Option<u64>) -> Optio
       kind_value: word(kind.word)?,
       props:      usize::try_from(props).ok()?,
       props_size: usize::try_from(size?).ok()?,
+   })
+}
+
+/// `MenuItem` and its `Action` variant.
+#[cfg(desktop_locators)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct MenuLayout {
+   pub size:         usize,
+   /// `MenuItemProps` inside `MenuItem::Action`.
+   pub props:        usize,
+   pub props_size:   usize,
+   pub action_tag:   u64,
+   /// The click handler `Rc<dyn Fn>`, and the word before it Discord zeroes.
+   pub on_click:     usize,
+   pub on_click_tag: usize,
+}
+
+/// What `phoenix.ui.addMessageAction` needs from `MessageContextMenu`: the
+/// builder, where its input holds the message and its ids, and the
+/// `MenuItem` constructors its items are made with.
+#[cfg(desktop_locators)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct MessageMenu {
+   /// Takes the input by value and returns `Vec<MenuItem>` through its
+   /// return slot.
+   pub build_fn:               usize,
+   /// The input field holding `&Message`.
+   pub message:                usize,
+   pub message_id_offset:      usize,
+   pub channel_id_offset:      usize,
+   /// `Message::channel_id`, which the builder's permission check reads.
+   pub message_channel_offset: usize,
+   /// `props_new(out, &SharedString, ..)`.
+   pub props_new:              usize,
+   /// `with_id(out, item, ptr, len)`.
+   pub with_id:                usize,
+   /// `with_icon(out, item, icon)`.
+   pub with_icon:              usize,
+   /// `with_color(out, item, color)`, which Discord calls with 2 (danger) on
+   /// destructive actions.
+   pub with_color:             Option<usize>,
+   /// `Vec<MenuItem>::push(vec, item)`.
+   pub vec_push:               usize,
+   /// `MenuItem::Separator`'s tag, from a push of an item that is only a tag.
+   pub separator_tag:          Option<u64>,
+   pub layout:                 MenuLayout,
+}
+
+/// The most common value occurring at least `least` times.
+#[cfg(desktop_locators)]
+fn most_common(values: impl IntoIterator<Item = usize>, least: usize) -> Option<usize> {
+   let mut counts = HashMap::<usize, usize>::new();
+   for value in values {
+      *counts.entry(value).or_default() += 1;
+   }
+   counts
+      .into_iter()
+      .filter(|&(_, count)| count >= least)
+      .max_by_key(|&(value, count)| (count, std::cmp::Reverse(value)))
+      .map(|(value, _)| value)
+}
+
+/// What a register or a store's value holds as a constant, the zero register
+/// included.
+#[cfg(desktop_locators)]
+fn constant(ix: &Index<'_>, regs: &Regs, value: Value) -> Option<u64> {
+   match value {
+      Value::Imm(imm) => Some(imm),
+      Value::Reg(reg) if Some(reg) == ix.isa.zero() => Some(0),
+      Value::Reg(reg) => {
+         match regs[usize::from(reg)] {
+            Val::Imm(imm) => Some(imm),
+            _ => None,
+         }
+      },
+   }
+}
+
+/// Each 8-byte word a step stores, as `(base, offset, value)`.
+#[cfg(desktop_locators)]
+fn stored_words(ix: &Index<'_>, step: &Step) -> Vec<(Reg, isize, Value)> {
+   match step.op {
+      Op::Store {
+         value,
+         base,
+         offset,
+         size: 8,
+      } => vec![(base, offset, value)],
+      Op::StorePair {
+         values: [first, second],
+         base,
+         offset,
+         size: 8,
+      } => {
+         vec![
+            (base, offset, Value::Reg(first)),
+            (base, offset + 8, Value::Reg(second)),
+         ]
+      },
+      _ => {
+         clears(ix, step)
+            .filter(|&(.., size)| size == 8)
+            .map_or_else(Vec::new, |(base, offset, _)| {
+               vec![(base, offset, Value::Imm(0))]
+            })
+      },
+   }
+}
+
+/// A `MenuItem::Action` constructor's core, `(props_new, layout)` with the
+/// layout's size left 0.
+///
+/// It builds the props into a stack slot (`props_new`), copies them to `out +
+/// props`, zeroes the word before the click handler, stores the handler's
+/// `Rc` and vtable, and writes the variant's tag at `out`:
+///
+/// ```text
+/// lea rdi, [out + props]; lea rsi, [props]; mov ecx, props_size; rep movsb
+/// and qword ptr [out + on_click - 8], 0
+/// mov [out + on_click], rc; lea rax, [vtable]; mov [out + on_click + 8], rax
+/// mov qword ptr [out], tag
+/// ```
+///
+/// arm64 copies through `memcpy`, stores the handler with `stp rc, vtable`
+/// and the tag with `stp tag, xzr`, which zeroes the same word.
+#[cfg(desktop_locators)]
+fn action_core(ix: &Index<'_>, core: &Func<'_>) -> Option<(usize, MenuLayout)> {
+   let slot = ix.isa.slot()?;
+   let steps = seeded_steps(ix, core.flat_steps(), &[(slot, 0)]);
+   let regs = regs_of(ix, &steps);
+   let props_new = steps.iter().enumerate().find_map(|(at, step)| {
+      match (step.op, regs[at][usize::from(slot)]) {
+         (Op::Call(callee), value @ Val::Stack(_)) if arg_offset(value).is_none() => Some(callee),
+         _ => None,
+      }
+   })?;
+   let (props, props_size) = copies(ix, &steps, &regs).into_iter().find_map(|copy| {
+      let props = arg_offset(copy.dest).filter(|&props| props > 0)?;
+      Some((usize::try_from(props).ok()?, copy.len))
+   })?;
+   let mut words = Vec::new();
+   for (at, step) in steps.iter().enumerate() {
+      for (base, offset, value) in stored_words(ix, step) {
+         if let Some(into) = arg_offset(regs[at][usize::from(base)]) {
+            words.push((at, into + offset, value));
+         }
+      }
+   }
+   let word = |field: isize| words.iter().find(|&&(_, at, _)| at == field);
+   let &(tag_at, _, tag) = word(0)?;
+   let action_tag = constant(ix, &regs[tag_at], tag).filter(|&tag| tag < 0x10)?;
+   let on_click = words.iter().find_map(|&(_, field, value)| {
+      let Value::Reg(_) = value else {
+         return None;
+      };
+      let &(vtable_at, _, vtable) = word(field + 8)?;
+      let Value::Reg(vtable) = vtable else {
+         return None;
+      };
+      let &(zero_at, _, zero) = word(field - 8)?;
+      let handler = field >= 0x10
+         && matches!(regs[vtable_at][usize::from(vtable)], Val::Addr(_))
+         && constant(ix, &regs[zero_at], zero) == Some(0);
+      handler.then_some(field)
+   })?;
+   let on_click = usize::try_from(on_click).ok()?;
+   (on_click + 16 <= props).then_some((props_new, MenuLayout {
+      size: 0,
+      props,
+      props_size,
+      action_tag,
+      on_click,
+      on_click_tag: on_click - 8,
+   }))
+}
+
+/// The tag of the payload-less `MenuItem` other menus push: the only word
+/// stored into the item's stack slot right before the call. Every such push
+/// must agree.
+#[cfg(desktop_locators)]
+fn separator_tag(ix: &Index<'_>, vec_push: &Func<'_>, layout: &MenuLayout) -> Option<u64> {
+   const BEFORE: usize = 12;
+   let item = ix.isa.arg(1)?;
+   let mut tags = Vec::new();
+   for caller in vec_push.flat_callers() {
+      let steps = caller.flat_steps();
+      for (at, step) in steps.iter().enumerate() {
+         if step.op != Op::Call(vec_push.start) {
+            continue;
+         }
+         let window = &steps[at.saturating_sub(BEFORE)..=at];
+         let regs = regs_of(ix, window);
+         let Some(Val::Stack(slot)) = regs.last().map(|regs| regs[usize::from(item)]) else {
+            continue;
+         };
+         let size = isize::try_from(layout.size).unwrap_or(isize::MAX);
+         let stores = window
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| {
+               let (base, offset, size_of, value) = match step.op {
+                  Op::Store {
+                     value,
+                     base,
+                     offset,
+                     size,
+                  } => (base, offset, size, value),
+                  Op::StorePair {
+                     values: [first, _],
+                     base,
+                     offset,
+                     size,
+                  } => (base, offset, size * 2, Value::Reg(first)),
+                  _ => return None,
+               };
+               let Val::Stack(from) = regs[index][usize::from(base)] else {
+                  return None;
+               };
+               let field = from + offset - slot;
+               (0..size)
+                  .contains(&field)
+                  .then_some((index, field, size_of, value))
+            })
+            .collect::<Vec<_>>();
+         if let [(index, 0, 8, value)] = stores[..]
+            && let Some(tag) = constant(ix, &regs[index], value)
+            && tag < 0x10
+            && tag != layout.action_tag
+         {
+            tags.push(tag);
+         }
+      }
+   }
+   tags.sort_unstable();
+   tags.dedup();
+   match tags[..] {
+      [tag] => Some(tag),
+      _ => None,
+   }
+}
+
+/// [`MessageMenu`], from the one builder that loads the bare
+/// `MessageContextMenu` name.
+///
+/// - The builder clones the message out of its input (`&input.message` into the
+///   first argument, then a call), and reads the input's channel and message
+///   ids as adjacent words.
+/// - Soon after the name, a permission check reads `&message.channel_id` into
+///   its second argument.
+/// - Its items are built `label -> MenuItem::new::<F> -> with_id(ptr, len) ->
+///   [with_icon(icon)] -> [with_color(2)] -> push`, and each
+///   `MenuItem::new::<F>` reaches an `Action` core a few small calls down.
+#[cfg(desktop_locators)]
+#[expect(clippy::too_many_lines, reason = "one pass per located part")]
+pub fn message_context_menu(ix: &Index<'_>) -> Found<MessageMenu> {
+   const HEAD: usize = 64;
+   const ANCHOR: usize = 40;
+   const CHECK: usize = 32;
+   const SMALL: usize = 0x400;
+   const DEPTH: usize = 3;
+   let input = ix.isa.slot_arg(0).ok_or("ISA has no input register")?;
+   let (Some(first), Some(second)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return Err("ISA has no argument registers".to_owned());
+   };
+   let (Some(value), Some(len)) = (ix.isa.slot_arg(1), ix.isa.slot_arg(2)) else {
+      return Err("ISA has no setter argument registers".to_owned());
+   };
+   let sites = ix
+      .text(b"MessageContextMenu")
+      .into_iter()
+      .flat_map(|hit| ix.loads_of(hit..hit + 1))
+      .map(|(site, _)| site)
+      .collect::<Vec<_>>();
+   let mut builders = sites
+      .iter()
+      .filter_map(|&site| ix.function(site))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   builders.sort_unstable();
+   builders.dedup();
+   let build = ix.func(one("MessageContextMenu builder", &builders)?)?;
+   let steps = build.flat_steps();
+
+   let head = &steps[..steps.len().min(HEAD)];
+   let mut message = None;
+   let mut loaded = Vec::new();
+   let mut index = 0;
+   flow::follow(ix.isa, head, input, |step, holds| {
+      let at = index;
+      index += 1;
+      let fields = 0x20..0x400;
+      match step.op {
+         Op::Offset { reg, base, offset }
+            if reg == first && holds(base) && fields.contains(&offset) && message.is_none() =>
+         {
+            let clones = head[at + 1..].iter().take(3).any(flow::calls);
+            message = clones.then_some(offset);
+         },
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if holds(base) && fields.contains(&offset) => loaded.push(offset),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if holds(base) && fields.contains(&offset) => loaded.extend([offset, offset + 8]),
+         _ => {},
+      }
+   });
+   let message = message.ok_or("MessageContextMenu message field not found")?;
+   let channel_id_offset = loaded
+      .iter()
+      .find_map(|&offset| {
+         loaded
+            .iter()
+            .find(|&&other| other.abs_diff(offset) == 8)
+            .map(|&other| other.min(offset))
+      })
+      .ok_or("MessageContextMenu id loads not found")?;
+
+   let anchor = steps
+      .iter()
+      .position(|step| sites.contains(&step.at))
+      .ok_or("MessageContextMenu name load not decoded")?;
+   let message_channel_offset = steps[anchor..steps.len().min(anchor + ANCHOR)]
+      .iter()
+      .filter_map(|step| {
+         match step.op {
+            Op::Call(callee) => ix.func(callee).ok(),
+            _ => None,
+         }
+      })
+      .find_map(|check| {
+         let mut head = check.flat_steps();
+         head.truncate(CHECK);
+         head.iter().find_map(|step| {
+            match step.op {
+               Op::Offset { reg, base, offset }
+                  if reg == second && base != ix.isa.sp() && (0x100..=0x300).contains(&offset) =>
+               {
+                  Some(offset)
+               },
+               _ => None,
+            }
+         })
+      })
+      .ok_or("MessageContextMenu channel_id offset not found")?;
+
+   let regs = regs_of(ix, &steps);
+   let calls = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         match step.op {
+            Op::Call(callee) => Some((at, callee)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let id_calls = calls.iter().filter_map(|&(at, callee)| {
+      let named = matches!(regs[at][usize::from(value)], Val::Addr(_))
+         && matches!(regs[at][usize::from(len)], Val::Imm(1..64));
+      named.then_some(callee)
+   });
+   let with_id = most_common(id_calls, 3).ok_or("MenuItem::with_id not found")?;
+   // `with_icon` keeps the icon as a `u16` first thing.
+   let stores_icon = |callee: usize| {
+      ix.func(callee).is_ok_and(|func| {
+         func.flat_steps().iter().take(8).any(|step| {
+            matches!(step.op, Op::Store {
+               value: Value::Reg(stored),
+               size: 2,
+               ..
+            } if stored == value)
+         })
+      })
+   };
+   let icon_calls = calls.iter().filter_map(|&(at, callee)| {
+      matches!(regs[at][usize::from(value)], Val::Imm(_)).then_some(callee)
+   });
+   let mut icon_targets = icon_calls.collect::<Vec<_>>();
+   icon_targets.retain(|&callee| stores_icon(callee));
+   let with_icon = most_common(icon_targets, 2).ok_or("MenuItem::with_icon not found")?;
+   let after_icon = calls
+      .windows(2)
+      .filter_map(|pair| (pair[0].1 == with_icon).then_some(pair[1].1));
+   let vec_push = most_common(after_icon, 3).ok_or("Vec<MenuItem>::push not found")?;
+   let push = ix.func(vec_push)?;
+   let push_steps = push.flat_steps();
+   let size = copies(ix, &push_steps, &regs_of(ix, &push_steps))
+      .first()
+      .map(|copy| copy.len)
+      .ok_or("Vec<MenuItem>::push copy not found")?;
+
+   // `with_color` sits between `with_icon` and `push`, called with 2.
+   let mut setters = HashMap::<usize, bool>::new();
+   for window in calls.windows(3) {
+      let [(_, icon), (at, setter), (_, pushed)] = *window else {
+         continue;
+      };
+      if icon != with_icon || pushed != vec_push || setter == with_icon {
+         continue;
+      }
+      let danger = regs[at][usize::from(value)] == Val::Imm(2);
+      *setters.entry(setter).or_insert(true) &= danger;
+   }
+   let with_color = match setters
+      .into_iter()
+      .filter_map(|(setter, danger)| danger.then_some(setter))
+      .collect::<Vec<_>>()[..]
+   {
+      [only] => Some(only),
+      _ => None,
+   };
+
+   let mut decoded = Vec::new();
+   let mut seen = HashSet::new();
+   let mut frontier = calls.iter().map(|&(_, callee)| callee).collect::<Vec<_>>();
+   for _ in 0..DEPTH {
+      let mut next = Vec::new();
+      for callee in frontier {
+         let Some(func) = ix
+            .func(callee)
+            .ok()
+            .filter(|func| func.size() <= SMALL && seen.insert(func.start))
+         else {
+            continue;
+         };
+         match action_core(ix, &func) {
+            Some(core) => decoded.push(core),
+            None => next.extend(func.calls()),
+         }
+      }
+      frontier = next;
+   }
+   // A constructor of another shape may decode too, so most must agree.
+   let key = |(props_new, core): &(usize, MenuLayout)| {
+      (
+         *props_new,
+         core.props,
+         core.props_size,
+         core.action_tag,
+         core.on_click,
+      )
+   };
+   let mut votes = HashMap::<_, usize>::new();
+   for found in &decoded {
+      *votes.entry(key(found)).or_default() += 1;
+   }
+   let winner = votes
+      .iter()
+      .max_by_key(|&(_, &count)| count)
+      .filter(|&(_, &count)| count >= 2 && 2 * count > decoded.len())
+      .map(|(&winner, _)| winner)
+      .ok_or_else(|| {
+         format!(
+            "{} MenuItem::new cores decode, no majority agrees",
+            decoded.len()
+         )
+      })?;
+   let &(props_new, core) = decoded
+      .iter()
+      .find(|found| key(found) == winner)
+      .ok_or("no MenuItem::new core won")?;
+   let layout = MenuLayout { size, ..core };
+   let overflows = layout
+      .props
+      .checked_add(layout.props_size)
+      .is_none_or(|end| end > layout.size);
+   if overflows || layout.size > layout::SCRATCH_CAP {
+      return Err(format!("MenuItem layout doesn't fit: {layout:x?}"));
+   }
+   Ok(MessageMenu {
+      build_fn: build.start,
+      message: usize::try_from(message).map_err(|err| err.to_string())?,
+      message_id_offset: usize::try_from(channel_id_offset + 8).map_err(|err| err.to_string())?,
+      channel_id_offset: usize::try_from(channel_id_offset).map_err(|err| err.to_string())?,
+      message_channel_offset: usize::try_from(message_channel_offset)
+         .map_err(|err| err.to_string())?,
+      props_new,
+      with_id,
+      with_icon,
+      with_color,
+      vec_push,
+      separator_tag: separator_tag(ix, &push, &layout),
+      layout,
    })
 }

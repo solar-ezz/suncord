@@ -66,8 +66,19 @@ pub mod gpui_layout;
 #[cfg(desktop_locators)]
 pub mod mana_theme;
 
+#[cfg(desktop_locators)]
+use phoenix_hook::arm64::Insn;
 use phoenix_hook::image::Image;
 
+#[cfg(desktop_locators)]
+use crate::index::{
+   Native,
+   flow::{
+      self,
+      Regs,
+      Val,
+   },
+};
 use crate::{
    Found,
    index::{
@@ -140,6 +151,150 @@ pub(crate) fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
       isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
       u8::try_from(insn.memory_size().size()).ok()?,
    ))
+}
+
+/// Each step's registers before it.
+#[cfg(desktop_locators)]
+pub(crate) fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
+   let mut regs = Vec::with_capacity(steps.len());
+   flow::walk(ix.isa, steps, |_, _, before| regs.push(*before));
+   regs
+}
+
+/// Whether `base` addresses a struct elsewhere than the stack frame.
+#[cfg(desktop_locators)]
+pub(crate) fn off_stack(ix: &Index<'_>, regs: &Regs, base: Reg) -> bool {
+   base != ix.isa.sp() && !matches!(regs[usize::from(base)], Val::Stack(_))
+}
+
+/// A frame address far above any real one, which [`seeded_steps`] points an
+/// entry argument at.
+#[cfg(desktop_locators)]
+const ARG: isize = 1 << 40;
+
+/// `steps` behind synthetic first steps pointing each seeded register at
+/// [`ARG`] plus its offset, so that [`Val::Stack`] values past `ARG / 2` are
+/// offsets into what the seeds point into. An x86 `inc` and an arm64
+/// pre- or post-indexed access, which `Op` leaves out, move their register.
+#[cfg(desktop_locators)]
+pub(crate) fn seeded_steps(
+   ix: &Index<'_>,
+   mut steps: Vec<Step>,
+   seeds: &[(Reg, isize)],
+) -> Vec<Step> {
+   for step in &mut steps {
+      match step.native {
+         Native::Arm64(Insn::Writeback { rn, imm, .. }) => step.writeback = Some((rn, imm)),
+         _ => {
+            if let Some(reg) = incremented(ix, step) {
+               step.op = Op::Offset {
+                  reg,
+                  base: reg,
+                  offset: 1,
+               };
+            }
+         },
+      }
+   }
+   let sp = ix.isa.sp();
+   let Some(&first) = steps.first() else {
+      return steps;
+   };
+   let seeded = seeds.iter().map(|&(reg, offset)| {
+      Step {
+         at: first.at.wrapping_sub(1),
+         len: 0,
+         op: Op::Offset {
+            reg,
+            base: sp,
+            offset: ARG + offset,
+         },
+         writeback: None,
+         writes: 0,
+         ..first
+      }
+   });
+   steps.splice(0..0, seeded);
+   steps
+}
+
+/// The offset a value [`seeded_steps`] walked stands for.
+#[cfg(desktop_locators)]
+pub(crate) const fn arg_offset(value: Val) -> Option<isize> {
+   match value {
+      Val::Stack(at) if at >= ARG / 2 => Some(at - ARG),
+      _ => None,
+   }
+}
+
+/// The register an x86 `inc r64` steps, which `Op` leaves as `Op::Other`.
+#[cfg(desktop_locators)]
+fn incremented(ix: &Index<'_>, step: &Step) -> Option<Reg> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+   };
+   if !matches!(step.native, Native::X86(Mnemonic::Inc)) {
+      return None;
+   }
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+   let reg = insn.op0_register();
+   (insn.op0_kind() == OpKind::Register && reg.is_gpr64())
+      .then(|| Reg::try_from(reg.number()).ok())?
+}
+
+/// A copy of a constant length.
+#[cfg(desktop_locators)]
+#[derive(Clone, Copy)]
+pub(crate) struct Copied {
+   pub step: usize,
+   /// Where it copies to.
+   pub dest: Val,
+   pub len:  usize,
+}
+
+/// Every copy of a constant length: x86 `rep movsb` (into `rdi`, `rcx`
+/// bytes), or `memcpy(dest, src, len)` through a call, a tail jump or an
+/// arm64 `br` veneer.
+#[cfg(desktop_locators)]
+pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copied> {
+   const RDI: Reg = 7;
+   const RCX: Reg = 1;
+   let (Some(dest), Some(len)) = (ix.isa.arg(0), ix.isa.arg(2)) else {
+      return Vec::new();
+   };
+   let repeats = |step: &Step| {
+      ix.image
+         .read(step.at, usize::from(step.len))
+         .is_some_and(|code| {
+            iced_x86::Decoder::new(64, code, iced_x86::DecoderOptions::NONE)
+               .decode()
+               .has_rep_prefix()
+         })
+   };
+   steps
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         let (to, bytes) = match step.native {
+            Native::X86(iced_x86::Mnemonic::Movsb) if repeats(step) => (RDI, RCX),
+            Native::Arm64(Insn::Br { .. }) => (dest, len),
+            _ if flow::calls(step) || matches!(step.op, Op::Jump(_)) => (dest, len),
+            _ => return None,
+         };
+         let Val::Imm(bytes) = regs[at][usize::from(bytes)] else {
+            return None;
+         };
+         Some(Copied {
+            step: at,
+            dest: regs[at][usize::from(to)],
+            len:  usize::try_from(bytes).ok()?,
+         })
+      })
+      .collect()
 }
 
 /// Binaries built from one Rust tree.
@@ -261,6 +416,12 @@ pub const LOCATORS: &[Locator] = &[
             ))
          })
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message context menu",
+      families: DESKTOP,
+      run:      |ix| menu::message_context_menu(ix).map(|menu| format!("{menu:x?}")),
    },
    Locator {
       name:     "menu submenu",

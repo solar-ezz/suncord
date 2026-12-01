@@ -28,7 +28,14 @@ use crate::{
          Val,
       },
    },
-   locate::clears,
+   locate::{
+      arg_offset,
+      clears,
+      copies,
+      off_stack,
+      regs_of,
+      seeded_steps,
+   },
 };
 
 /// `StyleRefinement` field offsets, read by name from its derived `Debug`.
@@ -111,18 +118,6 @@ pub struct GpuiLayout {
    pub button: ButtonLayout,
 }
 
-/// Each step's registers before it.
-fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
-   let mut regs = Vec::with_capacity(steps.len());
-   flow::walk(ix.isa, steps, |_, _, before| regs.push(*before));
-   regs
-}
-
-/// Whether `base` addresses a struct elsewhere than the stack frame.
-fn off_stack(ix: &Index<'_>, regs: &Regs, base: Reg) -> bool {
-   base != ix.isa.sp() && !matches!(regs[usize::from(base)], Val::Stack(_))
-}
-
 /// `(step, arg0, arg1)` for each call made with constants in both of its
 /// first argument registers, such as `alloc(size, align)`.
 fn const_calls(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<(usize, u64, u64)> {
@@ -184,37 +179,13 @@ fn stored_result(
    found
 }
 
-/// The length a copy right after `steps[from]` moves: `mov ecx, len; rep
-/// movsb` on x86, `memcpy(_, _, len)` through a call or tail jump elsewhere.
-fn copy_len(ix: &Index<'_>, steps: &[Step], from: usize) -> Option<usize> {
-   const REACH: usize = 8;
-   const RCX: Reg = 1;
-   let len = ix.isa.arg(2)?;
-   let end = steps.len().min(from + REACH);
-   (from..end).find_map(|at| {
-      let Op::Imm { reg, value } = steps[at].op else {
-         return None;
-      };
-      let next = &steps[at + 1..steps.len().min(at + 7)];
-      let copies =
-         next.iter().take(4).any(|step| {
-            matches!(step.native, Native::X86(iced_x86::Mnemonic::Movsb)) && reg == RCX
-         }) || (reg == len
-            && next.iter().any(|step| {
-               flow::calls(step)
-                  || matches!(step.op, Op::Jump(_))
-                  || matches!(step.native, Native::Arm64(Insn::Br { .. }))
-            }));
-      copies.then(|| usize::try_from(value).ok()).flatten()
-   })
-}
-
 /// The `Rc<dyn Fn>` a handler setter stores, and the size of what it returns.
 ///
 /// It stores the boxed closure into its copy of `self` with the closure's
 /// vtable in the next word, and copies that copy out to its return slot.
 fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
    const VTABLE: usize = 6;
+   const COPY: usize = 12;
    let steps = ix.func(setter).ok()?.flat_steps();
    let regs = regs_of(ix, &steps);
    let (field, vtable) = steps.iter().enumerate().find_map(|(at, step)| {
@@ -242,10 +213,10 @@ fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
       })?;
       Some((field, vtable))
    })?;
-   Some((
-      usize::try_from(field).ok()?,
-      copy_len(ix, &steps, vtable + 1)?,
-   ))
+   let copy = copies(ix, &steps, &regs)
+      .into_iter()
+      .find(|copy| (vtable + 1..vtable + COPY).contains(&copy.step))?;
+   Some((usize::try_from(field).ok()?, copy.len))
 }
 
 /// Where a `Switch` setter keeps its `Option<SharedString>`: it reads the tag
@@ -375,55 +346,6 @@ fn post_ctor_byte_stores(ix: &Index<'_>, ctor: usize, size: usize) -> Vec<(usize
    ranked
 }
 
-/// `steps` behind synthetic first steps pointing each seeded register at
-/// [`ARG`] plus its offset, so that [`Val::Stack`] values past `ARG / 2` are
-/// offsets into what the seeds point into. An x86 `inc` and an arm64
-/// pre- or post-indexed access, which `Op` leaves out, move their register.
-fn seeded_steps(ix: &Index<'_>, mut steps: Vec<Step>, seeds: &[(Reg, isize)]) -> Vec<Step> {
-   for step in &mut steps {
-      match step.native {
-         Native::Arm64(Insn::Writeback { rn, imm, .. }) => step.writeback = Some((rn, imm)),
-         _ => {
-            if let Some(reg) = incremented(ix, step) {
-               step.op = Op::Offset {
-                  reg,
-                  base: reg,
-                  offset: 1,
-               };
-            }
-         },
-      }
-   }
-   let sp = ix.isa.sp();
-   let Some(&first) = steps.first() else {
-      return steps;
-   };
-   let seeded = seeds.iter().map(|&(reg, offset)| {
-      Step {
-         at: first.at.wrapping_sub(1),
-         len: 0,
-         op: Op::Offset {
-            reg,
-            base: sp,
-            offset: ARG + offset,
-         },
-         writeback: None,
-         writes: 0,
-         ..first
-      }
-   });
-   steps.splice(0..0, seeded);
-   steps
-}
-
-/// The offset a value [`seeded_steps`] walked stands for.
-const fn arg_offset(value: Val) -> Option<isize> {
-   match value {
-      Val::Stack(at) if at >= ARG / 2 => Some(at - ARG),
-      _ => None,
-   }
-}
-
 /// The bytes a constructor writes through its return slot, as `(offset,
 /// len)`: its stores, a `memcpy` into the slot, and what the functions it
 /// calls with a pointer into the slot write, `depth` calls down. arm64
@@ -526,31 +448,9 @@ fn fits(name: &str, size: usize, cap: usize) -> Found<usize> {
    Ok(size)
 }
 
-/// A frame address far above any real one, which [`seeded_steps`] points an
-/// entry argument at.
-const ARG: isize = 1 << 40;
-
 /// Win64 passes the fifth argument in the stack slot above the four register
 /// homes.
 const WIN64_ARG4: isize = 0x20;
-
-/// The register an x86 `inc r64` steps, which `Op` leaves as `Op::Other`.
-fn incremented(ix: &Index<'_>, step: &Step) -> Option<Reg> {
-   use iced_x86::{
-      Decoder,
-      DecoderOptions,
-      Mnemonic,
-      OpKind,
-   };
-   if !matches!(step.native, Native::X86(Mnemonic::Inc)) {
-      return None;
-   }
-   let code = ix.image.read(step.at, usize::from(step.len))?;
-   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
-   let reg = insn.op0_register();
-   (insn.op0_kind() == OpKind::Register && reg.is_gpr64())
-      .then(|| Reg::try_from(reg.number()).ok())?
-}
 
 /// Field name to offset in a derived `Debug::fmt`, with nested structs as
 /// `outer.inner`, following each field's `&dyn Debug` vtable `depth` deep.

@@ -33,7 +33,6 @@ use phoenix_sigs::{
    desktop::{
       self,
       Gpui,
-      MessageContextMenu,
       Modal,
       TextFields,
    },
@@ -87,6 +86,7 @@ use phoenix_sigs::{
       },
       menu::{
          self,
+         MessageMenu,
          SubmenuLayout,
       },
       message::{
@@ -238,9 +238,9 @@ pub static TEXT_FIELDS: Locator<TextFields> = Locator::new("desktop::text_fields
 pub static ANIMATION_FRAME: Locator<usize> = Locator::new("desktop::animation_frame", |ix| {
    desktop::animation_frame(ix.image())
 });
-pub static MESSAGE_CONTEXT_MENU: Locator<MessageContextMenu> =
-   Locator::new("desktop::message_context_menu", |ix| {
-      desktop::message_context_menu(ix.image())
+pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
+   Locator::new("menu::message_context_menu", |ix| {
+      menu::message_context_menu(ix)
    });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(target_os = "linux")]
@@ -300,7 +300,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &TEXT_FIELDS,
       #[cfg(x86_desktop)]
       &ANIMATION_FRAME,
-      #[cfg(x86_desktop)]
       &MESSAGE_CONTEXT_MENU,
       &DM_ROW,
       #[cfg(x86_desktop)]
