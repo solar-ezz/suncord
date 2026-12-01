@@ -99,7 +99,7 @@ const fn frame_reg(isa: Isa) -> Reg {
 }
 
 /// Each step of `steps` with the registers before it.
-fn regs_at(isa: Isa, steps: &[Step]) -> Vec<Regs> {
+pub(crate) fn regs_at(isa: Isa, steps: &[Step]) -> Vec<Regs> {
    let mut all = Vec::with_capacity(steps.len());
    flow::walk(isa, steps, |_, _, regs| all.push(*regs));
    all

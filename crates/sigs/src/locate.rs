@@ -35,6 +35,8 @@ pub mod rail;
 #[cfg(desktop_locators)]
 pub mod ready;
 #[cfg(desktop_locators)]
+pub mod rows;
+#[cfg(desktop_locators)]
 pub mod scroll;
 #[cfg(desktop_locators)]
 pub mod selectable;
@@ -312,6 +314,18 @@ pub const LOCATORS: &[Locator] = &[
             Ok("not a Linux build".to_owned())
          }
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member row",
+      families: DESKTOP,
+      run:      |ix| rows::member_row(ix).map(|row| format!("{row:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "dm row",
+      families: DESKTOP,
+      run:      |ix| rows::dm_row(ix).map(|row| format!("{row:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

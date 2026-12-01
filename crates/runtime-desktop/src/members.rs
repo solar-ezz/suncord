@@ -3,7 +3,7 @@
 //! (`phoenix.ui.addMessageHeaderDecoration`, drawn by [`crate::headers`]).
 //!
 //! In the member list's row renderer, the function formatting `member-{}-{}`
-//! found by [`desktop::member_row`], the calls adding the member's name to its
+//! found by [`rows::member_row`], the calls adding the member's name to its
 //! row are pointed at a detour that adds plugin decorations right after it.
 
 use std::{
@@ -23,7 +23,16 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::Decoration;
-use phoenix_sigs::desktop;
+use phoenix_sigs::{
+   desktop::Frame,
+   locate::rows::{
+      self,
+      DmRow,
+      MemberName,
+      MemberRow,
+      Recipient,
+   },
+};
 
 use crate::{
    accessories::{
@@ -317,17 +326,46 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
    // Without it, decorations show their text instead of icons.
    gpui::locate_svg(ix);
-   if !crate::X86_CODE {
+   let member = crate::located::get("rows::member_row", || rows::member_row(ix));
+   let dm = crate::located::DM_ROW.get(ix);
+   match member {
+      Ok(MemberRow {
+         env,
+         name:
+            MemberName::Calls {
+               sites,
+               frame,
+               closure_slot,
+            },
+         ..
+      }) => install_name(image, &sites, frame, closure_slot, env),
       #[cfg(arm64_desktop)]
-      arm64::install(image);
-      return;
-   }
-   match crate::located::get("desktop::member_row", || desktop::member_row(image)) {
-      Ok(row) => install_name(image, &row.name),
+      Ok(MemberRow {
+         env,
+         name: MemberName::Closure(closure),
+         ..
+      }) => arm64::install_member(image, closure, env),
+      #[cfg(not(arm64_desktop))]
+      Ok(_) => log::warn!("desktop members: the member row hooks no name calls, skipping"),
       Err(err) => log::warn!("desktop members: {err}, skipping"),
    }
-   match crate::located::DM_ROW.get(ix) {
-      Ok(row) => install_dm(image, &row),
+   match dm {
+      Ok(DmRow {
+         site,
+         some,
+         user,
+         recipient: Recipient::Frame(frame),
+         ..
+      }) => install_dm(image, site, frame, some, user),
+      #[cfg(arm64_desktop)]
+      Ok(
+         row @ DmRow {
+            recipient: Recipient::Props { child },
+            ..
+         },
+      ) => arm64::install_dm(image, &row, child),
+      #[cfg(not(arm64_desktop))]
+      Ok(_) => log::warn!("desktop members: the DM row hooks no name call, skipping the DM list"),
       Err(err) => log::warn!("desktop members: {err}, skipping the DM list"),
    }
 }
@@ -346,19 +384,19 @@ static DM_USER: AtomicUsize = AtomicUsize::new(0);
 /// Points the call adding the recipient's name to a DM row at
 /// [`dm_child_detour`], so member decorations follow the name there too, as
 /// Vencord's member list setting covers the DM list.
-fn install_dm(image: &Image<'static>, row: &desktop::DmRow) {
-   let Some(target) = callee_at(image, row.site) else {
+fn install_dm(image: &Image<'static>, site: usize, frame: Frame, some: usize, user: usize) {
+   let Some(target) = callee_at(image, site) else {
       return;
    };
-   DM_SOME.store(row.some, Ordering::Release);
-   DM_USER.store(row.user, Ordering::Release);
+   DM_SOME.store(some, Ordering::Release);
+   DM_USER.store(user, Ordering::Release);
    // SAFETY: `target` is the call's own `Div::child`, stored before the call
    // can reach the detour.
    let _ = ORIG_DM_CHILD.set(unsafe { std::mem::transmute::<usize, NameChildFn>(target) });
-   let frame = row.frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
+   let island = frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
    // SAFETY: as in `install_name`.
-   match unsafe { image.hook_call(row.site, &frame, dm_child_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop members: hooked the DM name @ {:#x}", row.site),
+   match unsafe { image.hook_call(site, &island, dm_child_detour as *const () as usize) } {
+      Ok(_) => log::info!("desktop members: hooked the DM name @ {site:#x}"),
       Err(err) => log::warn!("desktop members: DM name hook failed: {err}"),
    }
 }
@@ -403,11 +441,17 @@ const DM_LEAD: f32 = 4.0;
 /// [`name_child_detour`], so decorations follow the name inside that row. The
 /// islands hand the detour the row function's frame or the closure's
 /// environment, which leads to the user id.
-fn install_name(image: &Image<'static>, name: &desktop::MemberName) {
-   CLOSURE_SLOT.store(name.closure_slot.unwrap_or(ENV_IS_FRAME), Ordering::Release);
-   ENV_USER_ID.store(name.env, Ordering::Release);
-   let frame = name.frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
-   for &site in &name.sites {
+fn install_name(
+   image: &Image<'static>,
+   sites: &[usize],
+   frame: Frame,
+   closure_slot: Option<usize>,
+   env: usize,
+) {
+   CLOSURE_SLOT.store(closure_slot.unwrap_or(ENV_IS_FRAME), Ordering::Release);
+   ENV_USER_ID.store(env, Ordering::Release);
+   let island = frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
+   for &site in sites {
       let Some(target) = callee_at(image, site) else {
          continue;
       };
@@ -418,7 +462,7 @@ fn install_name(image: &Image<'static>, name: &desktop::MemberName) {
       // SAFETY: runs from `prepare` before Discord threads execute; the island
       // only sets the fourth argument register, which the three-argument
       // `Div::child` does not read.
-      match unsafe { image.hook_call(site, &frame, name_child_detour as *const () as usize) } {
+      match unsafe { image.hook_call(site, &island, name_child_detour as *const () as usize) } {
          Ok(_) => log::info!("desktop members: hooked the member name @ {site:#x}"),
          Err(err) => log::warn!("desktop members: member name hook failed: {err}"),
       }
@@ -492,6 +536,7 @@ mod arm64 {
    use super::{
       AtomicUsize,
       DM_LEAD,
+      DmRow,
       Image,
       MEMBERS,
       NameChildFn,
@@ -522,44 +567,32 @@ mod arm64 {
       static ACTIVE_DM_USER: Cell<u64> = const { Cell::new(0) };
    }
 
-   /// Hooks the member name closure and the DM row's name child on arm64.
-   pub fn install(image: &Image<'static>) {
-      match crate::located::get("macos::member_row", || {
-         phoenix_sigs::macos::member_row(image)
-      }) {
-         Ok(row) => install_member(image, row),
-         Err(err) => log::warn!("desktop members: {err}, skipping"),
-      }
-      match crate::located::get("macos::dm_row", || phoenix_sigs::macos::dm_row(image)) {
-         Ok(row) => install_dm(image, row),
-         Err(err) => log::warn!("desktop members: {err}, skipping the DM list"),
-      }
-   }
-
-   fn install_member(image: &Image<'static>, row: phoenix_sigs::macos::MemberRow) {
-      MEMBER_ENV_USER_ID.store(row.env_user_id, Ordering::Release);
+   /// Hooks the member name closure, `(sret, row, env) -> Div`, reading the
+   /// user id behind `[env+env_user_id]`.
+   pub fn install_member(image: &Image<'static>, closure: usize, env_user_id: usize) {
+      MEMBER_ENV_USER_ID.store(env_user_id, Ordering::Release);
       // SAFETY: called from `prepare` before Discord threads run;
       // `member_name_detour` matches the closure's x86-style sret ABI.
       if let Some(orig) = unsafe {
          crate::hook_sret::<NameChildFn>(
             image,
-            row.name_closure,
+            closure,
             member_name_detour as *const () as usize,
             "desktop members: member name hook failed",
          )
       } {
          let _ = ORIG_MEMBER_NAME.set(orig);
          log::info!(
-            "desktop members: hooked member name closure @ {:#x} (env +{:#x})",
-            row.name_closure,
-            row.env_user_id
+            "desktop members: hooked member name closure @ {closure:#x} (env +{env_user_id:#x})"
          );
       }
    }
 
-   fn install_dm(image: &Image<'static>, row: phoenix_sigs::macos::DmRow) {
-      DM_PROPS_SOME.store(row.props_some, Ordering::Release);
-      DM_PROPS_USER.store(row.props_user, Ordering::Release);
+   /// Hooks the DM row and its `Div::child::<AnyElement>` (`child`), which
+   /// decorates only the call adding the name box.
+   pub fn install_dm(image: &Image<'static>, row: &DmRow, child: usize) {
+      DM_PROPS_SOME.store(row.some, Ordering::Release);
+      DM_PROPS_USER.store(row.user, Ordering::Release);
       DM_NAME_RETURN.store(row.site + 4, Ordering::Release);
       // SAFETY: called from `prepare` before Discord threads run; each detour
       // matches its target's x86-style sret ABI, `div_child_any_detour` with
@@ -574,11 +607,7 @@ mod arm64 {
             return;
          };
          let _ = ORIG_DM_ROW.set(orig_row);
-         match image.hook_sret_entry(
-            row.div_child_any,
-            div_child_any_detour as *const () as usize,
-            Some(3),
-         ) {
+         match image.hook_sret_entry(child, div_child_any_detour as *const () as usize, Some(3)) {
             Ok(orig) => {
                let _ = ORIG_DIV_CHILD_ANY.set(std::mem::transmute::<usize, NameChildFn>(orig));
                true
@@ -591,10 +620,9 @@ mod arm64 {
       };
       if hooked {
          log::info!(
-            "desktop members: hooked DM row @ {:#x} (name @ {:#x}, child {:#x})",
+            "desktop members: hooked DM row @ {:#x} (name @ {:#x}, child {child:#x})",
             row.func,
-            row.site,
-            row.div_child_any
+            row.site
          );
       }
    }

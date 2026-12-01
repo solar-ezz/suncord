@@ -32,7 +32,6 @@ use phoenix_sigs::{
    Found,
    desktop::{
       self,
-      DmRow,
       Gpui,
       GpuiLayout,
       MessageContextMenu,
@@ -94,6 +93,10 @@ use phoenix_sigs::{
       rail::{
          self,
          List,
+      },
+      rows::{
+         self,
+         DmRow,
       },
       selectable::{
          self,
@@ -236,8 +239,7 @@ pub static MESSAGE_CONTEXT_MENU: Locator<MessageContextMenu> =
    Locator::new("desktop::message_context_menu", |ix| {
       desktop::message_context_menu(ix.image())
    });
-pub static DM_ROW: Locator<DmRow> =
-   Locator::new("desktop::dm_row", |ix| desktop::dm_row(ix.image()));
+pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
    Locator::new("locate::linux_primary_display", |ix| {
@@ -297,7 +299,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ANIMATION_FRAME,
       #[cfg(x86_desktop)]
       &MESSAGE_CONTEXT_MENU,
-      #[cfg(x86_desktop)]
       &DM_ROW,
       #[cfg(x86_desktop)]
       &MODAL,

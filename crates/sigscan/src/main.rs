@@ -383,34 +383,6 @@ fn check(
             );
          }
          report(
-            "member row",
-            desktop::member_row(image).map(|row| {
-               let closure = match row.name.closure_slot {
-                  Some(slot) => format!("frame +{slot:#x}"),
-                  None => format!("closure in {}", row.name.frame),
-               };
-               format!(
-                  "{} (name calls {:x?}, {closure}, env +{:#x})",
-                  at(row.func),
-                  row.name.sites,
-                  row.name.env
-               )
-            }),
-         );
-         report(
-            "dm row",
-            desktop::dm_row(image).map(|row| {
-               format!(
-                  "{} (name call {}, recipient [{frame}+{:#x}] if [{frame}+{:#x}])",
-                  at(row.func),
-                  at(row.site),
-                  row.user,
-                  row.some,
-                  frame = row.frame
-               )
-            }),
-         );
-         report(
             "img builders",
             layouts
                .as_ref()
@@ -666,14 +638,6 @@ fn check(
                .map_err(|_| "needs gpui layouts".to_owned())
                .and_then(|layout| phoenix_sigs::macos::mouse_down(image, &layout.div))
                .map(|dismiss| format!("{dismiss:x?}")),
-         );
-         report(
-            "member row",
-            phoenix_sigs::macos::member_row(image).map(|row| format!("{row:x?}")),
-         );
-         report(
-            "dm row",
-            phoenix_sigs::macos::dm_row(image).map(|row| format!("{row:x?}")),
          );
          report(
             "message json",
