@@ -1,17 +1,28 @@
 //! The software video decoders Linux playback allows under its hardware ones.
 
-use phoenix_hook::image::Image;
+use iced_x86::Mnemonic;
+use phoenix_hook::{
+   arm64::Insn,
+   image::Image,
+};
 
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Isa,
+      Native,
       Op,
+      Step,
       flow::{
          self,
          Val,
       },
+   },
+   locate::{
+      CodePatch,
+      arm64_b,
    },
    one,
 };
@@ -176,4 +187,75 @@ fn calls_passing<'ix>(
       });
    }
    Ok(checks)
+}
+
+/// The branch before the clip pipeline's `vapostproc` lookup that skips it,
+/// and the patch taking it always.
+///
+/// With Mesa's radeonsi, `vapostproc` fails every frame after the first with
+/// `vaBeginPicture: invalid VASurfaceID` (build 2233), freezing the clip. A
+/// failed lookup tests the returned pointer (`je` on x86, `cbz x0` on arm64)
+/// and branches where the skip goes. arm64 loads the name in a stub the
+/// builder calls.
+pub fn va_scaler(ix: &Index<'_>) -> Found<CodePatch> {
+   const BEFORE: usize = 4;
+   const AFTER: usize = 6;
+   const STUB: usize = 4 * 4;
+   let mut sites = Vec::new();
+   for text in ix.text(b"\0vapostproc\0") {
+      for (site, _) in ix.loads_of(text + 1..text + 2) {
+         sites.push(site);
+         if let Some(stub) = ix.function(site).filter(|func| func.size() <= STUB) {
+            sites.extend(ix.call_sites(stub.start));
+         }
+      }
+   }
+   let skips_lookup = |step: &Step| {
+      match step.native {
+         Native::X86(mnemonic) => mnemonic == Mnemonic::Jne,
+         _ => matches!(step.op, Op::Branch(_)),
+      }
+   };
+   let lookup_failed = |step: &Step| {
+      match step.native {
+         Native::X86(mnemonic) => mnemonic == Mnemonic::Je,
+         Native::Arm64(insn) => {
+            matches!(insn, Insn::Cbz {
+               rt: 0,
+               nonzero: false,
+               ..
+            })
+         },
+         Native::Thumb(_) => false,
+      }
+   };
+   let mut skips = sites
+      .into_iter()
+      .filter_map(|site| {
+         let steps = ix.function(site)?.steps();
+         let at = steps.iter().position(|step| step.at == site)?;
+         let skip = steps[at.saturating_sub(BEFORE)..at]
+            .iter()
+            .rfind(|step| skips_lookup(step))?;
+         let fails = steps[at + 1..steps.len().min(at + 1 + AFTER)]
+            .iter()
+            .find(|step| lookup_failed(step))?;
+         match (skip.op, fails.op) {
+            (Op::Branch(target), Op::Branch(failed)) if target == failed => Some((skip.at, target)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   skips.sort_unstable();
+   skips.dedup();
+   let (site, target) = one("VA scaler lookup", &skips)?;
+   if ix.isa == Isa::Aarch64 {
+      return CodePatch::at(ix, site, &arm64_b(site, target)?.to_le_bytes());
+   }
+   // `jne rel8` becomes `jmp rel8`, `jne rel32` a `nop` and `jmp rel32`.
+   match ix.image.read(site, 2) {
+      Some([0x75, _]) => CodePatch::at(ix, site, &[0xEB]),
+      Some([0x0F, 0x85]) => CodePatch::at(ix, site, &[0x90, 0xE9]),
+      _ => Err(format!("VA scaler branch at {site:#x} is no jne")),
+   }
 }

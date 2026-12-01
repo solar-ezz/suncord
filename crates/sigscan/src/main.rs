@@ -347,7 +347,7 @@ fn check(
          if abi == x86::Abi::SysV {
             report(
                "va scaler lookup",
-               desktop::va_scaler_lookup(image).map(|skip| at(skip.at)),
+               locate::video::va_scaler(ix).map(|skip| at(skip.site)),
             );
          }
          let gpui = locate::gpui::gpui(ix);
@@ -617,7 +617,7 @@ fn check(
             );
             report(
                "va scaler",
-               phoenix_sigs::macos::va_scaler_lookup(image).map(|skip| at(skip.at)),
+               locate::video::va_scaler(ix).map(|skip| at(skip.site)),
             );
          }
       },

@@ -223,7 +223,6 @@ mod linux {
       image::Image,
       x86,
    };
-   use phoenix_sigs::desktop;
 
    use super::DesktopOs;
 
@@ -343,16 +342,10 @@ mod linux {
 
    /// Builds clip pipelines without `vapostproc`, whose frames fail on some VA
    /// drivers and freeze the clip.
-   fn skip_va_scaler(image: &Image<'static>) {
-      let skip = if crate::X86_CODE {
-         crate::located::get("desktop::va_scaler_lookup", || {
-            desktop::va_scaler_lookup(image)
-         })
-      } else {
-         crate::located::get("macos::va_scaler_lookup", || {
-            phoenix_sigs::macos::va_scaler_lookup(image)
-         })
-      };
+   fn skip_va_scaler(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      let skip = crate::located::get("locate::video::va_scaler", || {
+         phoenix_sigs::locate::video::va_scaler(ix)
+      });
       let skip = match skip {
          Ok(skip) => skip,
          Err(err) => {
@@ -362,8 +355,8 @@ mod linux {
       };
       // SAFETY: rewrites one branch to its unconditional form, from `prepare`
       // before Discord's threads run.
-      match unsafe { image.write_code(skip.at, &skip.patch[..skip.len]) } {
-         Ok(()) => log::info!("desktop video: skipping vapostproc @ {:#x}", skip.at),
+      match unsafe { image.write_code(skip.site, &skip.patched[..skip.len]) } {
+         Ok(()) => log::info!("desktop video: skipping vapostproc @ {:#x}", skip.site),
          Err(err) => log::warn!("desktop video: {err}"),
       }
    }
@@ -622,7 +615,7 @@ mod linux {
 
    impl DesktopOs for Linux {
       fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-         skip_va_scaler(image);
+         skip_va_scaler(image, ix);
          allow_avdec_h264(image, ix);
          offer_system_frames();
          install_primary_display(image, ix);

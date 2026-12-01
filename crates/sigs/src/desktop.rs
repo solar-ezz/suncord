@@ -700,58 +700,6 @@ fn string_leas(image: &Image<'_>, needles: &[&[u8]]) -> HashMap<usize, Vec<usize
    lea_refs_many(image, &targets)
 }
 
-/// The branch that skips looking up `vapostproc` for a clip pipeline, and the
-/// bytes that make it unconditional.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub struct VaScalerSkip {
-   pub at:    usize,
-   /// The first `len` bytes are written.
-   pub patch: [u8; 4],
-   pub len:   usize,
-}
-
-/// The `jne` before the `vapostproc` lookup that jumps where a failed lookup
-/// goes.
-///
-/// With Mesa's radeonsi, `vapostproc` fails every frame after the first with
-/// `vaBeginPicture: invalid VASurfaceID` (build 2233), freezing the clip.
-pub fn va_scaler_lookup(image: &Image<'_>) -> Found<VaScalerSkip> {
-   if Abi::of(image) != Abi::SysV {
-      return Err("the VA scaler lookup is decoded on Linux builds only".to_owned());
-   }
-   let skips = image
-      .find_data(b"\0vapostproc\0")
-      .into_iter()
-      .flat_map(|text| lea_refs(image, text + 1))
-      .filter_map(|lea| {
-         let (start, end) = image.function_bounds(lea)?;
-         let lines = phoenix_hook::x86::disasm(image.read(start, end - start)?, start, usize::MAX);
-         let at = lines.iter().position(|line| line.addr == lea)?;
-         let skip = lines[at.saturating_sub(4)..at]
-            .iter()
-            .rfind(|line| line.text.starts_with("jne "))?;
-         let fails = lines[at..lines.len().min(at + 6)]
-            .iter()
-            .find(|line| line.text.starts_with("je "))?;
-         if skip.target.is_none() || skip.target != fails.target {
-            return None;
-         }
-         // `jne rel8` becomes `jmp rel8`, `jne rel32` a `nop` and `jmp rel32`.
-         let (patch, len) = match image.read(skip.addr, 2)? {
-            [0x75, _] => ([0xEB, 0, 0, 0], 1),
-            [0x0F, 0x85] => ([0x90, 0xE9, 0, 0], 2),
-            _ => return None,
-         };
-         Some(VaScalerSkip {
-            at: skip.addr,
-            patch,
-            len,
-         })
-      })
-      .collect::<Vec<_>>();
-   one("VA scaler lookup", &skips)
-}
-
 /// The best of `ranked` (`(count, value)`, sorted down) if it beats the
 /// runner-up `margin` times over.
 fn clear_winner(what: &str, ranked: &[(usize, usize)], margin: usize) -> Found<usize> {
