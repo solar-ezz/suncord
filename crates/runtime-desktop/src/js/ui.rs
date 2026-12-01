@@ -2176,6 +2176,21 @@ fn notify<'js>(
       None => Some(notices::DURATION),
    };
    let on_press = options.get::<_, Option<Function<'js>>>("onPress")?;
+   let round = options.get::<_, Option<String>>("imageShape")?.as_deref() != Some("square");
+   let picture = options
+      .get::<_, Option<String>>("image")?
+      .filter(|url| {
+         let allowed =
+            url.starts_with("https://") && phoenix_runtime::js::image_allowed(ctx, plugin, url);
+         if !allowed {
+            log::warn!(
+               "[{plugin}] notify: no picture from {}",
+               url_host(url).as_deref().unwrap_or("that URL")
+            );
+         }
+         allowed
+      })
+      .map(|url| notices::Picture { url, round });
    let Some(id) = notices::show(Notice {
       source: plugin.to_owned(),
       title: title.clone(),
@@ -2183,6 +2198,7 @@ fn notify<'js>(
       accent,
       duration,
       pressable: on_press.is_some(),
+      picture,
    }) else {
       phoenix_ui_desktop::notify(&title, body.as_deref());
       return noop_handle(ctx);

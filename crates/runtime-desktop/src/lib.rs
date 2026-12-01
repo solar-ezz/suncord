@@ -1114,7 +1114,14 @@ impl Platform for Desktop {
       phoenix_ui_desktop::toast(message);
    }
 
-   fn banner(&self, plugin: &str, title: &str, body: Option<&str>, sticky: bool) {
+   fn banner(
+      &self,
+      plugin: &str,
+      title: &str,
+      body: Option<&str>,
+      sticky: bool,
+      picture: Option<phoenix_runtime::BannerPicture<'_>>,
+   ) {
       let shown = notices::show(notices::Notice {
          source:    plugin.to_owned(),
          title:     title.to_owned(),
@@ -1122,6 +1129,12 @@ impl Platform for Desktop {
          accent:    None,
          duration:  (!sticky).then_some(notices::DURATION),
          pressable: false,
+         picture:   picture.map(|picture| {
+            notices::Picture {
+               url:   picture.url.to_owned(),
+               round: picture.round,
+            }
+         }),
       });
       if shown.is_none() {
          phoenix_ui_desktop::notify(title, body);

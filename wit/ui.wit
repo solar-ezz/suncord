@@ -262,6 +262,11 @@ interface ui {
    /// A banner inside Discord naming the plugin, or a system notification where Discord shows
    /// none. It closes after a few seconds unless `sticky`.
    notify: func(title: string, body: option<string>, sticky: bool);
+   /// How a banner's picture is cut.
+   enum picture-shape { circle, square }
+   /// `notify` with the `https` picture at `url` on the banner's left, like an avatar or a server
+   /// icon, when the plugin may load images from its host. Phones show the banner without it.
+   notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
    copy: func(text: string);
    open-url: func(url: string) -> result<_, ui-error>;
 }

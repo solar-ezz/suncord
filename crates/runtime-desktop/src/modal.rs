@@ -2736,7 +2736,7 @@ fn mono_div(mut any: RawAnyElement, argb: u32) -> Option<RawDiv> {
 /// A plugin's image from `url`, `width` by `height` pixels.
 fn image_div(url: &str, width: u32, height: u32) -> Option<RawDiv> {
    let px = |len: u32| f32::from(u16::try_from(len).unwrap_or(u16::MAX));
-   let mut image = gpui::image_any(url, px(width), px(height))?;
+   let mut image = gpui::image_any(url, px(width), px(height), 0.0)?;
    let mut wrap = gpui::raw_div()?;
    gpui::push_any(&mut wrap, &mut image).then_some(wrap)
 }

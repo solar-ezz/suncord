@@ -66,6 +66,7 @@ use crate::{
    permissions::{
       Links,
       Permission,
+      url_host,
       web_url,
    },
    wasm::{
@@ -2069,7 +2070,33 @@ impl ui::Host for Guest {
 
    fn notify(&mut self, title: String, body: Option<String>, sticky: bool) {
       if let Some(platform) = crate::platform() {
-         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky);
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, None);
+      }
+   }
+
+   fn notify_picture(
+      &mut self,
+      title: String,
+      body: Option<String>,
+      sticky: bool,
+      url: String,
+      shape: ui::PictureShape,
+   ) {
+      let picture = if url.starts_with("https://") && self.plugin.permissions.image(&url) {
+         Some(crate::platform::BannerPicture {
+            url:   &url,
+            round: matches!(shape, ui::PictureShape::Circle),
+         })
+      } else {
+         log::warn!(
+            "[{}] notify: no picture from {}",
+            self.plugin.name,
+            url_host(&url).as_deref().unwrap_or("that URL")
+         );
+         None
+      };
+      if let Some(platform) = crate::platform() {
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture);
       }
    }
 

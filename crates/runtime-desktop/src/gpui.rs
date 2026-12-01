@@ -1815,10 +1815,10 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
    log::info!("desktop gpui: resolved Img builders {found:x?}");
 }
 
-/// An `img(source)` of `width` by `height` pixels, as an `AnyElement`. A
-/// source that parses as a URL is fetched by GPUI's HTTP client, anything else
-/// is read through Discord's asset loader.
-pub fn image_any(source: &str, width: f32, height: f32) -> Option<RawAnyElement> {
+/// An `img(source)` of `width` by `height` pixels with corners rounded by
+/// `radius`, as an `AnyElement`. A source that parses as a URL is fetched by
+/// GPUI's HTTP client, anything else is read through Discord's asset loader.
+pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -1842,6 +1842,7 @@ pub fn image_any(source: &str, width: f32, height: f32) -> Option<RawAnyElement>
       };
       s.length(s.at.size[0], gpui_px(width));
       s.length(s.at.size[1], gpui_px(height));
+      s.lengths(&s.at.corner_radii, gpui_px(radius));
       s.float(s.at.flex_shrink, 0.0);
    }
    let mut any = MaybeUninit::<RawAnyElement>::uninit();

@@ -75,6 +75,7 @@ pub fn check() {
       accent:    Some(WARNING),
       duration:  None,
       pressable: false,
+      picture:   None,
    };
    if notices::show(notice).is_none() {
       phoenix_ui_desktop::notify(title, Some(&body));

@@ -384,7 +384,7 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
    };
    let mut row = h_row(IMAGE_GAP_PX, false)?;
    style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
-   if let Some(mut image) = image_any(url, TEXT_PX, TEXT_PX) {
+   if let Some(mut image) = image_any(url, TEXT_PX, TEXT_PX, 0.0) {
       let mut frame = raw_div()?;
       style_div(&mut frame, |s| {
          s.length(s.at.size[0], gpui_px(TEXT_PX));

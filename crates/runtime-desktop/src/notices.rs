@@ -44,9 +44,22 @@ const MARGIN: f32 = 16.0;
 /// How often a counting-down banner's bar moves.
 const TICK: Duration = Duration::from_millis(50);
 
+/// A banner picture's side, and a square one's corner radius.
+const PICTURE: f32 = 40.0;
+const PICTURE_RADIUS: f32 = 10.0;
+
 const POSITION_ABSOLUTE: u8 = 1;
 /// `CursorStyle::PointingHand`, GPUI's sixth cursor.
 const CURSOR_POINTING_HAND: u8 = 5;
+
+/// A picture on a banner's left, like an avatar or a server icon.
+#[derive(Clone)]
+pub struct Picture {
+   /// An `https` URL, which GPUI fetches and caches.
+   pub url:   String,
+   /// A circle, else a square with rounded corners.
+   pub round: bool,
+}
 
 #[derive(Clone)]
 pub struct Notice {
@@ -60,6 +73,7 @@ pub struct Notice {
    pub duration:  Option<Duration>,
    /// Whether it has an Open button, which runs the plugin's `onPress`.
    pub pressable: bool,
+   pub picture:   Option<Picture>,
 }
 
 impl Notice {
@@ -72,6 +86,7 @@ impl Notice {
          accent:    None,
          duration:  Some(DURATION),
          pressable: false,
+         picture:   None,
       }
    }
 }
@@ -311,7 +326,28 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    words = gpui::push_div(words, gpui::text_block(&notice.title, body)?);
    let mut heading = gpui::h_row(8.0, true)?;
    gpui::style_div(&mut heading, |s| s.set(s.at.align_items, ALIGN_START));
-   heading = gpui::push_div(heading, words);
+   // The heading spreads its children apart, so a picture goes in a row of its
+   // own with the words, which keep the left edge.
+   let picture = notice.picture.as_ref().and_then(|picture| {
+      let radius = if picture.round {
+         PICTURE / 2.0
+      } else {
+         PICTURE_RADIUS
+      };
+      gpui::image_any(&picture.url, PICTURE, PICTURE, radius)
+   });
+   if let Some(mut picture) = picture {
+      let mut lead = gpui::h_row(12.0, false)?;
+      gpui::style_div(&mut lead, |s| {
+         s.set(s.at.align_items, ALIGN_START);
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1.0);
+      });
+      gpui::push_any(&mut lead, &mut picture);
+      heading = gpui::push_div(heading, gpui::push_div(lead, words));
+   } else {
+      heading = gpui::push_div(heading, words);
+   }
    heading = push_close(heading, id)?;
 
    let mut card = gpui::v_stack(12.0)?;

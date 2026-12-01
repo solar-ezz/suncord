@@ -467,6 +467,15 @@ pub enum Notice<'a> {
    PluginsUpdated(&'a [String]),
 }
 
+/// A picture on a plugin's banner, like an avatar or a server icon.
+#[derive(Clone, Copy, Debug)]
+pub struct BannerPicture<'a> {
+   /// An `https` URL the plugin may load images from.
+   pub url:   &'a str,
+   /// A circle, else a square with rounded corners.
+   pub round: bool,
+}
+
 pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
@@ -542,8 +551,16 @@ pub trait Platform: Sync {
    fn notify(&self, notice: Notice<'_>);
 
    /// Shows plugin `plugin`'s banner, closing it after a few seconds unless
-   /// `sticky`.
-   fn banner(&self, _plugin: &str, _title: &str, _body: Option<&str>, _sticky: bool) {}
+   /// `sticky`, with `picture` on its left where the platform draws one.
+   fn banner(
+      &self,
+      _plugin: &str,
+      _title: &str,
+      _body: Option<&str>,
+      _sticky: bool,
+      _picture: Option<BannerPicture<'_>>,
+   ) {
+   }
 
    /// Whether the site's loader updates this install, so site plugins wait
    /// for it.

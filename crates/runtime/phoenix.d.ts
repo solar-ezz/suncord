@@ -1521,6 +1521,11 @@ declare namespace Phoenix {
     durationMs?: number;
     /// Runs when the notification banner is tapped, or on desktop when its Open button is pressed.
     onPress?(): void;
+    /// An `https` picture on the banner's left, like an avatar or a server icon, from a host the
+    /// plugin may load images from (Discord's CDN, or any with `http`). Desktop only.
+    image?: string;
+    /// The picture's shape, `"circle"` by default; `"square"` rounds its corners.
+    imageShape?: "circle" | "square";
   }
 
   /// Plugin UI next to Phoenix's own. Plugin callbacks run off the UI threads, so drawn results

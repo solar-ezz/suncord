@@ -263,7 +263,14 @@ impl Platform for Mobile {
       let _ = picker::toast(message);
    }
 
-   fn banner(&self, _plugin: &str, title: &str, body: Option<&str>, sticky: bool) {
+   fn banner(
+      &self,
+      _plugin: &str,
+      title: &str,
+      body: Option<&str>,
+      sticky: bool,
+      _picture: Option<phoenix_runtime::BannerPicture<'_>>,
+   ) {
       patches::banners::show_banner(
          title.to_owned(),
          body.map(str::to_owned),
