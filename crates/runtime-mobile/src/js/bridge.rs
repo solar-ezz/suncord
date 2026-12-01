@@ -20,7 +20,11 @@ pub fn bridge_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
       "invoke",
       Function::new(
          ctx.clone(),
-         |ctx: Ctx<'js>, module: u16, method: u16, args: Opt<Value<'js>>, body: Opt<String>| {
+         |ctx: Ctx<'js>,
+          module: u16,
+          method: u16,
+          args: Opt<Value<'js>>,
+          body: Opt<Option<String>>| {
             let wire_args = match args.0 {
                Some(val) if !val.is_undefined() && !val.is_null() => js_to_host_wire(&ctx, &val)?,
                _ => phoenix_wire::Value::Obj(Vec::new()),
@@ -29,7 +33,7 @@ pub fn bridge_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
                module,
                method,
                args: wire_args,
-               body: body.0.map_or_else(Vec::new, String::into_bytes),
+               body: body.0.flatten().map_or_else(Vec::new, String::into_bytes),
             };
             Ok::<_, rquickjs::Error>(crate::bridge::invoke(&call.encode()))
          },
