@@ -1,13 +1,10 @@
 //! Locators for macOS Phoenix, the arm64 desktop client.
 
-use std::collections::HashMap;
-
 use phoenix_hook::{
    arm64::{
       self,
       Insn,
       Reg,
-      decode_at,
    },
    image::{
       Format,
@@ -34,23 +31,6 @@ macro_rules! pick {
    };
 }
 
-fn words(code: &[u8]) -> impl Iterator<Item = u32> {
-   code
-      .as_chunks::<4>()
-      .0
-      .iter()
-      .map(|&word| u32::from_le_bytes(word))
-}
-
-fn code_words(image: &Image<'_>) -> impl Iterator<Item = (usize, u32)> {
-   let segments = image.segments.iter().filter(|segment| segment.executable);
-   segments.flat_map(|segment| {
-      words(&segment.bytes)
-         .enumerate()
-         .map(|(index, word)| (segment.addr + index * 4, word))
-   })
-}
-
 fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
    values.sort_unstable();
    values.dedup();
@@ -61,37 +41,6 @@ fn refs_to(image: &Image<'_>, anchors: &[usize]) -> Vec<(usize, usize)> {
    let mut ranges = anchors.iter().map(|&at| at..at + 1).collect::<Vec<_>>();
    ranges.sort_unstable_by_key(|range| range.start);
    arm64::code_refs(image, &ranges)
-}
-
-/// The functions that load or call any of `anchors`, each once, in address
-/// order.
-fn loaders(image: &Image<'_>, anchors: &[usize]) -> Vec<usize> {
-   let elf = image.function_starts.is_none();
-   let mut found = Vec::new();
-   for (site, _) in refs_to(image, anchors) {
-      let Some(func) = image.function_containing(site) else {
-         continue;
-      };
-      // ELF builds outline a template load with its call (`adrp x0; add x0;
-      // .. b format`), so the stub's callers are the loaders.
-      let outlined = elf
-         && image
-            .function_bounds(func)
-            .is_some_and(|(start, end)| end - start <= 12 * 4)
-         && stub(image, func).is_some();
-      if outlined {
-         found.extend(
-            refs_to(image, &[func])
-               .into_iter()
-               .filter_map(|(caller, _)| image.function_containing(caller)),
-         );
-      } else {
-         found.push(func);
-      }
-   }
-   let mut found = sorted(found);
-   found.dedup();
-   found
 }
 
 const fn simd_q(insn: Insn) -> Option<(bool, u8, u8, isize)> {
@@ -358,89 +307,6 @@ fn loaded(insns: &[(usize, Insn)]) -> Vec<Option<(u8, usize)>> {
          out
       })
       .collect()
-}
-
-/// `<Message as Serialize>::serialize` into a `serde_json` writer, and the
-/// allocator's free for the bytes it writes.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct MessageWriter {
-   /// `fn(x0 &Message, x1 &mut Serializer<&mut Vec<u8>>) -> x0
-   /// Option<Box<Error>>`.
-   pub serialize:  usize,
-   /// `__rust_dealloc(x0 ptr, x1 size, x2 align)`.
-   pub dealloc:    usize,
-   /// The message's id, the first field it writes.
-   pub message_id: usize,
-}
-
-/// [`MessageWriter`].
-///
-/// The serializer is the one function loading `"mention_everyone"` whose
-/// first strings are `{` and the `id` key, with `channel_id` and `guild_id`
-/// keys and no `kind`. It moves its base once (`ldr xT, [xB, #w]!`)
-/// and passes `&message.id` as `add x3, xB, #id`. The free is the call
-/// `String` drops end in, `mov w2, #1; b dealloc`.
-pub fn message_writer(image: &Image<'_>) -> Found<MessageWriter> {
-   let found = loaders(image, &image.find_data(b"mention_everyone"))
-      .into_iter()
-      .filter_map(|func| {
-         let code = flattened_at(image, func);
-         let loads = loaded(&code);
-         let strings = loads
-            .iter()
-            .flatten()
-            .filter_map(|&(_, addr)| image.read(addr, 16))
-            .collect::<Vec<_>>();
-         let [open, id, ..] = strings.as_slice() else {
-            return None;
-         };
-         let has = |key: &[u8]| strings.iter().any(|text| text.starts_with(key));
-         if !(open.starts_with(b"{")
-            && id.starts_with(b"id")
-            && has(b"channel_id")
-            && has(b"guild_id")
-            && !has(b"kind"))
-         {
-            return None;
-         }
-         let (moved, base) = code.iter().take(16).find_map(pick!(
-            &(_, Insn::Writeback { rn, imm, load: true, .. }) => (usize::try_from(imm).ok()?, rn)
-         ))?;
-         let (id_at, _) = loads
-            .iter()
-            .enumerate()
-            .filter(|(_, load)| load.is_some())
-            .nth(1)?;
-         let field = code[id_at..]
-            .iter()
-            .take(6)
-            .find_map(pick!(&(_, Insn::AddImm { rd: 3, rn, imm }) if rn == base => imm))?;
-         Some((func, moved + field))
-      })
-      .collect::<Vec<_>>();
-   let &[(serialize, message_id)] = found.as_slice() else {
-      return Err(format!("{} Message serializers", found.len()));
-   };
-
-   let mut tails = HashMap::<usize, usize>::new();
-   // `mov w2, #1` or `mov x2, #1`.
-   for (pc, _) in code_words(image).filter(|&(_, word)| word & 0x7FFF_FFFF == 0x5280_0022) {
-      if let Some(Insn::B { target }) = decode_at(image, pc + 4) {
-         *tails.entry(target).or_default() += 1;
-      }
-   }
-   let mut ranked = tails.into_iter().collect::<Vec<_>>();
-   ranked.sort_unstable_by_key(|&(_, count)| std::cmp::Reverse(count));
-   // 613 against 60 for the runner-up on 2233.
-   let dealloc = match ranked[..] {
-      [(dealloc, most), (_, next), ..] if most >= next * 4 => dealloc,
-      _ => return Err("__rust_dealloc not found".to_owned()),
-   };
-   Ok(MessageWriter {
-      serialize,
-      dealloc,
-      message_id,
-   })
 }
 
 fn calls(code: &[Insn]) -> impl Iterator<Item = usize> + '_ {

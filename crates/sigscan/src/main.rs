@@ -561,7 +561,7 @@ fn check(
          );
          report(
             "message json",
-            phoenix_sigs::macos::message_writer(image).map(|found| format!("{found:x?}")),
+            locate::message::message_writer(ix).map(|found| format!("{found:x?}")),
          );
          report(
             "access enforced",

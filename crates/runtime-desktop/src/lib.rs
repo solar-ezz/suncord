@@ -392,7 +392,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       });
    }
    #[cfg(arm64_desktop)]
-   feature("message_writer", || message::writer::install(&image));
+   feature("message_writer", || message::writer::install(&ix));
    health::log_summary();
    located::save();
    // The indexes are tens of MB and nothing reads them after startup.

@@ -369,6 +369,12 @@ impl<'img> Index<'img> {
       self.range(&self.tables().addrs, targets).collect()
    }
 
+   /// Every call and every tail jump out of a function, `(site, target)`,
+   /// sorted by target.
+   pub fn all_calls(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+      self.range(&self.tables().calls, 0..usize::MAX)
+   }
+
    /// The call sites of `callee`.
    pub fn call_sites(&self, callee: usize) -> Vec<usize> {
       self

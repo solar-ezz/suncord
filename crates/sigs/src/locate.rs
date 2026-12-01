@@ -611,7 +611,7 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message to_value",
       families: DESKTOP,
       // arm64 builds outline the drop glue past recognizing, and serialize
-      // through `macos::message_writer` instead.
+      // through `message::message_writer` instead.
       run:      |ix| {
          if ix.isa == crate::index::Isa::Aarch64 {
             Ok("arm64 serializes through the writer".to_owned())

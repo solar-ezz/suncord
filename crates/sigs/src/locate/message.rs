@@ -1,13 +1,22 @@
 //! The chat's message rows: `MessageRow::render`, the body builder it calls,
 //! and the fields their arguments keep the message in.
 
-use std::ops::Range;
+use std::{
+   cmp::Reverse,
+   ops::Range,
+};
+
+use phoenix_hook::arm64::{
+   self,
+   Insn,
+};
 
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Native,
       Op,
       Reg,
       Step,
@@ -294,6 +303,125 @@ pub fn message_json(ix: &Index<'_>) -> Found<MessageJson> {
       to_value:   to_value.start,
       drop_value: value_drop(ix, &to_value)?,
    })
+}
+
+/// `<Message as Serialize>::serialize` into a `serde_json` writer, and the
+/// allocator's free for the bytes it writes, which arm64 builds call in place
+/// of [`MessageJson`].
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MessageWriter {
+   /// `fn(x0 &Message, x1 &mut Serializer<&mut Vec<u8>>) -> x0
+   /// Option<Box<Error>>`.
+   pub serialize:  usize,
+   /// `__rust_dealloc(x0 ptr, x1 size, x2 align)`.
+   pub dealloc:    usize,
+   /// The message's id, the first field it writes.
+   pub message_id: usize,
+}
+
+/// Locates [`MessageWriter`].
+///
+/// The serializer is the one function loading `"mention_everyone"` whose
+/// first strings are `{` and the `id` key, with `channel_id` and `guild_id`
+/// keys and no `kind`. It moves its base once (`ldr xT, [xB, #w]!`)
+/// and passes `&message.id` as `add x3, xB, #id`.
+pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
+   let mut loaders = ix
+      .text(b"mention_everyone")
+      .into_iter()
+      .flat_map(|hit| ix.flat_loaders(hit..hit + 1))
+      .collect::<Vec<_>>();
+   loaders.sort_unstable_by_key(|func| func.start);
+   loaders.dedup_by_key(|func| func.start);
+   let found = loaders
+      .iter()
+      .filter_map(|func| serializer(ix, func))
+      .collect::<Vec<_>>();
+   let &[(serialize, message_id)] = found.as_slice() else {
+      return Err(format!("{} Message serializers", found.len()));
+   };
+   Ok(MessageWriter {
+      serialize,
+      dealloc: dealloc(ix)?,
+      message_id,
+   })
+}
+
+/// `(func, message_id)` when `func` is the serializer.
+fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize)> {
+   let code = func.flat_steps();
+   let loads = code
+      .iter()
+      .enumerate()
+      .filter_map(|(at, step)| {
+         match (step.op, step.native) {
+            (Op::Addr { target, .. }, Native::Arm64(Insn::AddImm { .. })) => Some((at, target)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let strings = loads
+      .iter()
+      .filter_map(|&(at, target)| Some((at, ix.image.read(target, 16)?)))
+      .collect::<Vec<_>>();
+   let [(_, open), (id_at, id), ..] = strings.as_slice() else {
+      return None;
+   };
+   let has = |key: &[u8]| strings.iter().any(|(_, text)| text.starts_with(key));
+   if !(open.starts_with(b"{")
+      && id.starts_with(b"id")
+      && has(b"channel_id")
+      && has(b"guild_id")
+      && !has(b"kind"))
+   {
+      return None;
+   }
+   let (moved, base) = code.iter().take(16).find_map(|step| {
+      match step.native {
+         Native::Arm64(Insn::Writeback {
+            rn,
+            imm,
+            load: true,
+            ..
+         }) => Some((usize::try_from(imm).ok()?, rn)),
+         _ => None,
+      }
+   })?;
+   let field = code[*id_at..].iter().take(6).find_map(|step| {
+      match step.op {
+         Op::Offset {
+            reg: 3,
+            base: from,
+            offset,
+         } if from == base => usize::try_from(offset).ok(),
+         _ => None,
+      }
+   })?;
+   Some((func.start, moved.checked_add(field)?))
+}
+
+/// `__rust_dealloc`, the call `String` drops end in, `mov w2, #1; b dealloc`.
+fn dealloc(ix: &Index<'_>) -> Found<usize> {
+   let insn = |at: usize| ix.image.read_u32(at).map(|word| arm64::decode(word, at));
+   let mut ranked = Vec::<(usize, usize)>::new();
+   for (site, target) in ix.all_calls() {
+      let frees = matches!(insn(site), Some(Insn::B { .. }))
+         && matches!(
+            site.checked_sub(4).and_then(insn),
+            Some(Insn::MovZ { rd: 2, imm: 1, .. })
+         );
+      match ranked.last_mut() {
+         _ if !frees => {},
+         Some((last, count)) if *last == target => *count += 1,
+         _ => ranked.push((target, 1)),
+      }
+   }
+   ranked.sort_unstable_by_key(|&(_, count)| Reverse(count));
+   // 613 against 60 for the runner-up on 2233.
+   match ranked[..] {
+      [(dealloc, most), (_, next), ..] if most >= next * 4 => Ok(dealloc),
+      _ => Err("__rust_dealloc not found".to_owned()),
+   }
 }
 
 /// `drop_in_place::<serde_json::Value>`, which the field serializers
