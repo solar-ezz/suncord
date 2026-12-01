@@ -46,7 +46,6 @@ use phoenix_sigs::{
       DesktopGatewayRecv,
       DesktopGatewaySend,
    },
-   http::DesktopHttpTransport,
    index::{
       Index,
       Isa,
@@ -92,7 +91,7 @@ fn main() -> misstep::Result<()> {
       arm64: parsed.machine() == Machine::Aarch64,
    };
    match args.get(1).map(String::as_str) {
-      None => dump(image, tools.arm64),
+      None => dump(image, isa_of(image, parsed.machine())),
       Some("check") => {
          let macho = matches!(parsed, BinaryFile::MachO(_));
          let family = if parsed.machine() == Machine::X86_64
@@ -284,7 +283,7 @@ fn check(
                desktop::windows_restart_script(image).map(at),
             );
          }
-         let http = DesktopHttpTransport::locate(image);
+         let http = locate::http::http_transport(ix);
          report(
             "http transport",
             http.as_ref().map_err(Clone::clone).and_then(|http| {
@@ -460,7 +459,7 @@ fn check(
                   .ok_or_else(|| "the loader can't tell a launch that never re-execs".to_owned()),
             );
          }
-         let http = phoenix_sigs::macos::http_transport(image);
+         let http = locate::http::http_transport(ix);
          report(
             "http transport",
             http.as_ref().map_err(Clone::clone).map(|http| {
@@ -511,7 +510,7 @@ fn check(
             gpui
                .as_ref()
                .map_err(|_| "needs gpui builders".to_owned())
-               .and_then(|gpui| phoenix_sigs::macos::host_allocator(image, gpui.alloc_or_oom))
+               .and_then(|gpui| locate::http::host_allocator(ix, gpui.alloc_or_oom))
                .map(|(alloc, dealloc)| format!("alloc {}, dealloc {}", at(alloc), at(dealloc))),
          );
          let gpui_layout = gpui
@@ -646,7 +645,7 @@ fn check(
    Ok(())
 }
 
-fn dump(image: &Image<'_>, arm64: bool) -> misstep::Result<()> {
+fn dump(image: &Image<'_>, isa: Isa) -> misstep::Result<()> {
    match image.build_id {
       Some(id) => println!("{} build {id}", image.file_name()),
       None => println!("{} without a build ID", image.file_name()),
@@ -677,12 +676,7 @@ fn dump(image: &Image<'_>, arm64: bool) -> misstep::Result<()> {
 
       println!("   {:<40} {:#010x}{note}", entry.name, entry.handler);
    }
-   let http = if arm64 {
-      phoenix_sigs::macos::http_transport(image)
-   } else {
-      DesktopHttpTransport::locate(image)
-   };
-   if let Ok(http) = http {
+   if let Ok(http) = locate::http::http_transport(&Index::new(image, isa)) {
       let fmt_opt = |addr: Option<usize>| {
          addr.map_or_else(|| "none".to_owned(), |addr| format!("{addr:#010x}"))
       };

@@ -381,7 +381,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("ready", || ready::install(&image, &ix));
       #[cfg(arm64_desktop)]
       feature("direct_calls", || route_direct_calls(&image));
-      discord::install(&image);
+      discord::install(&image, &ix);
       critical(
          "discord",
          require(discord::hooked(), "the HTTP transport is not hooked"),
@@ -439,7 +439,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    let started = (|| {
       let image = phoenix_runtime::target()?;
       let registry = phoenix_runtime::hook(&image)?;
-      discord::install(&image);
+      discord::install(&image, &located::LazyIndex::new(&image));
       gateway_send::install(&image);
       phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled)
    })();

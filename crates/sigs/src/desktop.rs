@@ -21,7 +21,6 @@ use phoenix_hook::{
    x86::{
       Abi,
       Register,
-      call_target,
    },
 };
 
@@ -134,26 +133,6 @@ impl Prologues {
 fn reg(register: Register) -> (u8, u8) {
    let number = u8::try_from(register.number()).unwrap_or(0);
    (number & 7, number >> 3 & 1)
-}
-
-/// `mov r32, imm32`, up to the immediate.
-fn mov_imm32(register: Register) -> Vec<u8> {
-   match reg(register) {
-      (number, 0) => vec![0xB8 | number],
-      (number, _) => vec![0x41, 0xB8 | number],
-   }
-}
-
-/// The two ways a register gets a small constant: `mov r32, imm32`, and
-/// `push imm8; pop r64`, which size-optimized builds prefer.
-pub(crate) fn imm_loads(register: Register, value: u8) -> [Vec<u8>; 2] {
-   let mut mov = mov_imm32(register);
-   mov.extend([value, 0, 0, 0]);
-   let pop = match reg(register) {
-      (number, 0) => vec![0x6A, value, 0x58 | number],
-      (number, _) => vec![0x6A, value, 0x41, 0x58 | number],
-   };
-   [mov, pop]
 }
 
 /// What the runtime fixes at compile time. Every Mana and GPUI struct it builds
@@ -307,23 +286,6 @@ impl RefIndex {
 /// Starts of the `lea reg, [rip + target]` instructions, in address order.
 pub(crate) fn lea_refs(image: &Image<'_>, target: usize) -> Vec<usize> {
    lea_index(image).sites(target).collect()
-}
-
-/// The distinct code targets of calls in `[start, end)`.
-pub(crate) fn callees(image: &Image<'_>, start: usize, end: usize) -> Vec<usize> {
-   let Some(bytes) = image.read(start, end.saturating_sub(start)) else {
-      return Vec::new();
-   };
-   let mut out = Vec::new();
-   for idx in 0..bytes.len() {
-      if let Some((_, target)) = call_target(image, &bytes[idx..], start + idx)
-         && image.is_code(target)
-         && !out.contains(&target)
-      {
-         out.push(target);
-      }
-   }
-   out
 }
 
 /// Where the runtime makes the `surfaces` notification provider decline.

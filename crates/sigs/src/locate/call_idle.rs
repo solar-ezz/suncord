@@ -8,11 +8,11 @@
 
 use crate::{
    Found,
-   http::find_vtable_method_slots,
    index::{
       Func,
       Index,
    },
+   locate::http::vtable_slots,
 };
 
 /// The guild AFK timer's two `Future::poll`s.
@@ -39,7 +39,7 @@ pub fn guild_afk(ix: &Index<'_>) -> Found<GuildAfk> {
 
 /// `func` when a future's vtable holds it as `poll`, else its one caller.
 fn poll_of(ix: &Index<'_>, func: Func<'_>) -> Found<usize> {
-   let is_poll = |start| !find_vtable_method_slots(ix.image, start, 1..=0x1_0000).is_empty();
+   let is_poll = |start| !vtable_slots(ix.image, start, 1..=0x1_0000).is_empty();
    if is_poll(func.start) {
       return Ok(func.start);
    }

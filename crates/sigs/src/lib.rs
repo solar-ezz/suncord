@@ -13,8 +13,6 @@ pub mod desktop;
 #[cfg(feature = "file")] pub mod file;
 #[cfg(desktop_locators)]
 pub mod gateway_send;
-#[cfg(desktop_locators)]
-pub mod http;
 pub mod index;
 pub mod ios;
 pub mod locate;

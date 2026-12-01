@@ -4,7 +4,7 @@
 //! `libdiscord/crates/http`'s `dyn Transport` (`ReqwestTransport::send(&self,
 //! req) -> Pin<Box<dyn Future>>`). [`install`] locates `Transport::send` and
 //! the `SendFuture::poll` vtable slots (build-independently via
-//! [`DesktopHttpTransport::locate`]). The API client calls `send` directly, so
+//! [`http::http_transport`]). The API client calls `send` directly, so
 //! `send` gets an inline jump to its detour with a trampoline back, and the
 //! poll slots are swapped with [`Image::swap_words`].
 //!
@@ -55,10 +55,7 @@ use phoenix_runtime::{
       Response,
    },
 };
-use phoenix_sigs::http::{
-   self,
-   DesktopHttpTransport,
-};
+use phoenix_sigs::locate::http;
 use serde::Deserialize;
 
 use crate::{
@@ -241,7 +238,7 @@ impl HostRequest<'_> {
    /// # Safety
    ///
    /// `req` is a live request laid out as `layout` says, which
-   /// `DesktopHttpTransport::locate` checked has no overlapping fields.
+   /// `http::http_transport` checked has no overlapping fields.
    unsafe fn at(req: *mut c_void, layout: http::RequestLayout) -> Self {
       // SAFETY: forwarded from the caller.
       unsafe {
@@ -470,14 +467,8 @@ pub fn hooked() -> bool {
 
 /// Locates Desktop Phoenix's `ReqwestTransport` and `SendFuture` vtable slots
 /// and installs request/response interception.
-pub fn install(image: &Image<'static>) {
-   let found = if crate::X86_CODE {
-      crate::located::get("http::transport", || DesktopHttpTransport::locate(image))
-   } else {
-      crate::located::get("macos::http_transport", || {
-         phoenix_sigs::macos::http_transport(image)
-      })
-   };
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let found = crate::located::get("http::http_transport", || http::http_transport(ix));
    let mut found = match found {
       Ok(found) => found,
       Err(err) => {
@@ -489,8 +480,8 @@ pub fn install(image: &Image<'static>) {
       && found.host_alloc.is_none()
       && let Some(alloc_or_oom) = crate::gpui::alloc_or_oom_addr()
    {
-      match crate::located::get("macos::host_allocator", || {
-         phoenix_sigs::macos::host_allocator(image, alloc_or_oom)
+      match crate::located::get("http::host_allocator", || {
+         http::host_allocator(ix, alloc_or_oom)
       }) {
          Ok((alloc, dealloc)) => {
             found.host_alloc = Some(alloc);
@@ -512,7 +503,7 @@ pub fn install(image: &Image<'static>) {
             return;
          },
       };
-   // SAFETY: `DesktopHttpTransport::locate` verified every target against
+   // SAFETY: `http::http_transport` verified every target against
    // `.pdata`, and the trampoline replays `send`'s prologue.
    let poll = match found.response {
       // SAFETY: `poll_fn` returns the result `layout` describes.
