@@ -1231,6 +1231,10 @@ async fn send_sticker(id: u64) {
 const APPEARANCE_PERKS: [u32; 2] = [17, 27];
 const APPEARANCE_FIELD: u64 = 13;
 const CLIENT_THEME_FIELD: u64 = 3;
+/// `versions` (field 1) holds `data_version` (field 3), which the app compares
+/// before taking settings.
+const VERSIONS_FIELD: u64 = 1;
+const DATA_VERSION_FIELD: u64 = 3;
 const SETTINGS_PROTO: &str = "/users/@me/settings-proto/1";
 /// The bitmask's first word is a JSON number, exact only up to 2^53.
 const MAX_SAFE: u64 = (1 << 53) - 1;
@@ -1522,7 +1526,37 @@ fn restore_theme(settings: &str, key: &str) -> Result<Option<String>, &'static s
          length_delimited(&mut out, APPEARANCE_FIELD, &inner);
       },
    }
-   Ok(Some(to_base64(&out)))
+   Ok(Some(to_base64(&bump_data_version(&out)?)))
+}
+
+/// `proto` with `versions.data_version` one past Discord's, so the app takes
+/// the settings Discord pushes over the gateway right after a change, which
+/// carry no theme, as outdated instead of clearing the theme again.
+fn bump_data_version(proto: &[u8]) -> Result<Vec<u8>, &'static str> {
+   let Some(versions) = parse_proto(proto)?
+      .into_iter()
+      .find(|field| field.number == VERSIONS_FIELD && field.data.is_some())
+   else {
+      return Ok(proto.to_vec());
+   };
+   let data = &proto[versions.data.clone().unwrap_or_default()];
+   let mut inner = Vec::with_capacity(data.len() + 1);
+   for field in parse_proto(data)? {
+      if field.number == DATA_VERSION_FIELD && field.data.is_none() {
+         let mut at = field.start;
+         varint(data, &mut at)?;
+         let version = varint(data, &mut at)?;
+         put_varint(&mut inner, DATA_VERSION_FIELD * 8);
+         put_varint(&mut inner, version.saturating_add(1));
+      } else {
+         inner.extend_from_slice(&data[field.start..field.end]);
+      }
+   }
+   let mut out = Vec::with_capacity(proto.len() + 1);
+   out.extend_from_slice(&proto[..versions.start]);
+   length_delimited(&mut out, VERSIONS_FIELD, &inner);
+   out.extend_from_slice(&proto[versions.end..]);
+   Ok(out)
 }
 
 fn remember_sent_theme(body: &Body) {
@@ -1552,6 +1586,7 @@ fn restore_received_theme(body: &Body) {
    match restore_theme(&settings, &key) {
       Ok(Some(restored)) => {
          json.set("settings", &format!("\"{restored}\""));
+         write(Level::Info, "restored the theme in a settings reply");
       },
       Ok(None) => {},
       Err(err) => write(Level::Warn, &format!("restoring the theme: {err}")),
@@ -1594,7 +1629,7 @@ struct Fakenitro;
    grants: [rewrite, discord_write, messages],
    description: "Unlocks Nitro stream quality, themes and app icons, sends custom emojis and \
                  stickers as links, and renders fake emojis, stickers, and GIFs as real ones",
-   version: "0.7.3",
+   version: "0.7.4",
    author: "mantikafasi",
 )]
 impl Plugin for Fakenitro {
