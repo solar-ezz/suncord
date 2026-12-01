@@ -1763,63 +1763,6 @@ fn written(line: &phoenix_hook::x86::Line) -> Option<&str> {
    Some(operands.split_once(',')?.0)
 }
 
-/// GPUI's renderer `draw(&mut self, scene: &Scene)`.
-///
-/// The `jne rel32` that leaves the composer's Nitro gift button out.
-///
-/// The composer fills an `Option` for the button: its block, after the
-/// `gift-button.wrap` id, stores `Some` (`mov qword [rax - 8], 1`) and jumps
-/// past the `None` store, `and qword [rsp|rbp + disp32], 0`. The first `jne` to
-/// just before that store skips the button. Rewriting its two opcode bytes as
-/// `nop; jmp` keeps the displacement, and the locator checks both bytes share
-/// a word so the rewrite is one atomic store.
-pub fn composer_gift(image: &Image<'_>) -> Found<usize> {
-   const SOME_THEN_JMP: [u8; 9] = [0x48, 0xC7, 0x40, 0xF8, 0x01, 0x00, 0x00, 0x00, 0xE9];
-   const NONE_STORES: [&[u8]; 2] = [&[0x48, 0x83, 0xA4, 0x24], &[0x48, 0x83, 0xA5]];
-
-   // Windows build gb71ec80 pools the id without a NUL, so `literal` misses it.
-   let ids = image
-      .find_data(b"gift-button.wrap")
-      .into_iter()
-      .flat_map(|text| lea_refs(image, text))
-      .collect::<Vec<_>>();
-   let id = one("gift button id", &ids)?;
-   let (start, _) = image
-      .function_bounds(id)
-      .ok_or("gift button has no function bounds")?;
-   let block = image.read(id, 0x200).ok_or("gift button is unmapped")?;
-   let some = block
-      .windows(SOME_THEN_JMP.len())
-      .position(|window| window == SOME_THEN_JMP)
-      .ok_or("gift button stores no Some")?;
-   let after = rel32_target(image, id + some + SOME_THEN_JMP.len())
-      .ok_or("gift button jump does not decode")?;
-   let none = NONE_STORES
-      .into_iter()
-      .find_map(|prefix| {
-         let len = prefix.len() + 5;
-         let store = after.checked_sub(len)?;
-         image
-            .read(store, len)
-            .filter(|bytes| bytes.starts_with(prefix) && bytes[len - 1] == 0)
-            .map(|_| store)
-      })
-      .ok_or_else(|| format!("gift button jumps to {after:#x}, after no None store"))?;
-   let code = none
-      .checked_sub(start)
-      .and_then(|len| image.read(start, len))
-      .ok_or("gift button's None store is outside its function")?;
-   (0..code.len().saturating_sub(6))
-      .find(|&at| {
-         code[at..at + 2] == [0x0F, 0x85]
-            && rel32_target(image, start + at + 2)
-               .is_some_and(|to| (none - 0x20..=none).contains(&to))
-      })
-      .map(|at| start + at)
-      .filter(|&jne| jne % 8 != 7)
-      .ok_or_else(|| format!("no jne skips the gift button before {none:#x}"))
-}
-
 /// `MessageContextMenu` builder and native `MenuItem` helpers for injecting
 /// `phoenix.ui.addMessageAction` entries into right-click and `...` menus.
 #[derive(serde::Serialize, serde::Deserialize)]

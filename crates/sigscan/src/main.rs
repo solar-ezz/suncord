@@ -477,7 +477,6 @@ fn check(
                )
             }),
          );
-         report("composer gift", desktop::composer_gift(image).map(at));
          let header = locate::header::message_header(ix);
          report(
             "header text",
@@ -576,17 +575,6 @@ fn check(
                   .map(|stream| format!("{} ({} slots)", at(stream.poll_next), stream.slots.len()))
                   .collect::<Vec<_>>()
                   .join(", ")
-            }),
-         );
-         report(
-            "composer gift",
-            phoenix_sigs::macos::composer_gift(image).map(|gift| {
-               format!(
-                  "{} (shown {:#010x}, hidden {:#010x})",
-                  at(gift.site),
-                  gift.shown,
-                  gift.hidden
-               )
             }),
          );
          report(

@@ -105,6 +105,39 @@ impl CodePatch {
    }
 }
 
+/// `(base, offset, size)` of an x86 `and [base + offset], 0`, which clears
+/// the field as a store of zero would.
+#[cfg(desktop_locators)]
+pub(crate) fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
+   use crate::index::Native;
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+   if !matches!(step.native, Native::X86(Mnemonic::And)) {
+      return None;
+   }
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+   let base = insn.memory_base().full_register();
+   let clears = insn.op0_kind() == OpKind::Memory
+      && insn.op1_kind() != OpKind::Register
+      && insn.immediate(1) == 0
+      && insn.memory_index() == Register::None
+      && base.is_gpr64();
+   if !clears {
+      return None;
+   }
+   Some((
+      Reg::try_from(base.number()).ok()?,
+      isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
+      u8::try_from(insn.memory_size().size()).ok()?,
+   ))
+}
+
 /// Binaries built from one Rust tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -170,6 +203,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message header",
       families: DESKTOP,
       run:      |ix| header::message_header(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "composer gift",
+      families: DESKTOP,
+      run:      |ix| composer::composer_gift(ix).map(|patch| format!("{patch:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

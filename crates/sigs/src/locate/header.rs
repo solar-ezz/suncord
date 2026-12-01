@@ -21,6 +21,7 @@ use crate::{
          Val,
       },
    },
+   locate::clears,
    one,
 };
 
@@ -199,37 +200,6 @@ fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
       }
    }
    tags.iter().any(|tag| handles.contains(&(tag + 8)))
-}
-
-/// `(base, offset, size)` of an x86 `and [base + offset], 0`, which clears
-/// the field as a store of zero would.
-fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
-   use iced_x86::{
-      Decoder,
-      DecoderOptions,
-      Mnemonic,
-      OpKind,
-      Register,
-   };
-   if !matches!(step.native, Native::X86(Mnemonic::And)) {
-      return None;
-   }
-   let code = ix.image.read(step.at, usize::from(step.len))?;
-   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
-   let base = insn.memory_base().full_register();
-   let clears = insn.op0_kind() == OpKind::Memory
-      && insn.op1_kind() != OpKind::Register
-      && insn.immediate(1) == 0
-      && insn.memory_index() == Register::None
-      && base.is_gpr64();
-   if !clears {
-      return None;
-   }
-   Some((
-      Reg::try_from(base.number()).ok()?,
-      isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
-      u8::try_from(insn.memory_size().size()).ok()?,
-   ))
 }
 
 /// The one call in `steps`, `builder`'s, adding what a producer called only by
