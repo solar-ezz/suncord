@@ -350,6 +350,20 @@ impl<'img> Index<'img> {
       )
    }
 
+   /// [`Index::loaders`] with each arm64 outlined stub replaced by its
+   /// callers, as ELF builds outline a load with the call it feeds.
+   #[must_use]
+   pub fn flat_loaders(&self, targets: Range<usize>) -> Funcs<'_> {
+      let sites = self.loaders(targets).into_iter().flat_map(|func| {
+         if self.outlined(func.start, 12).is_some() {
+            self.call_sites(func.start)
+         } else {
+            vec![func.start]
+         }
+      });
+      self.funcs(sites.collect::<Vec<_>>())
+   }
+
    /// The sites that load an address in `targets`, with the address.
    pub fn loads_of(&self, targets: Range<usize>) -> Vec<(usize, usize)> {
       self.range(&self.tables().addrs, targets).collect()

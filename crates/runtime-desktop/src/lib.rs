@@ -323,8 +323,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("client_commands", || client_commands::install(&image, &ix));
-   // Before accessories hooks `MessageRow::render`, whose prologue the header
-   // locators check.
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
    feature("members", || members::install(&image, &ix));
@@ -334,7 +332,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       feature("message", || message::install(&ix));
    } else {
       #[cfg(arm64_desktop)]
-      feature("headers", || headers::arm64::install(&image));
+      feature("headers", || headers::arm64::install(&image, &ix));
    }
    feature("counts", || counts::install(&image, &ix));
    feature("server_tooltip", || server_tooltip::install(&image, &ix));

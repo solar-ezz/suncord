@@ -35,6 +35,7 @@ use phoenix_hook::{
 
 use crate::{
    Found,
+   locate::header::MessageHeader,
    one,
 };
 
@@ -1787,35 +1788,6 @@ pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
    })
 }
 
-/// The message header's node API, and where each header row adds the author's
-/// name.
-///
-/// Headers are not GPUI `Div`s but Discord's own `Rc<Node>` handles: every
-/// builder call takes the handle and returns it, cloned first when shared.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct MessageHeader {
-   /// The calls adding the name, one per display mode.
-   pub sites:      Vec<HeaderSite>,
-   /// What the islands hand the detours, which the slots are read from.
-   pub frame:      Frame,
-   /// `child_node(node, child) -> node`, adding a node as a child.
-   pub child_node: usize,
-   pub svg:        NodeSvg,
-}
-
-/// Discord's node SVG leaf, drawn from an asset path.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub struct NodeSvg {
-   /// `svg_new(out, path ptr, path len, size: f32)`.
-   pub new:   usize,
-   /// `push_svg(node, &leaf) -> node`, moving the leaf into a boxed child.
-   pub push:  usize,
-   /// The leaf's color tag (`1` when set); the packed color follows it.
-   pub color: usize,
-   /// The leaf's size, which `push_svg` copies.
-   pub size:  usize,
-}
-
 /// Discord's node text: a node of its own, colored, holding a text child.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NodeText {
@@ -1843,298 +1815,11 @@ pub struct NameStyle {
    pub height:      f32,
 }
 
-/// A `call child_node` adding the name wrapper to a header row.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub struct HeaderSite {
-   pub site: usize,
-   /// `[frame+slot]` holds the message id at the call.
-   pub slot: usize,
-}
-
-/// The app tag's element id template, loaded by the two header row builders.
-const HEADER_APP_TAG: &[u8] = b"\x0fheader-app-tag-\xc0\x00";
-/// The most header row builders a build has had.
-pub const MAX_HEADER_BUILDERS: usize = 3;
-/// A bundled icon drawn as a node SVG leaf.
-const NODE_SVG: &[u8] = b"features_ui/partner.svg";
-
-/// `child_node`'s head: the child handle wrapped as a node child, tag 0.
-const fn child_node_head(abi: Abi) -> [u8; 16] {
-   match abi {
-      // `sub rsp,48h; lea rax,[rsp+28h]; and dword ptr [rax],0; mov
-      // [rax+8],rdx`
-      Abi::Win64 => {
-         [
-            0x48, 0x83, 0xEC, 0x48, 0x48, 0x8D, 0x44, 0x24, 0x28, 0x83, 0x20, 0x00, 0x48, 0x89,
-            0x50, 0x08,
-         ]
-      },
-      // `sub rsp,28h; lea rax,[rsp+8]; and dword ptr [rax],0; mov [rax+8],rsi`
-      Abi::SysV => {
-         [
-            0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x44, 0x24, 0x08, 0x83, 0x20, 0x00, 0x48, 0x89,
-            0x70, 0x08,
-         ]
-      },
-   }
-}
-
 /// The register or memory operand an instruction writes, as `disasm` prints
 /// it: `mov rsi,rax` writes `rsi`.
 fn written(line: &phoenix_hook::x86::Line) -> Option<&str> {
    let (_, operands) = line.text.split_once(' ')?;
    Some(operands.split_once(',')?.0)
-}
-
-/// Locates [`MessageHeader`]. `body` is the function
-/// [`crate::locate::message::message_body`] found, whose auto-moderation
-/// avatar fallback draws a node SVG leaf.
-///
-/// Every row builder adds the name with `mov child,from; call child_node`,
-/// where `from`, a register or a frame slot, holds what one function called
-/// only by the builders returned. The message id slot is the format
-/// argument of the app tag's element id.
-pub fn message_header(image: &Image<'_>, body: usize) -> Found<MessageHeader> {
-   let anchor = one("header-app-tag template", &image.find_data(HEADER_APP_TAG))?;
-   let mut builders = lea_refs(image, anchor)
-      .into_iter()
-      .filter_map(|lea| Some(image.function_bounds(lea)?.0))
-      .collect::<Vec<_>>();
-   builders.sort_unstable();
-   builders.dedup();
-   // Two on Win64 and on Linux 2233; older Linux builds kept a second copy of
-   // one, taking another argument.
-   if !(2..=MAX_HEADER_BUILDERS).contains(&builders.len()) {
-      return Err(format!(
-         "the app tag template is loaded by {} functions",
-         builders.len()
-      ));
-   }
-   let decoded = builders
-      .iter()
-      .map(|&func| header_builder(image, func, anchor))
-      .collect::<Found<Vec<_>>>()?;
-   let all = builders.iter().copied().collect::<HashSet<_>>();
-   let mut sites = Vec::new();
-   let mut child_node = None;
-   for (slot, adds) in &decoded {
-      let names = adds
-         .iter()
-         .filter(|&&(_, _, producer)| {
-            let by = callers(image, producer);
-            !by.is_empty() && by.is_subset(&all)
-         })
-         .copied()
-         .collect::<Vec<_>>();
-      let (site, callee, _) = one("header name add", &names)?;
-      if child_node.is_some_and(|known| known != callee && !same_code(image, known, callee)) {
-         return Err("the header builders add children differently".to_owned());
-      }
-      child_node = Some(callee);
-      sites.push(HeaderSite { site, slot: *slot });
-   }
-   let child_node = child_node.ok_or("header child_node not found")?;
-   Ok(MessageHeader {
-      sites,
-      frame: Frame::of(Abi::of(image)),
-      child_node,
-      svg: node_svg(image, body)?,
-   })
-}
-
-/// `(site, callee, producer)`: a `call child_node` adding what `producer`
-/// returned.
-type ChildAdd = (usize, usize, usize);
-
-/// A header builder's message id slot, and every call adding a call's result
-/// with `child_node`.
-fn header_builder(image: &Image<'_>, func: usize, anchor: usize) -> Found<(usize, Vec<ChildAdd>)> {
-   let abi = Abi::of(image);
-   let base = Frame::of(abi).base();
-   let head = child_node_head(abi);
-   let is_child_node = |func: usize| image.read(func, 16) == Some(&head[..]);
-   let child_arg = format!("mov {},", reg_name(abi.arg(1)));
-   let lines = phoenix_hook::x86::disasm(
-      function_code(image, func, "header builder")?,
-      func,
-      usize::MAX,
-   );
-   let template = lines
-      .iter()
-      .position(|line| line.target == Some(anchor))
-      .ok_or("header app tag load not decoded")?;
-   let volatile: &[&str] = match abi {
-      Abi::Win64 => &["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"],
-      Abi::SysV => &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"],
-   };
-   // The id's address is stored into the format arguments from a register a
-   // `lea reg,[frame+slot]` set, right before the template or, on Windows
-   // gb71ec80, at the top of the builder into a callee-saved register.
-   let slot = (template.saturating_sub(8)..template)
-      .rev()
-      .find_map(|at| {
-         let (dest, reg) = lines[at].text.strip_prefix("mov ")?.split_once(',')?;
-         if !dest.starts_with('[') {
-            return None;
-         }
-         let set = lines[..at]
-            .iter()
-            .rev()
-            .take_while(|line| !(volatile.contains(&reg) && line.text.starts_with("call ")))
-            .find(|line| written(line) == Some(reg))?;
-         slot_of(
-            set.text
-               .strip_prefix("lea ")?
-               .strip_prefix(reg)?
-               .strip_prefix(',')?,
-            &base,
-         )
-      })
-      .ok_or("header message id slot not found")?;
-   let mut adds = Vec::new();
-   for at in 1..lines.len() {
-      let line = &lines[at];
-      let Some(callee) = callee(image, line) else {
-         continue;
-      };
-      let Some(from) = lines[at - 1].text.strip_prefix(&child_arg) else {
-         continue;
-      };
-      if !hookable(image, line) || !is_child_node(callee) {
-         continue;
-      }
-      let Some(set) = (0..at - 1)
-         .rev()
-         .find(|&j| written(&lines[j]) == Some(from))
-      else {
-         continue;
-      };
-      if lines[set].text != format!("mov {from},rax") {
-         continue;
-      }
-      // Calls with stacked arguments pop them before the result is kept.
-      let producer = lines[..set]
-         .iter()
-         .rev()
-         .find(|line| line.text != "nop" && !line.text.starts_with("add rsp,"))
-         .and_then(|line| self::callee(image, line));
-      if let Some(producer) = producer {
-         adds.push((line.addr, callee, producer));
-      }
-   }
-   Ok((slot, adds))
-}
-
-fn node_svg(image: &Image<'_>, body: usize) -> Found<NodeSvg> {
-   let abi = Abi::of(image);
-   let base = Frame::of(abi).base();
-   let mut svg_news = image
-      .find_data(NODE_SVG)
-      .into_iter()
-      .flat_map(|path| lea_refs(image, path))
-      .filter_map(|lea| {
-         let code = image.read(lea, 0x40)?;
-         phoenix_hook::x86::disasm(code, lea, 12)
-            .iter()
-            .find(|line| line.text.starts_with("call "))
-            .and_then(|line| callee(image, line))
-      })
-      .collect::<Vec<_>>();
-   // The leaf keeps the size, the first float argument (`xmm3` on Win64,
-   // `xmm0` on System V), and the path at `out+10h`; the bundled icon is drawn
-   // as a GPUI `Svg` elsewhere too.
-   let out_path = format!("add {},10h", reg_name(abi.arg(0)));
-   let keeps_size = |line: &phoenix_hook::x86::Line| {
-      match abi {
-         Abi::Win64 => line.text == "movaps xmm6,xmm3",
-         Abi::SysV => line.text.starts_with("movss [rsp+") && line.text.ends_with(",xmm0"),
-      }
-   };
-   svg_news.retain(|&func| {
-      image.read(func, 0x30).is_some_and(|head| {
-         let head = phoenix_hook::x86::disasm(head, func, 8);
-         head.iter().any(keeps_size) && head.iter().any(|line| line.text == out_path)
-      })
-   });
-   svg_news.sort_unstable();
-   svg_news.dedup();
-   let svg_new = one("node svg_new", &svg_news)?;
-
-   // `lea out,[frame+leaf]; ...; call svg_new`, then
-   // `mov dword ptr [frame+color],1` and the call pushing the leaf. Windows
-   // gb71ec80 draws it in a function the body calls, at negative offsets.
-   let leaf_arg = format!("lea {},", reg_name(abi.arg(0)));
-   let leaf_push = |func: usize| {
-      let lines = phoenix_hook::x86::disasm(function_code(image, func, "").ok()?, func, usize::MAX);
-      lines
-         .iter()
-         .enumerate()
-         .filter(|(_, line)| callee(image, line) == Some(svg_new))
-         .find_map(|(at, _)| {
-            let leaf = lines[at.saturating_sub(8)..at]
-               .iter()
-               .rev()
-               .find_map(|line| signed_slot(line.text.strip_prefix(&leaf_arg)?, &base))?;
-            let after = &lines[at + 1..(at + 24).min(lines.len())];
-            let push = after.iter().find(|line| line.text.starts_with("call "))?;
-            let tag = after
-               .iter()
-               .take_while(|line| line.addr < push.addr)
-               .find_map(|line| {
-                  signed_slot(
-                     line
-                        .text
-                        .strip_prefix("mov dword ptr ")?
-                        .strip_suffix(",1")?,
-                     &base,
-                  )
-               })?;
-            Some((callee(image, push)?, usize::try_from(tag - leaf).ok()?))
-         })
-   };
-   let mut scanned = straight_calls(image, body)
-      .into_iter()
-      .map(|(_, callee)| callee)
-      .chain([body])
-      .collect::<Vec<_>>();
-   scanned.sort_unstable();
-   scanned.dedup();
-   let mut pushes = scanned
-      .into_iter()
-      .filter_map(leaf_push)
-      .collect::<Vec<_>>();
-   pushes.sort_unstable();
-   pushes.dedup();
-   let (push_svg, svg_color) = one("node SVG leaf push near the message body", &pushes)?;
-   if !(4..0x30).contains(&svg_color) {
-      return Err(format!("node SVG color at {svg_color:#x}"));
-   }
-   // `push_svg` boxes the leaf first: `push size; pop size_arg` before the
-   // allocation, which takes the alignment first.
-   let size_pop = format!("pop {}", reg_name(abi.arg(1)));
-   let convert = calls_in(image, push_svg, 0x40)
-      .first()
-      .ok_or("push_svg calls nothing")?
-      .1;
-   let code = image
-      .read(convert, 0x80)
-      .ok_or("the leaf box is unmapped")?;
-   let head = phoenix_hook::x86::disasm(code, convert, 32);
-   let leaf_size = head
-      .windows(2)
-      .find_map(|pair| {
-         (pair[1].text == size_pop)
-            .then(|| hex_disp(pair[0].text.strip_prefix("push ")?))
-            .flatten()
-      })
-      .filter(|&size| svg_color + 8 <= size && size <= 0x100)
-      .ok_or("node SVG leaf size not found")?;
-   Ok(NodeSvg {
-      new:   svg_new,
-      push:  push_svg,
-      color: svg_color,
-      size:  leaf_size,
-   })
 }
 
 /// Locates [`NodeText`] from the header builders `header` found.
@@ -2176,7 +1861,7 @@ pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
    pushes.sort_unstable();
    let push = one("node push_text", &pushes)?;
 
-   let builders = header_builders(image, header);
+   let builders = header_builders(header);
    let chained = format!("mov {arg0},rax");
    let mut opens = HashMap::<usize, usize>::new();
    let mut colors = HashMap::<usize, HashSet<usize>>::new();
@@ -2230,7 +1915,7 @@ pub fn node_text(image: &Image<'_>, header: &MessageHeader) -> Found<NodeText> {
 /// scale; call line_height`.
 pub fn name_style(image: &Image<'_>, header: &MessageHeader) -> Found<NameStyle> {
    let arg1 = Abi::of(image).arg(1);
-   let mut funcs = header_builders(image, header);
+   let mut funcs = header_builders(header);
    for builder in funcs.clone() {
       let code = function_code(image, builder, "header builder")?;
       funcs.extend(
@@ -2251,11 +1936,11 @@ pub fn name_style(image: &Image<'_>, header: &MessageHeader) -> Found<NameStyle>
 }
 
 /// The functions holding the header name calls.
-fn header_builders(image: &Image<'_>, header: &MessageHeader) -> Vec<usize> {
+fn header_builders(header: &MessageHeader) -> Vec<usize> {
    let mut builders = header
       .sites
       .iter()
-      .filter_map(|site| Some(image.function_bounds(site.site)?.0))
+      .map(|site| site.builder)
       .collect::<Vec<_>>();
    builders.sort_unstable();
    builders.dedup();

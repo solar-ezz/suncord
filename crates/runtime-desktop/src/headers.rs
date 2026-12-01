@@ -3,7 +3,7 @@
 //!
 //! Headers are Discord's own `Rc<Node>` trees, not GPUI elements. Each display
 //! mode's header row adds the name wrapper with one `child_node` call, found by
-//! [`desktop::message_header`]; those calls are pointed at [`name_detour`],
+//! [`header::message_header`]; those calls are pointed at [`name_detour`],
 //! which adds the decorations' icons as Discord's node SVG leaves right after,
 //! and their text as nodes of its own ([`desktop::node_text`]).
 //!
@@ -26,7 +26,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::{
    desktop,
-   locate::message,
+   locate::header,
 };
 
 use crate::{
@@ -68,7 +68,7 @@ const LEAF_WORDS: usize = 32;
 /// with their SVG's viewBox.
 const ICON_SIZE: f32 = 24.0;
 /// One detour per header builder.
-const SITES: usize = desktop::MAX_HEADER_BUILDERS;
+const SITES: usize = header::MAX_HEADER_BUILDERS;
 
 pub struct Symbols {
    child_node: ChildNodeFn,
@@ -195,29 +195,21 @@ type Located = (Symbols, Vec<usize>, desktop::Frame);
 
 /// Finds [`Located`]. Runs before any hook goes in.
 pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<Located, String> {
-   let row = crate::located::MESSAGE_ROW.get(ix)?;
-   let body = crate::located::get("message::message_body", || {
-      message::message_body(ix, row.func)
-   })?;
-   let header = crate::located::get("desktop::message_header", || {
-      desktop::message_header(image, body.func)
-   })?;
-   if header.sites.len() > SITES {
-      return Err(format!("{} header name calls", header.sites.len()));
+   let found = crate::located::get("header::message_header", || header::message_header(ix))?;
+   if found.sites.len() > SITES {
+      return Err(format!("{} header name calls", found.sites.len()));
    }
-   let svg = header.svg;
+   let svg = found.svg;
    if svg.size > LEAF_WORDS * 8 {
       return Err(format!("the node SVG leaf is {:#x} bytes", svg.size));
    }
-   let text = crate::located::get("desktop::node_text", || desktop::node_text(image, &header))
+   let text = crate::located::get("desktop::node_text", || desktop::node_text(image, &found))
       .inspect_err(|err| log::warn!("desktop headers: {err}, drawing icons only"))
       .ok();
    let style = text.and_then(|_| {
-      crate::located::get("desktop::name_style", || {
-         desktop::name_style(image, &header)
-      })
-      .inspect_err(|err| log::warn!("desktop headers: {err}, text keeps the default font"))
-      .ok()
+      crate::located::get("desktop::name_style", || desktop::name_style(image, &found))
+         .inspect_err(|err| log::warn!("desktop headers: {err}, text keeps the default font"))
+         .ok()
    });
    // SAFETY: decoded from Discord's own calls with these signatures: two
    // handles; `out`, path and the float size; the handle and the leaf's
@@ -225,7 +217,7 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
    // address; a handle and a style index; a float; a handle and a float.
    let symbols = unsafe {
       Symbols {
-         child_node: std::mem::transmute::<usize, ChildNodeFn>(header.child_node),
+         child_node: std::mem::transmute::<usize, ChildNodeFn>(found.child_node),
          svg_new:    std::mem::transmute::<usize, SvgNewFn>(svg.new),
          push_svg:   std::mem::transmute::<usize, PushSvgFn>(svg.push),
          svg_color:  svg.color,
@@ -245,11 +237,15 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
                }),
             }
          }),
-         slots:      header.sites.iter().map(|site| site.slot).collect(),
+         slots:      found.sites.iter().map(|site| site.slot).collect(),
       }
    };
-   let sites = header.sites.iter().map(|site| site.site).collect();
-   Ok((symbols, sites, header.frame))
+   let sites = found.sites.iter().map(|site| site.site).collect();
+   Ok((
+      symbols,
+      sites,
+      desktop::Frame::of(phoenix_hook::x86::Abi::of(image)),
+   ))
 }
 
 /// Message id to author id, `0` while the lookup is pending or found nothing.
@@ -495,8 +491,8 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
    node
 }
 
-/// Message header decorations on macOS arm64
-/// ([`phoenix_sigs::macos::message_header`]).
+/// Message header decorations on arm64
+/// ([`phoenix_sigs::locate::header::message_header`]).
 #[cfg(arm64_desktop)]
 pub mod arm64 {
    use std::{
@@ -568,15 +564,19 @@ pub mod arm64 {
       LAST_NAME_NODE.set(0);
    }
 
-   pub fn install(image: &Image<'static>) {
-      let header = match crate::located::get("macos::message_header", || {
-         phoenix_sigs::macos::message_header(image)
+   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      let header = match crate::located::get("header::message_header", || {
+         phoenix_sigs::locate::header::message_header(ix)
       }) {
          Ok(header) => header,
          Err(err) => {
             log::warn!("desktop headers: {err}, skipping");
             return;
          },
+      };
+      let Some(name_producer) = header.shared_producer() else {
+         log::warn!("desktop headers: no header name calls, skipping");
+         return;
       };
       if header.svg.size > LEAF_WORDS * 8 {
          log::warn!(
@@ -593,7 +593,7 @@ pub mod arm64 {
       let Some(orig_name) = (unsafe {
          crate::hook::<NameProducerFn>(
             image,
-            header.name_producer,
+            name_producer,
             name_producer_detour as *const () as usize,
             "desktop headers: name producer hook failed",
          )
@@ -624,7 +624,7 @@ pub mod arm64 {
       let _ = SYMBOLS.set(symbols);
       log::info!(
          "desktop headers: hooked name @ {:#x} and child_node @ {:#x}",
-         header.name_producer,
+         name_producer,
          header.child_node
       );
    }

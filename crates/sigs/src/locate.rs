@@ -22,6 +22,8 @@ pub mod dismiss_stack;
 #[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
+pub mod header;
+#[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
 pub mod media_viewer;
@@ -160,6 +162,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "composer buttons",
       families: DESKTOP,
       run:      |ix| composer::composer_buttons(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "message header",
+      families: DESKTOP,
+      run:      |ix| header::message_header(ix).map(|found| format!("{found:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

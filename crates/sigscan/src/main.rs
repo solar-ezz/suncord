@@ -427,7 +427,6 @@ fn check(
             "icon names",
             desktop::icon_names(image).map(|names| format!("{} names", names.len())),
          );
-         let row = locate::message::message_row(ix);
          report(
             "message context menu",
             desktop::message_context_menu(image).map(|menu| {
@@ -484,31 +483,7 @@ fn check(
             }),
          );
          report("composer gift", desktop::composer_gift(image).map(at));
-         let header = row
-            .as_ref()
-            .map_err(|_| "needs the message row".to_owned())
-            .and_then(|row| locate::message::message_body(ix, row.func))
-            .and_then(|body| desktop::message_header(image, body.func));
-         report(
-            "message header",
-            header.as_ref().map_err(Clone::clone).map(|header| {
-               let sites = header
-                  .sites
-                  .iter()
-                  .map(|site| format!("{} [{}+{:#x}]", at(site.site), header.frame, site.slot))
-                  .collect::<Vec<_>>()
-                  .join(", ");
-               format!(
-                  "name calls {sites}; child_node {}, svg_new {}, push_svg {}, leaf {:#x} (color \
-                   +{:#x})",
-                  at(header.child_node),
-                  at(header.svg.new),
-                  at(header.svg.push),
-                  header.svg.size,
-                  header.svg.color
-               )
-            }),
-         );
+         let header = locate::header::message_header(ix);
          report(
             "header text",
             header
@@ -716,10 +691,6 @@ fn check(
                .map_err(|_| "needs gpui layouts".to_owned())
                .and_then(|layout| phoenix_sigs::macos::mouse_down(image, &layout.div))
                .map(|dismiss| format!("{dismiss:x?}")),
-         );
-         report(
-            "message header",
-            phoenix_sigs::macos::message_header(image).map(|header| format!("{header:x?}")),
          );
          report(
             "member row",
