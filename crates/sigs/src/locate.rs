@@ -32,6 +32,8 @@ pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
 #[cfg(desktop_locators)]
+pub mod macos;
+#[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;

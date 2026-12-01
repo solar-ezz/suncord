@@ -718,11 +718,11 @@ mod macos {
       /// Points Discord's relaunch after an update at the launcher in
       /// `$SUNBIRD`, set by the copy's Info.plist, since the updated bundle is
       /// signed by Discord again and ignores the loader.
-      fn install(image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {
+      fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          const SCRIPT: &[u8] = br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${SUNBIRD:-$1}";rm -rf "$2""#;
 
          let at = match crate::located::get("macos::relaunch_script", || {
-            phoenix_sigs::macos::relaunch_script(image)
+            phoenix_sigs::locate::macos::relaunch_script(ix)
          }) {
             Ok(at) => at,
             Err(err) => {
@@ -731,7 +731,7 @@ mod macos {
             },
          };
          let mut script = SCRIPT.to_vec();
-         script.resize(phoenix_sigs::macos::RELAUNCH_SCRIPT.len(), b' ');
+         script.resize(phoenix_sigs::locate::macos::RELAUNCH_SCRIPT.len(), b' ');
          // SAFETY: a string no thread reads while the loader's constructor
          // runs, replaced by one of the same length.
          match unsafe { image.write_code(at, &script) } {

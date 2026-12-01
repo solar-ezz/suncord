@@ -496,7 +496,7 @@ fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
       health::feature("notification_gate", || close_enforced(image, ix));
       // Linux's webviews have no frame to order under.
       #[cfg(target_os = "macos")]
-      health::feature("webview_pages", || keep_pages_over_frame(image));
+      health::feature("webview_pages", || keep_pages_over_frame(image, ix));
    }
 }
 
@@ -519,9 +519,9 @@ fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
 /// interactive modals like hCaptcha (release builds ignore
 /// `LIBDISCORD_MAC_PAGES_OVER_FRAME`).
 #[cfg(target_os = "macos")]
-fn keep_pages_over_frame(image: &Image<'static>) {
+fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
    let func = match located::get("macos::pages_under_frame", || {
-      phoenix_sigs::macos::pages_under_frame(image)
+      phoenix_sigs::locate::macos::pages_under_frame(ix)
    }) {
       Ok(func) => func,
       Err(err) => {
@@ -530,7 +530,7 @@ fn keep_pages_over_frame(image: &Image<'static>) {
       },
    };
    // SAFETY: Discord's own code, written from the constructor before it runs.
-   match unsafe { image.write_code(func, &phoenix_sigs::macos::PAGES_OVER_FRAME) } {
+   match unsafe { image.write_code(func, &phoenix_sigs::locate::RETURN_FALSE) } {
       Ok(()) => log::info!("webview: pages_under_frame disabled @ {func:#x}"),
       Err(err) => log::error!("webview pages_under_frame: {err}"),
    }

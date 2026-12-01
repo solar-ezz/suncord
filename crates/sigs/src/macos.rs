@@ -34,16 +34,6 @@ macro_rules! pick {
    };
 }
 
-/// The shell script Discord's updater runs to start Discord again once it has
-/// quit: it waits for the old pid, opens the app bundle and removes the old
-/// build.
-pub const RELAUNCH_SCRIPT: &[u8] =
-   br#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -n "$1"; rm -rf "$2""#;
-
-pub fn relaunch_script(image: &Image<'_>) -> Found<usize> {
-   one("relaunch script", &image.find_data(RELAUNCH_SCRIPT))
-}
-
 fn words(code: &[u8]) -> impl Iterator<Item = u32> {
    code
       .as_chunks::<4>()
@@ -457,57 +447,6 @@ fn calls(code: &[Insn]) -> impl Iterator<Item = usize> + '_ {
    code
       .iter()
       .filter_map(pick!(&Insn::Bl { target } => target))
-}
-
-/// `mov w0, #0; ret`: returns `false` from `pages_under_frame`.
-pub const PAGES_OVER_FRAME: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
-
-/// `discord_desktop_platform::webview::pages_under_frame` on macOS.
-///
-/// Release builds ignore `LIBDISCORD_MAC_PAGES_OVER_FRAME`, so callers of the
-/// helper that logs `"webview: ordered under the window's frame"` gate it with
-/// `bl pages_under_frame; tbz w0, #0, ...`.
-pub fn pages_under_frame(image: &Image<'_>) -> Found<usize> {
-   const ANCHOR: &[u8] = b"webview: ordered under the window's frame";
-   const LOOKBACK: usize = 8;
-
-   let anchor = one("webview under-frame anchor", &image.find_data(ANCHOR))?;
-   let helper = one("webview under-frame helper", &loaders(image, &[anchor]))?;
-
-   let mut found = Vec::new();
-   for (site, _) in refs_to(image, &[helper]) {
-      if decode_at(image, site) != Some(Insn::Bl { target: helper }) {
-         continue;
-      }
-      for back in 1..=LOOKBACK {
-         let Some(call_pc) = site.checked_sub(back * 4) else {
-            break;
-         };
-         let Some(Insn::Bl { target }) = decode_at(image, call_pc) else {
-            continue;
-         };
-         let branches_on_false = matches!(
-            decode_at(image, call_pc + 4),
-            Some(
-               Insn::Tbz {
-                  rt: 0,
-                  bit: 0,
-                  nonzero: false,
-                  ..
-               } | Insn::Cbz {
-                  rt: 0,
-                  nonzero: false,
-                  ..
-               }
-            )
-         );
-         if branches_on_false && image.is_function(target) {
-            found.push(target);
-            break;
-         }
-      }
-   }
-   one("pages_under_frame", &sorted(found))
 }
 
 /// Decodes `ScaleFade`'s byte size from the `[x0 + off]` copies in

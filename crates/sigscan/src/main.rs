@@ -570,11 +570,11 @@ fn check(
          if macho {
             report(
                "pages under frame",
-               phoenix_sigs::macos::pages_under_frame(image).map(at),
+               locate::macos::pages_under_frame(ix).map(at),
             );
             report(
                "relaunch script",
-               phoenix_sigs::macos::relaunch_script(image).map(at),
+               locate::macos::relaunch_script(ix).map(at),
             );
          } else {
             report(
