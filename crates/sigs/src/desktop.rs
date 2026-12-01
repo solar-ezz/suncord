@@ -47,9 +47,6 @@ const ROW_PROLOGUE_LEN: usize = 17;
 const FRAME_PROLOGUE: Pattern =
    Pattern::new("55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? ?? ??");
 const FRAME_PROLOGUE_LEN: usize = 19;
-/// Win64 `libdiscord_media::fetch` prologue: 6 pushes and `sub rsp, imm32`.
-const MEDIA_FETCH_PROLOGUE: Pattern = Pattern::new("55 41 57 41 56 56 57 53 48 81 EC ?? ?? ?? ??");
-const MEDIA_FETCH_PROLOGUE_LEN: usize = 15;
 
 /// GPUI's Windows restart script.
 pub const WINDOWS_RESTART_SCRIPT: &str = r#"
@@ -103,12 +100,10 @@ impl Prologue {
 #[derive(Clone, Copy)]
 pub struct Prologues {
    /// `MessageRow::render`, `build_message_body` and `MessageContextMenu`.
-   pub row:         Prologue,
+   pub row:   Prologue,
    /// `host::section`, `Workspace::render_overlays`, `Store::delete_message`
    /// and `ReqwestTransport::send`.
-   pub frame:       Prologue,
-   /// The asset loader, [`asset_load`].
-   pub asset_load:  Prologue,
+   pub frame: Prologue,
 }
 
 impl Prologues {
@@ -123,29 +118,20 @@ impl Prologues {
       match abi {
          Abi::Win64 => {
             Self {
-               row:         Prologue {
+               row:   Prologue {
                   pattern: ROW_PROLOGUE,
                   len:     ROW_PROLOGUE_LEN,
                },
-               frame:       Prologue {
+               frame: Prologue {
                   pattern: FRAME_PROLOGUE,
                   len:     FRAME_PROLOGUE_LEN,
-               },
-               asset_load:  Prologue {
-                  pattern: MEDIA_FETCH_PROLOGUE,
-                  len:     MEDIA_FETCH_PROLOGUE_LEN,
                },
             }
          },
          Abi::SysV => {
             Self {
-               row:         SYSV_FRAME,
-               frame:       SYSV_FRAME,
-               // Four pushes and `sub rsp, imm32`.
-               asset_load:  Prologue {
-                  pattern: Pattern::new("41 57 41 56 41 54 53 48 81 EC ?? ?? ?? ??"),
-                  len:     14,
-               },
+               row:   SYSV_FRAME,
+               frame: SYSV_FRAME,
             }
          },
       }
@@ -1775,146 +1761,6 @@ pub fn dm_row(image: &Image<'_>) -> Found<DmRow> {
 fn written(line: &phoenix_hook::x86::Line) -> Option<&str> {
    let (_, operands) = line.text.split_once(' ')?;
    Some(operands.split_once(',')?.0)
-}
-
-/// A bundled icon every build so far draws with `svg().path(..)`, which the
-/// SVG builders and the asset loader are found from.
-const BUNDLED_SVG: &[u8] = b"features_ui/platform-spotify.svg";
-
-/// GPUI's `Svg` element builders.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub struct SvgBuilders {
-   /// `svg()`: `(sret, &caller_location) -> Svg`.
-   pub new:       usize,
-   /// `Svg::path`: `(sret, svg, &'static str ptr, len) -> Svg`.
-   pub path:      usize,
-   /// `Svg::into_any_element`: `(sret, svg) -> AnyElement`.
-   pub into_any:  usize,
-   /// `Svg`'s size, which `into_any` moves.
-   pub size:      usize,
-   /// Where `Svg` keeps its boxed `StyleRefinement`.
-   pub style_box: usize,
-}
-
-/// The function drawing [`BUNDLED_SVG`]: `svg()` is the call before the path
-/// is loaded, `path` the call after it, and `into_any` the call writing the
-/// function's `sret`. A style setter on the way reads the style box.
-pub fn svg_builders(image: &Image<'_>) -> Found<SvgBuilders> {
-   let abi = Abi::of(image);
-   let anchors = image.find_data(BUNDLED_SVG);
-   let (func, lea) = anchors
-      .iter()
-      .flat_map(|&anchor| lea_refs(image, anchor))
-      .find_map(|lea| Some((image.function_bounds(lea)?.0, lea)))
-      .ok_or("no code draws the bundled SVG")?;
-   let lines = phoenix_hook::x86::disasm(function_code(image, func, "SVG icon")?, func, usize::MAX);
-   let at = lines
-      .iter()
-      .position(|line| line.addr == lea)
-      .ok_or("SVG path load not decoded")?;
-   let call_target = |line: &phoenix_hook::x86::Line| callee(image, line);
-   let new = lines[..at]
-      .iter()
-      .rev()
-      .find_map(call_target)
-      .ok_or("svg() call not found")?;
-   let after = lines[at..]
-      .iter()
-      .filter_map(call_target)
-      .collect::<Vec<_>>();
-   let path = *after.first().ok_or("Svg::path call not found")?;
-   // `mov rax, [svg+box]` at the head of a style setter taking the `Svg`.
-   let box_load = format!("mov rax,[{}+", reg_name(abi.arg(1)));
-   let style_box = after
-      .iter()
-      .take(4)
-      .find_map(|&callee| {
-         let head = image.read(callee, 0x20)?;
-         phoenix_hook::x86::disasm(head, callee, 6)
-            .iter()
-            .find_map(|line| hex_disp(line.text.strip_prefix(&box_load)?.strip_suffix(']')?))
-      })
-      .filter(|&offset| (0x100..0x800).contains(&offset))
-      .ok_or("Svg style box not found")?;
-   // The last call, whose result the function returns.
-   let ret = lines
-      .iter()
-      .position(|line| line.text == "ret")
-      .ok_or("SVG icon return not found")?;
-   let into_any = lines[at..ret]
-      .iter()
-      .rev()
-      .find_map(call_target)
-      .ok_or("Svg::into_any call not found")?;
-   // It moves the `Svg` with a copy of its size, the third argument.
-   let size_load = format!("mov {},", reg_name(abi.arg(2).full_register32()));
-   let size = image
-      .read(into_any, 0x30)
-      .map(|head| phoenix_hook::x86::disasm(head, into_any, 8))
-      .and_then(|head| {
-         head
-            .iter()
-            .find_map(|line| hex_disp(line.text.strip_prefix(&size_load)?))
-      })
-      .filter(|&size| (style_box..0x1000).contains(&size))
-      .ok_or("Svg size not found")?;
-   Ok(SvgBuilders {
-      new,
-      path,
-      into_any,
-      size,
-      style_box,
-   })
-}
-
-/// Discord's asset loader, `(sret, path ptr, path len) -> Option<Vec<u8>>`.
-///
-/// It ends at the bundle holding [`BUNDLED_SVG`]. The bundle sorts records
-/// `{path ptr, path len, index}`; its descriptor points at their start, and the
-/// loader loads the descriptor. ELF images also hold the descriptor's address
-/// as relocation addends, which no code loads.
-pub fn asset_load(image: &Image<'_>) -> Found<usize> {
-   let record = |slot: usize| {
-      let ptr = image.read_usize(slot)?;
-      let len = image.read_usize(slot + 8)?;
-      let index = image.read_usize(slot + 16)?;
-      let path = image
-         .read(ptr, len)
-         .filter(|_| (3..=200).contains(&len) && index < 100_000)?;
-      path
-         .iter()
-         .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
-         .then_some(())
-   };
-   let mut slots = image
-      .find_data(BUNDLED_SVG)
-      .into_iter()
-      .flat_map(|string| image.pointers_to(string))
-      .filter(|&slot| {
-         image.read_usize(slot + 8) == Some(BUNDLED_SVG.len()) && record(slot).is_some()
-      })
-      .collect::<Vec<_>>();
-   slots.dedup();
-   let mut start = one("bundled SVG record", &slots)?;
-   while let Some(previous) = start.checked_sub(24)
-      && record(previous).is_some()
-   {
-      start = previous;
-   }
-   let descriptors = image
-      .pointers_to(start)
-      .into_iter()
-      .filter(|&descriptor| !lea_refs(image, descriptor).is_empty())
-      .collect::<Vec<_>>();
-   let descriptor = one("asset bundle", &descriptors)?;
-   let mut loaders = lea_refs(image, descriptor)
-      .into_iter()
-      .filter_map(|lea| Some(image.function_bounds(lea)?.0))
-      .filter(|&func| prologues(image).asset_load.at(image, func))
-      .collect::<Vec<_>>();
-   loaders.sort_unstable();
-   loaders.dedup();
-   one("asset loader", &loaders)
 }
 
 /// GPUI's renderer `draw(&mut self, scene: &Scene)`.

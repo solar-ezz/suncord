@@ -316,7 +316,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    // Without it, decorations show their text instead of icons.
-   gpui::locate_svg(image);
+   gpui::locate_svg(ix);
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
       arm64::install(image);

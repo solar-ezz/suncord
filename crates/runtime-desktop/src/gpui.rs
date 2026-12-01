@@ -39,7 +39,13 @@ use phoenix_sigs::{
       StyleOffsets,
       layout,
    },
-   locate,
+   locate::{
+      self,
+      svg::{
+         SvgBuilders,
+         svg_builders,
+      },
+   },
 };
 
 use crate::modal::{
@@ -1592,12 +1598,14 @@ type SvgIntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawSvg) -> *mu
 static SVG: OnceLock<SvgSymbols> = OnceLock::new();
 
 /// Resolves the `Svg` builders, after [`locate`].
-pub fn locate_svg(image: &Image<'static>) {
-   let located = if crate::X86_CODE {
-      crate::located::get("desktop::svg_builders", || desktop::svg_builders(image))
-   } else {
-      arm64_svg_builders(image)
-   };
+pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
+   let located = crate::located::get("svg::svg_builders", || svg_builders(ix)).and_then(|svg| {
+      if crate::X86_CODE {
+         Ok(svg)
+      } else {
+         arm64_svg_builders(svg)
+      }
+   });
    let found = match located {
       Ok(found) => found,
       Err(err) => {
@@ -1628,15 +1636,12 @@ pub fn locate_svg(image: &Image<'static>) {
 }
 
 #[cfg(arm64_desktop)]
-fn arm64_svg_builders(image: &Image<'_>) -> Result<desktop::SvgBuilders, String> {
-   let svg = crate::located::get("macos::svg_builders", || {
-      phoenix_sigs::macos::svg_builders(image)
-   })?;
+fn arm64_svg_builders(svg: SvgBuilders) -> Result<SvgBuilders, String> {
    let thunk = |addr: usize| {
       phoenix_hook::image::sret_caller(addr)
          .ok_or_else(|| "no memory for an Svg thunk".to_owned())
    };
-   Ok(desktop::SvgBuilders {
+   Ok(SvgBuilders {
       new: thunk(svg.new)?,
       path: thunk(svg.path)?,
       into_any: thunk(svg.into_any)?,
@@ -1645,7 +1650,7 @@ fn arm64_svg_builders(image: &Image<'_>) -> Result<desktop::SvgBuilders, String>
 }
 
 #[cfg(not(arm64_desktop))]
-fn arm64_svg_builders(_image: &Image<'_>) -> Result<desktop::SvgBuilders, String> {
+fn arm64_svg_builders(_svg: SvgBuilders) -> Result<SvgBuilders, String> {
    Err("no arm64 Svg builders off macOS".to_owned())
 }
 

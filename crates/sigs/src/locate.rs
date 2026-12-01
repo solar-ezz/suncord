@@ -47,6 +47,8 @@ pub mod staff;
 #[cfg(desktop_locators)]
 pub mod sticker;
 #[cfg(desktop_locators)]
+pub mod svg;
+#[cfg(desktop_locators)]
 pub mod stream;
 #[cfg(desktop_locators)]
 pub mod user_panel;
@@ -168,6 +170,18 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message header",
       families: DESKTOP,
       run:      |ix| header::message_header(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "svg builders",
+      families: DESKTOP,
+      run:      |ix| svg::svg_builders(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "asset loader",
+      families: DESKTOP,
+      run:      |ix| svg::asset_load(ix).map(|func| format!("{func:#x}")),
    },
    #[cfg(desktop_locators)]
    Locator {

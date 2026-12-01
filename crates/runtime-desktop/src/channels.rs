@@ -96,7 +96,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    // Without it, decorations show their text instead of icons.
-   gpui::locate_svg(image);
+   gpui::locate_svg(ix);
    let row = match crate::located::get("channel::channel_row", || channel::channel_row(ix)) {
       Ok(row) => row,
       Err(err) => {

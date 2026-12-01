@@ -111,7 +111,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    // Without it, plugins' icons show as their text.
-   gpui::locate_svg(image);
+   gpui::locate_svg(ix);
    let found = match crate::located::SERVER_TOOLTIP.get(ix) {
       Ok(found) => found,
       Err(err) => {

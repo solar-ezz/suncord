@@ -411,11 +411,6 @@ fn check(
             }),
          );
          report(
-            "svg builders",
-            desktop::svg_builders(image).map(|svg| format!("{svg:x?}")),
-         );
-         report("asset loader", desktop::asset_load(image).map(at));
-         report(
             "img builders",
             layouts
                .as_ref()
@@ -667,14 +662,6 @@ fn check(
                   fields.layout
                )
             }),
-         );
-         report(
-            "svg builders",
-            phoenix_sigs::macos::svg_builders(image).map(|svg| format!("{svg:x?}")),
-         );
-         report(
-            "asset loader",
-            phoenix_sigs::macos::asset_load(image).map(at),
          );
          report(
             "img builders",
