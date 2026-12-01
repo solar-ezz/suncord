@@ -56,24 +56,24 @@ use phoenix_runtime::{
    },
    js::At,
 };
+#[cfg(arm64_desktop)]
+use phoenix_sigs::locate::{
+   gpui_layout::DivLayout,
+   modal,
+};
 use phoenix_sigs::{
    desktop::{
-      FieldLayout,
       ScaleFadeLayout,
       layout,
    },
    locate::{
+      fields::FieldLayout,
       modal::{
          Dismiss,
          ModalLayout,
       },
       settings,
    },
-};
-#[cfg(arm64_desktop)]
-use phoenix_sigs::locate::{
-   gpui_layout::DivLayout,
-   modal,
 };
 
 use crate::{
@@ -2058,14 +2058,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    };
    let _ = MODAL_SYM.set(modal_sym);
 
-   let tf = if crate::X86_CODE {
-      crate::located::TEXT_FIELDS.get(ix)
-   } else {
-      crate::located::get("macos::text_fields", || {
-         phoenix_sigs::macos::text_fields(image)
-      })
-   };
-   match tf {
+   match crate::located::TEXT_FIELDS.get(ix) {
       Ok(tf) => {
          let wrapped = (|| -> Result<TextFieldSymbols, &'static str> {
             let cx_new_single = sret_wrap(tf.cx_new_single)?;

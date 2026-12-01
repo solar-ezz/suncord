@@ -32,7 +32,10 @@ use crate::{
          walk,
       },
    },
-   locate::gpui_layout::DivLayout,
+   locate::{
+      clear_winner,
+      gpui_layout::DivLayout,
+   },
    one,
 };
 
@@ -685,29 +688,6 @@ fn on_mouse_down(ix: &Index<'_>, func: &Func<'_>, interactivity_size: usize) -> 
       hitbox_is_hovered,
       propagate_event,
    })
-}
-
-/// The top `(count, value)` if it beats the runner-up `margin` times over.
-fn clear_winner(
-   what: &str,
-   counts: impl IntoIterator<Item = (usize, usize)>,
-   margin: usize,
-) -> Found<usize> {
-   let mut ranked = counts.into_iter().collect::<Vec<_>>();
-   ranked.sort_unstable_by(|a, b| b.cmp(a));
-   match ranked[..] {
-      [(top, value), ref rest @ ..]
-         if rest.first().is_none_or(|&(next, _)| top >= margin * next) =>
-      {
-         Ok(value)
-      },
-      _ => {
-         Err(format!(
-            "{what} is ambiguous ({:x?})",
-            &ranked[..ranked.len().min(4)]
-         ))
-      },
-   }
 }
 
 /// GPUI's next-frame scheduler, `fn(window, app)`: the short caller of

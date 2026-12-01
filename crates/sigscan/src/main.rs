@@ -405,21 +405,6 @@ fn check(
                })
                .map(|found| modal_line(&found)),
          );
-         report(
-            "native text fields",
-            desktop::text_fields(image).map(|tf| {
-               format!(
-                  "single={}, multi={}, ti={}, ta={}, get={}, set={} {:x?}",
-                  at(tf.cx_new_single),
-                  at(tf.cx_new_multiline),
-                  at(tf.text_input_new),
-                  at(tf.text_area_new),
-                  at(tf.text_get),
-                  at(tf.set_value),
-                  tf.layout,
-               )
-            }),
-         );
          let header = locate::header::message_header(ix);
          report(
             "header text",
@@ -563,17 +548,6 @@ fn check(
                   locate::modal::modal(ix, gpui.div_into_any, &layout.div)
                })
                .map(|found| modal_line(&found)),
-         );
-         report(
-            "native text fields",
-            phoenix_sigs::macos::text_fields(image).map(|fields| {
-               format!(
-                  "single {}, multi {}, {:x?}",
-                  at(fields.cx_new_single),
-                  at(fields.cx_new_multiline),
-                  fields.layout
-               )
-            }),
          );
          report(
             "img builders",

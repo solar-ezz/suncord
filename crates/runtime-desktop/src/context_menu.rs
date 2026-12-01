@@ -36,13 +36,15 @@ use phoenix_runtime::{
    WasmAction,
    WasmTab,
 };
-use phoenix_sigs::desktop::{
-   icon_names,
-   layout,
-};
-use phoenix_sigs::locate::menu::{
-   MenuLayout,
-   SubmenuLayout,
+use phoenix_sigs::{
+   desktop::{
+      icon_names,
+      layout,
+   },
+   locate::menu::{
+      MenuLayout,
+      SubmenuLayout,
+   },
 };
 
 use crate::{

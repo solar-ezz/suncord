@@ -30,11 +30,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_sigs::{
    Found,
-   desktop::{
-      self,
-      Gpui,
-      TextFields,
-   },
+   desktop::Gpui,
    index::{
       Index,
       Isa,
@@ -69,6 +65,10 @@ use phoenix_sigs::{
          self,
          DismissStack,
       },
+      fields::{
+         self,
+         TextFields,
+      },
       gpui,
       gpui_layout::{
          self,
@@ -83,10 +83,6 @@ use phoenix_sigs::{
          self,
          AvatarViewer,
       },
-      modal::{
-         self,
-         Modal,
-      },
       menu::{
          self,
          MessageMenu,
@@ -95,6 +91,10 @@ use phoenix_sigs::{
       message::{
          self,
          MessageRow,
+      },
+      modal::{
+         self,
+         Modal,
       },
       rail::{
          self,
@@ -235,9 +235,8 @@ pub static MODAL: Locator<Modal> = Locator::new("modal::modal", |ix| {
    let layout = GPUI_LAYOUTS.get(ix)?;
    modal::modal(ix, GPUI.get(ix)?.div_into_any, &layout.div)
 });
-pub static TEXT_FIELDS: Locator<TextFields> = Locator::new("desktop::text_fields", |ix| {
-   desktop::text_fields(ix.image())
-});
+pub static TEXT_FIELDS: Locator<TextFields> =
+   Locator::new("fields::text_fields", |ix| fields::text_fields(ix));
 pub static ANIMATION_FRAME: Locator<usize> =
    Locator::new("modal::animation_frame", |ix| modal::animation_frame(ix));
 pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
@@ -298,7 +297,6 @@ pub static MESSAGE_ROW: Locator<MessageRow> =
 pub fn prefetch(ix: &LazyIndex<'_>) {
    let locators: &[&dyn Prefetch] = &[
       &ACCESS_GATE,
-      #[cfg(x86_desktop)]
       &TEXT_FIELDS,
       &ANIMATION_FRAME,
       &MESSAGE_CONTEXT_MENU,

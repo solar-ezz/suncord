@@ -1,0 +1,836 @@
+//! Mana's `FieldState` and the hosted `TextInput` and `TextArea` built on it,
+//! which plugin modals use for URL entry and code editing.
+
+use std::collections::{
+   HashMap,
+   HashSet,
+};
+
+use iced_x86::{
+   Decoder,
+   DecoderOptions,
+   Mnemonic,
+   OpKind,
+   Register,
+};
+use phoenix_hook::arm64::Insn;
+
+use crate::{
+   Found,
+   desktop::layout,
+   index::{
+      Func,
+      Index,
+      Isa,
+      Native,
+      Op,
+      Reg,
+      Step,
+      Value,
+      flow::{
+         Val,
+         calls,
+         follow,
+         walk,
+      },
+   },
+   locate::clear_winner,
+   one,
+};
+
+const RICH_TEXT_STATE: &[u8] = b"mana_gpui::components::rich_text::state::RichTextState";
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct TextFields {
+   pub cx_new_single:       usize,
+   pub cx_new_multiline:    usize,
+   pub entity_map_get:      usize,
+   pub entity_downgrade:    usize,
+   pub weak_drop:           usize,
+   pub text_get:            usize,
+   pub set_value:           usize,
+   pub update_entity_dyn:   usize,
+   pub arc_drop_slow:       usize,
+   pub text_input_new:      usize,
+   pub text_input_into_any: usize,
+   pub text_area_new:       usize,
+   pub text_area_into_any:  usize,
+   pub layout:              FieldLayout,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct FieldLayout {
+   pub text_input_size:   usize,
+   pub text_input_entity: usize,
+   pub text_area_size:    usize,
+   pub text_area_entity:  usize,
+   /// `TextArea`'s `min_rows: Option<u8>`, `max_rows` 2 bytes on.
+   pub text_area_rows:    Option<usize>,
+   /// The two placeholder `Option<SharedString>`s in `FieldState`.
+   pub placeholders:      [usize; 2],
+   pub pending_value:     usize,
+   /// `App`'s `EntityMap`.
+   pub app_entities:      usize,
+   /// The `Weak` inside a `WeakEntity`, what `weak_drop` takes a pointer to.
+   pub weak_ptr:          usize,
+}
+
+#[derive(Clone, Copy)]
+struct CxNew {
+   func:             usize,
+   entity_clone:     usize,
+   entity_downgrade: usize,
+   weak_drop:        usize,
+   weak_ptr:         usize,
+}
+
+#[derive(Clone, Copy)]
+struct SetValue {
+   func:              usize,
+   pending_value:     usize,
+   arc_drop_slow:     usize,
+   update_entity_dyn: usize,
+}
+
+/// Every function naming `RichTextState` forms one set: `text_get` is the
+/// member most others call, and `set_value` the one calling
+/// `SharedString::from` and then `text_get`.
+pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
+   let (ctor_single, ctor_multi, inner, slots) = field_state_new(ix)?;
+   let single = cx_new(ix, ctor_single, inner, "cx.new(FieldState::new)")?;
+   let multi = cx_new(ix, ctor_multi, inner, "cx.new(FieldState::new_multiline)")?;
+   let helpers = |found: CxNew| (found.entity_clone, found.entity_downgrade, found.weak_drop);
+   if helpers(single) != helpers(multi) {
+      return Err("cx.new single/multiline helpers disagree".to_owned());
+   }
+
+   let mut rich = ix
+      .text(RICH_TEXT_STATE)
+      .into_iter()
+      .flat_map(|hit| ix.flat_loaders(hit..hit + 1))
+      .collect::<Vec<Func<'_>>>();
+   rich.sort_unstable_by_key(|func| func.start);
+   rich.dedup_by_key(|func| func.start);
+   let text_get = pick_text_get(ix, &rich)?;
+   let (app_entities, entity_map_get) =
+      entity_map_call(ix, text_get).ok_or("App entity map offset not found in text_get")?;
+   let set_value = pick_set_value(ix, &rich, text_get, entity_map_get)?;
+   let placeholders = slots
+      .into_iter()
+      .filter(|&slot| slot != set_value.pending_value)
+      .collect::<Vec<_>>();
+   let [first, second] = placeholders[..] else {
+      return Err("FieldState::new slots do not hold pending_value and two others".to_owned());
+   };
+
+   let (text_input_into_any, text_input_size) =
+      into_any(ix, b"mana_html::hosted::text_input::TextInput")?;
+   let (text_area_into_any, text_area_size) =
+      into_any(ix, b"mana_html::hosted::text_area::TextArea")?;
+   let hosted = hosted_news(ix, single.entity_clone);
+   let hosted_new = |size: usize, name: &str| {
+      let mut hits = hosted
+         .iter()
+         .filter(|&&(_, entity, extent)| {
+            extent <= size && size - extent < 8 && entity + 0x20 <= size
+         })
+         .map(|&(func, entity, _)| (func, entity))
+         .collect::<Vec<_>>();
+      hits.sort_unstable();
+      hits.dedup();
+      one(name, &hits)
+   };
+   let (text_input_new, text_input_entity) = hosted_new(text_input_size, "hosted TextInput::new")?;
+   let (text_area_new, text_area_entity) = hosted_new(text_area_size, "hosted TextArea::new")?;
+
+   // `TextArea::new` sets `min_rows` and `max_rows` to `None` as the one pair
+   // of zero byte stores 2 bytes apart.
+   let zeroed = ix
+      .func(text_area_new)?
+      .steps()
+      .iter()
+      .filter_map(|step| {
+         match step.op {
+            Op::Store {
+               value,
+               base,
+               offset,
+               size: 1,
+            } if base != ix.isa.sp()
+               && (value == Value::Imm(0) || ix.isa.zero().map(Value::Reg) == Some(value)) =>
+            {
+               usize::try_from(offset).ok()
+            },
+            _ => None,
+         }
+      })
+      .collect::<HashSet<usize>>();
+   let rows = zeroed
+      .iter()
+      .copied()
+      .filter(|&rows| zeroed.contains(&(rows + 2)) && rows + 4 <= text_area_size)
+      .collect::<Vec<_>>();
+
+   Ok(TextFields {
+      cx_new_single: single.func,
+      cx_new_multiline: multi.func,
+      entity_map_get,
+      entity_downgrade: single.entity_downgrade,
+      weak_drop: single.weak_drop,
+      text_get,
+      set_value: set_value.func,
+      update_entity_dyn: set_value.update_entity_dyn,
+      arc_drop_slow: set_value.arc_drop_slow,
+      text_input_new,
+      text_input_into_any,
+      text_area_new,
+      text_area_into_any,
+      layout: FieldLayout {
+         text_input_size,
+         text_input_entity,
+         text_area_size,
+         text_area_entity,
+         text_area_rows: (rows.len() == 1).then(|| rows[0]),
+         placeholders: [first, second],
+         pending_value: set_value.pending_value,
+         app_entities,
+         weak_ptr: single.weak_ptr,
+      },
+   })
+}
+
+/// `FieldState::new(out, a, b)` and `new_multiline`, thunks forwarding to
+/// `inner(out, multiline, a, b)`, that inner function, and the three
+/// `Option<SharedString>` slots it (or a callee holding its tail) last clears.
+fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
+   const THUNK: usize = 8;
+   let isa = ix.isa;
+   let (Some(flag), Some(a), Some(b), Some(from_a), Some(from_b)) = (
+      isa.arg(1),
+      isa.arg(2),
+      isa.arg(3),
+      isa.slot_arg(0),
+      isa.slot_arg(1),
+   ) else {
+      return Err("no FieldState::new argument registers".to_owned());
+   };
+   let thunk = |head: &[Step]| -> Option<(bool, usize)> {
+      let end = head
+         .iter()
+         .position(|step| matches!(step.op, Op::Call(_) | Op::Jump(_)))?;
+      let (Op::Call(target) | Op::Jump(target)) = head[end].op else {
+         return None;
+      };
+      let setup = &head[..end];
+      let moves = |dst: Reg, src: Reg| setup.iter().any(|step| step.op == Op::Move { dst, src });
+      let multiline = setup.iter().rev().find_map(|step| {
+         match step.op {
+            Op::Imm { reg, value } if reg == flag => Some(value),
+            _ => None,
+         }
+      });
+      match multiline {
+         Some(0) if moves(b, from_b) && moves(a, from_a) => Some((false, target)),
+         Some(1) if moves(b, from_b) && moves(a, from_a) => Some((true, target)),
+         _ => None,
+      }
+   };
+   let before_ret = |func: &Func<'_>| {
+      let mut steps = func.steps();
+      truncate_at_ret(&mut steps);
+      steps
+   };
+   let last3 = |func: &Func<'_>| -> Option<[usize; 3]> {
+      let stores = none_stores(ix, &before_ret(func));
+      let [
+         ..,
+         (base, first),
+         (second_base, second),
+         (third_base, third),
+      ] = stores[..]
+      else {
+         return None;
+      };
+      (base == second_base && base == third_base).then_some([first, second, third])
+   };
+   let slots = |inner: usize| -> Option<[usize; 3]> {
+      let func = ix.func(inner).ok()?;
+      last3(&func).or_else(|| {
+         before_ret(&func).iter().rev().find_map(|step| {
+            let Op::Call(callee) = step.op else {
+               return None;
+            };
+            last3(&ix.func(callee).ok()?)
+         })
+      })
+   };
+
+   let mut by_inner = HashMap::<usize, [Option<usize>; 2]>::new();
+   for func in ix.heads(THUNK, |head| thunk(head).is_some()) {
+      if let Some((multiline, inner)) = thunk(&func.head(THUNK)) {
+         by_inner.entry(inner).or_default()[usize::from(multiline)].get_or_insert(func.start);
+      }
+   }
+   let mut pairs = by_inner
+      .into_iter()
+      .filter_map(|(inner, pair)| {
+         let [Some(single), Some(multi)] = pair else {
+            return None;
+         };
+         Some((single, multi, inner, slots(inner)?))
+      })
+      .collect::<Vec<_>>();
+   pairs.sort_unstable();
+   one("FieldState::new thunks", &pairs)
+}
+
+/// `(base, offset)` of each `0xFF` byte store, an `Option<SharedString>`'s
+/// `None`, at a field off a register other than the stack pointer. A store
+/// through a register holding a field's address counts at that field, and
+/// one through any other pointer (unwind paths repeat them) at none.
+fn none_stores(ix: &Index<'_>, steps: &[Step]) -> Vec<(Reg, usize)> {
+   let sp = ix.isa.sp();
+   let mut fields = [None::<(Reg, isize)>; 32];
+   let mut found = Vec::new();
+   walk(ix.isa, steps, |_, step, regs| {
+      if let Op::Store {
+         value,
+         base,
+         offset,
+         size: 1,
+      } = step.op
+         && match value {
+            Value::Imm(imm) => imm == 0xFF,
+            Value::Reg(reg) => regs[usize::from(reg)] == Val::Imm(0xFF),
+         }
+      {
+         let at = match fields[usize::from(base)] {
+            Some((field_base, field)) => Some((field_base, field + offset)),
+            None if base != sp && offset != 0 => Some((base, offset)),
+            None => None,
+         };
+         if let Some((at_base, at)) = at
+            && let Ok(at) = usize::try_from(at)
+         {
+            found.push((at_base, at));
+         }
+      }
+      for (reg, field) in fields.iter_mut().enumerate() {
+         if step.writes & 1 << reg != 0
+            || field.is_some_and(|(base, _)| step.writes & 1 << base != 0)
+         {
+            *field = None;
+         }
+      }
+      if let Op::Offset { reg, base, offset } = step.op
+         && base != sp
+         && reg != base
+      {
+         fields[usize::from(reg)] = Some((base, offset));
+      }
+   });
+   found
+}
+
+/// The `cx.new(app, window)` builder calling `ctor` or `inner`. It bumps
+/// `app`'s pending updates as it opens, never reads a third argument (the
+/// runtime can't call closures capturing one), clones and downgrades the
+/// entity in the third and first calls before the constructor, and drops the
+/// weak handle right after. The one making the fewest calls sets no props.
+fn cx_new(ix: &Index<'_>, ctor: usize, inner: usize, name: &str) -> Found<CxNew> {
+   const HEAD: usize = 24;
+   // x86 builders run to 0x211 bytes before their first `ret`, arm64 ones are
+   // measured whole.
+   let most = if ix.isa == Isa::Aarch64 { 0x160 } else { 0x260 };
+   let (Some(app), Some(window), Some(third)) =
+      (ix.isa.slot_arg(0), ix.isa.slot_arg(1), ix.isa.slot_arg(2))
+   else {
+      return Err("no cx.new argument registers".to_owned());
+   };
+   let reads_third = |steps: &[Step]| {
+      steps
+         .iter()
+         .take_while(|step| {
+            step.writes & 1 << third == 0
+               && !(matches!(step.op, Op::Call(_)) && ix.isa.caller_saved() & 1 << third != 0)
+         })
+         .any(|step| {
+            match step.op {
+               Op::Move { src, .. } => src == third,
+               Op::Offset { base, .. } | Op::Load { base, .. } | Op::LoadPair { base, .. } => {
+                  base == third
+               },
+               Op::Store { value, base, .. } => base == third || value == Value::Reg(third),
+               Op::StorePair { values, base, .. } => base == third || values.contains(&third),
+               _ => false,
+            }
+         })
+   };
+   let mut found = ix
+      .func(ctor)?
+      .flat_callers()
+      .iter()
+      .filter_map(|func| {
+         let end = if ix.isa == Isa::Aarch64 {
+            func.end
+         } else {
+            func
+               .steps()
+               .iter()
+               .find(|step| step.op == Op::Ret)
+               .map_or(func.end, |ret| ret.at + usize::from(ret.len))
+         };
+         if end - func.start > most {
+            return None;
+         }
+         let mut steps = func.flat_steps();
+         truncate_at_ret(&mut steps);
+         let head = &steps[..steps.len().min(HEAD)];
+         let keeps_window = head
+            .iter()
+            .any(|step| matches!(step.op, Op::Move { src, .. } if src == window));
+         if !keeps_window || !bumps(ix, head, app) || reads_third(&steps) {
+            return None;
+         }
+         let calls = steps
+            .iter()
+            .filter_map(|step| {
+               match step.op {
+                  Op::Call(target) => Some(target),
+                  Op::Jump(target) if !(func.start..func.end).contains(&target) => Some(target),
+                  _ => None,
+               }
+            })
+            .collect::<Vec<_>>();
+         let at = calls
+            .iter()
+            .position(|&callee| callee == ctor || callee == inner)?;
+         let entity_downgrade = calls[at.checked_sub(1)?];
+         Some((calls.len(), CxNew {
+            func: func.start,
+            entity_clone: calls[at.checked_sub(3)?],
+            entity_downgrade,
+            weak_drop: *calls.get(at + 1)?,
+            weak_ptr: weak_offset(ix, entity_downgrade)?,
+         }))
+      })
+      .collect::<Vec<_>>();
+   found.sort_unstable_by_key(|&(calls, found)| (calls, found.func));
+   found
+      .first()
+      .map(|&(_, found)| found)
+      .ok_or_else(|| format!("{name} not found"))
+}
+
+/// Whether `steps`, or the small function their first call reaches (Linux
+/// arm64), add one to a counter at `[app + 0x100..]`: x86's `inc qword ptr`,
+/// or a load, add and store back.
+fn bumps(ix: &Index<'_>, steps: &[Step], app: Reg) -> bool {
+   const COUNTER: isize = 0x100;
+   let increments = |steps: &[Step]| {
+      steps.iter().enumerate().any(|(at, step)| {
+         if matches!(step.native, Native::X86(Mnemonic::Inc)) {
+            return x86_memory(ix, step)
+               .is_some_and(|(base, offset, size)| base == app && offset >= COUNTER && size == 8);
+         }
+         let Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } = step.op
+         else {
+            return false;
+         };
+         let rest = &steps[at + 1..];
+         let Some(add) = rest
+            .iter()
+            .take(6)
+            .position(|next| next.writes & 1 << reg != 0)
+         else {
+            return false;
+         };
+         let store = Op::Store {
+            value: Value::Reg(reg),
+            base: app,
+            offset,
+            size: 8,
+         };
+         base == app
+            && offset >= COUNTER
+            && rest[add].op
+               == (Op::Offset {
+                  reg,
+                  base: reg,
+                  offset: 1,
+               })
+            && rest.get(add + 1).map(|next| next.op) == Some(store)
+            && !rest[..add].iter().any(|next| next.writes & 1 << app != 0)
+      })
+   };
+   increments(steps)
+      || steps
+         .iter()
+         .find_map(callee)
+         .and_then(|target| ix.func(target).ok())
+         .is_some_and(|callee| callee.size() <= 12 * 4 && increments(&callee.steps()))
+}
+
+/// The `Weak` offset `entity_downgrade` loads off its argument and compares
+/// with the dangling `usize::MAX` before bumping the weak count.
+fn weak_offset(ix: &Index<'_>, entity_downgrade: usize) -> Option<usize> {
+   const HEAD: usize = 8;
+   const CHECK: usize = 5;
+   let entity = ix.isa.slot_arg(0)?;
+   let head = ix.func(entity_downgrade).ok()?.head(HEAD + CHECK);
+   head.iter().take(HEAD).enumerate().find_map(|(at, step)| {
+      let Op::Load {
+         reg,
+         base,
+         offset,
+         size: 8,
+      } = step.op
+      else {
+         return None;
+      };
+      let checked = head[at + 1..]
+         .iter()
+         .take(CHECK)
+         .take_while(|next| next.writes & 1 << reg == 0)
+         .any(|next| {
+            match (next.op, next.native) {
+               (Op::Cmp { reg: tested, value }, _) => tested == reg && value == u64::MAX,
+               // `cmn x, #1`, which has no `Op` of its own.
+               (_, Native::Arm64(Insn::Other(word))) => {
+                  word & 0xFFFF_FC1F == 0xB100_041F && (word >> 5) & 31 == u32::from(reg)
+               },
+               _ => false,
+            }
+         });
+      let weak = usize::try_from(offset).ok()?;
+      (base == entity && checked && weak + 8 <= layout::ENTITY).then_some(weak)
+   })
+}
+
+/// The member of `rich` that at least three, and twice as many as the
+/// runner-up, other members call, among those opening like `text_get`.
+fn pick_text_get(ix: &Index<'_>, rich: &[Func<'_>]) -> Found<usize> {
+   let members = rich
+      .iter()
+      .map(|func| func.start)
+      .collect::<HashSet<usize>>();
+   let mut caller_counts = HashMap::<usize, usize>::new();
+   for func in rich {
+      let mut seen = HashSet::new();
+      for callee in func.calls() {
+         if callee != func.start
+            && members.contains(&callee)
+            && seen.insert(callee)
+            && entity_map_call(ix, callee).is_some()
+         {
+            *caller_counts.entry(callee).or_default() += 1;
+         }
+      }
+   }
+   let ranked = caller_counts
+      .into_iter()
+      .filter(|&(_, count)| count >= 3)
+      .map(|(func, count)| (count, func));
+   clear_winner("FieldState text_get", ranked, 2)
+}
+
+/// `(entities, EntityMap::get)` when `func` opens like `text_get(out, field,
+/// app)`: it keeps the return slot in a callee-saved register and calls
+/// `EntityMap::get(app + entities, id)` next.
+fn entity_map_call(ix: &Index<'_>, func: usize) -> Option<(usize, usize)> {
+   const HEAD: usize = 16;
+   const CALL: usize = 4;
+   let isa = ix.isa;
+   let (map, id, app, slot) = (isa.arg(0)?, isa.arg(1)?, isa.slot_arg(1)?, isa.slot()?);
+   let steps = ix.func(func).ok()?.flat_steps();
+   let head = &steps[..steps.len().min(HEAD)];
+   let keeps_slot = head.iter().any(|step| {
+      matches!(step.op, Op::Move { dst, src } if src == slot && isa.caller_saved() & 1 << dst == 0)
+   });
+   head.iter().enumerate().find_map(|(at, step)| {
+      let Op::Offset { reg, base, offset } = step.op else {
+         return None;
+      };
+      let entities = usize::try_from(offset).ok().filter(|&at| at < 0x100)?;
+      let args = &head[at + 1..head.len().min(at + 1 + CALL)];
+      let call = args
+         .iter()
+         .position(|next| matches!(next.op, Op::Call(_)) || next.writes & 1 << map != 0)?;
+      let sets_id = args[..call]
+         .iter()
+         .any(|next| matches!(next.op, Op::Move { dst, .. } if dst == id));
+      match args[call].op {
+         Op::Call(target) if keeps_slot && sets_id && reg == map && base == app => {
+            Some((entities, target))
+         },
+         _ => None,
+      }
+   })
+}
+
+/// The member of `rich` whose calls start `[SharedString::from, text_get]`,
+/// that clears one `Option<SharedString>` and updates the `RichTextState`
+/// entity by type name, its length in the fourth argument. Its
+/// `Arc<str>::drop_slow` follows a count release (x86 `lock dec`, the arm64
+/// acquire fence after it), or ends the tail jumps of an outlined drop.
+fn pick_set_value(
+   ix: &Index<'_>,
+   rich: &[Func<'_>],
+   text_get: usize,
+   entity_map_get: usize,
+) -> Found<SetValue> {
+   let name_len = ix.isa.arg(3).ok_or("no fourth argument register")?;
+   let text_get_calls = ix.func(text_get)?.calls();
+   let releases = |step: &Step| {
+      match step.native {
+         Native::X86(_) => matches!(step.op, Op::Atomic { .. }),
+         Native::Arm64(insn) => insn == Insn::Other(0xD503_39BF),
+         Native::Thumb(_) => false,
+      }
+   };
+   let tail = |func: usize| -> Option<(Vec<Step>, usize)> {
+      let func = ix.func(func).ok().filter(|func| func.size() <= 0x20)?;
+      let steps = func.steps();
+      let target = steps.iter().find_map(|step| {
+         match step.op {
+            Op::Jump(target) if !(func.start..func.end).contains(&target) => Some(target),
+            _ => None,
+         }
+      })?;
+      Some((steps, target))
+   };
+   let outlined_drop = |drop: usize| {
+      let (steps, target) = tail(tail(drop)?.1)?;
+      steps.iter().any(releases).then_some(target)
+   };
+   let mut found = Vec::new();
+   for func in rich {
+      let calls = func.calls();
+      if calls.len() < 4
+         || calls[0] == entity_map_get
+         || calls[1] != text_get
+         || !text_get_calls.contains(&calls[0])
+      {
+         continue;
+      }
+      let steps = func.flat_steps();
+      let mut cleared = none_stores(ix, &steps);
+      cleared.sort_unstable();
+      cleared.dedup();
+      let [(_, pending_value)] = cleared[..] else {
+         continue;
+      };
+      let mut update = None;
+      walk(ix.isa, &steps, |_, step, regs| {
+         if let Op::Call(target) = step.op
+            && regs[usize::from(name_len)] == Val::Imm(RICH_TEXT_STATE.len() as u64)
+         {
+            update.get_or_insert(target);
+         }
+      });
+      let inline = steps.iter().enumerate().find_map(|(at, step)| {
+         if !releases(step) {
+            return None;
+         }
+         steps[at + 1..].iter().take(5).find_map(callee)
+      });
+      let arc_drop_slow = inline.or_else(|| calls.iter().find_map(|&callee| outlined_drop(callee)));
+      if let (Some(update_entity_dyn), Some(arc_drop_slow)) = (update, arc_drop_slow) {
+         found.push((inline.is_none(), SetValue {
+            func: func.start,
+            pending_value,
+            arc_drop_slow,
+            update_entity_dyn,
+         }));
+      }
+   }
+   // ELF can keep two copies from different codegen units, one with its drops
+   // outlined, each calling its own `Arc<str>::drop_slow`.
+   found.sort_by_key(|&(outlined, _)| outlined);
+   let &(_, first) = found
+      .first()
+      .ok_or("FieldState::set_value matched 0 functions")?;
+   if found
+      .iter()
+      .any(|(_, other)| other.update_entity_dyn != first.update_entity_dyn)
+   {
+      return Err(format!(
+         "FieldState::set_value matched {} functions that disagree",
+         found.len()
+      ));
+   }
+   Ok(first)
+}
+
+/// `<T as IntoElement>::into_any_element`, the one small loader of the name
+/// `T` that copies `T` once (its size in the third argument right before a
+/// `memcpy` call, through the GOT on Linux), and that size.
+fn into_any(ix: &Index<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
+   let len = ix.isa.arg(2).ok_or("no third argument register")?;
+   let mut found = ix
+      .text(type_name)
+      .into_iter()
+      .flat_map(|hit| ix.loaders(hit..hit + 1))
+      .filter(|func| func.size() <= 0x100)
+      .filter_map(|func| {
+         let steps = func.steps();
+         let mut sizes = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(at, step)| {
+               let Op::Imm { reg, value } = step.op else {
+                  return None;
+               };
+               let size = usize::try_from(value).ok()?;
+               let copies = steps[at + 1..].iter().take(2).any(calls);
+               (reg == len && copies && (0x40..0x2000).contains(&size)).then_some(size)
+            })
+            .collect::<Vec<_>>();
+         sizes.sort_unstable();
+         sizes.dedup();
+         (sizes.len() == 1).then(|| (func.start, sizes[0]))
+      })
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   let label = std::str::from_utf8(type_name).unwrap_or("into_any");
+   let (func, size) = one(label, &found)?;
+   if size > layout::SCRATCH_CAP {
+      return Err(format!(
+         "{label} is {size:#x} bytes, the runtime reserves {:#x}",
+         layout::SCRATCH_CAP
+      ));
+   }
+   Ok((func, size))
+}
+
+/// `(func, entity, extent)` for each small function that opens by cloning an
+/// entity into its return slot, straight to `slot + entity` or through a
+/// stack temporary that vector stores move in. `extent` is how far its
+/// stores through the slot reach.
+fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)> {
+   const SETUP: usize = 3;
+   let (Some(slot), sp) = (ix.isa.slot(), ix.isa.sp()) else {
+      return Vec::new();
+   };
+   let vector_store = |step: &Step| -> Option<(Reg, isize, usize)> {
+      match step.native {
+         Native::X86(Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa) => {
+            x86_memory(ix, step)
+         },
+         // `stp q, q, [base, #imm]` and `str q, [base, #imm]`.
+         Native::Arm64(Insn::Other(word)) => {
+            let base = Reg::try_from((word >> 5) & 31).ok()?;
+            if word & 0xFFC0_0000 == 0xAD00_0000 {
+               let imm = isize::try_from((((word >> 15) & 0x7F) << 25).cast_signed() >> 25).ok()?;
+               Some((base, imm * 16, 32))
+            } else if word & 0xFFC0_0000 == 0x3D80_0000 {
+               Some((base, isize::try_from((word >> 10) & 0xFFF).ok()? * 16, 16))
+            } else {
+               None
+            }
+         },
+         _ => None,
+      }
+   };
+   ix.call_sites(entity_clone)
+      .into_iter()
+      .filter_map(|site| {
+         let func = ix.function(site)?;
+         if site - func.start > 0x20 || func.size() > 80 * 4 {
+            return None;
+         }
+         let mut steps = func.steps();
+         truncate_at_ret(&mut steps);
+         let at = steps.iter().position(|step| step.at == site)?;
+         let mut held = Vec::with_capacity(steps.len());
+         follow(ix.isa, &steps, slot, |_, holds| {
+            held.push(
+               (0..32)
+                  .filter(|&reg| holds(reg))
+                  .fold(0_u32, |bits, reg| bits | 1 << reg),
+            );
+         });
+         let into = steps[at.saturating_sub(SETUP)..at]
+            .iter()
+            .rev()
+            .find_map(|step| {
+               match step.op {
+                  Op::Offset { reg, base, offset } if reg == slot => Some((base, offset)),
+                  Op::Move { dst, src } if dst == slot => Some((src, 0)),
+                  _ => None,
+               }
+            })?;
+         let entity = match into {
+            (base, offset) if base == slot => usize::try_from(offset).ok()?,
+            (base, _) if base == sp => {
+               let mut moves = (at + 1..steps.len()).filter_map(|index| {
+                  let (base, offset, _) = vector_store(&steps[index])?;
+                  (held[index] & 1 << base != 0).then_some(offset)
+               });
+               let first = moves.next()?;
+               let lower = moves
+                  .next()
+                  .filter(|&next| next + 16 == first)
+                  .unwrap_or(first);
+               usize::try_from(lower).ok()?
+            },
+            _ => return None,
+         };
+         let extent = steps
+            .iter()
+            .zip(&held)
+            .filter_map(|(step, &held)| {
+               let (base, offset, size) = match step.op {
+                  Op::Store {
+                     base, offset, size, ..
+                  } => (base, offset, usize::from(size)),
+                  Op::StorePair {
+                     base, offset, size, ..
+                  } => (base, offset, 2 * usize::from(size)),
+                  _ => vector_store(step)?,
+               };
+               let end = usize::try_from(offset).ok()? + size;
+               (held & 1 << base != 0).then_some(end)
+            })
+            .max()?;
+         Some((func.start, entity, extent))
+      })
+      .collect()
+}
+
+/// `(base, offset, size)` of an x86 instruction's memory destination.
+fn x86_memory(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, usize)> {
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+   let base = insn.memory_base().full_register();
+   if insn.op0_kind() != OpKind::Memory || insn.memory_index() != Register::None || !base.is_gpr64()
+   {
+      return None;
+   }
+   Some((
+      Reg::try_from(base.number()).ok()?,
+      isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
+      insn.memory_size().size(),
+   ))
+}
+
+const fn callee(step: &Step) -> Option<usize> {
+   if let Op::Call(target) = step.op {
+      Some(target)
+   } else {
+      None
+   }
+}
+
+/// Drops the steps from the first `ret` on, past which ELF keeps landing pads.
+fn truncate_at_ret(steps: &mut Vec<Step>) {
+   if let Some(ret) = steps.iter().position(|step| step.op == Op::Ret) {
+      steps.truncate(ret);
+   }
+}

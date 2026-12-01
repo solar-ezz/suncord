@@ -20,6 +20,8 @@ pub mod counts;
 #[cfg(desktop_locators)]
 pub mod dismiss_stack;
 #[cfg(desktop_locators)]
+pub mod fields;
+#[cfg(desktop_locators)]
 pub mod forward;
 #[cfg(desktop_locators)]
 pub mod header;
@@ -370,6 +372,25 @@ pub const LOCATORS: &[Locator] = &[
       name:     "composer gift",
       families: DESKTOP,
       run:      |ix| composer::composer_gift(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "native text fields",
+      families: DESKTOP,
+      run:      |ix| {
+         fields::text_fields(ix).map(|found| {
+            format!(
+               "single={:#x}, multi={:#x}, ti={:#x}, ta={:#x}, get={:#x}, set={:#x} {:x?}",
+               found.cx_new_single,
+               found.cx_new_multiline,
+               found.text_input_new,
+               found.text_area_new,
+               found.text_get,
+               found.set_value,
+               found.layout,
+            )
+         })
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
@@ -1574,4 +1595,28 @@ pub fn opening_hookable(image: &Image<'_>, func: usize, end: usize) -> Found<()>
       ));
    }
    Ok(())
+}
+
+/// The top `(count, value)` if it beats the runner-up `margin` times over.
+#[cfg(desktop_locators)]
+pub(crate) fn clear_winner(
+   what: &str,
+   counts: impl IntoIterator<Item = (usize, usize)>,
+   margin: usize,
+) -> Found<usize> {
+   let mut ranked = counts.into_iter().collect::<Vec<_>>();
+   ranked.sort_unstable_by(|a, b| b.cmp(a));
+   match ranked[..] {
+      [(top, value), ref rest @ ..]
+         if rest.first().is_none_or(|&(next, _)| top >= margin * next) =>
+      {
+         Ok(value)
+      },
+      _ => {
+         Err(format!(
+            "{what} is ambiguous ({:x?})",
+            &ranked[..ranked.len().min(4)]
+         ))
+      },
+   }
 }
