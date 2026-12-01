@@ -58,16 +58,23 @@ use phoenix_runtime::{
 };
 use phoenix_sigs::{
    desktop::{
-      Dismiss,
       FieldLayout,
-      ModalLayout,
       ScaleFadeLayout,
       layout,
    },
-   locate::settings,
+   locate::{
+      modal::{
+         Dismiss,
+         ModalLayout,
+      },
+      settings,
+   },
 };
 #[cfg(arm64_desktop)]
-use phoenix_sigs::locate::gpui_layout::DivLayout;
+use phoenix_sigs::locate::{
+   gpui_layout::DivLayout,
+   modal,
+};
 
 use crate::{
    gpui::{
@@ -1987,10 +1994,8 @@ fn set_dismiss(found: &Dismiss, interactivity: usize) {
 /// Fallback on macOS if native modal resolution fails: still resolve
 /// `mouse_down` so `rowDoubleTap` keeps working.
 #[cfg(arm64_desktop)]
-fn install_mouse_down_fallback(image: &Image<'static>, div: &DivLayout) {
-   match crate::located::get("macos::mouse_down", || {
-      phoenix_sigs::macos::mouse_down(image, div)
-   }) {
+fn install_mouse_down_fallback(ix: &LazyIndex<'_>, div: &DivLayout) {
+   match crate::located::get("modal::dismiss", || modal::dismiss(ix, div)) {
       Ok(found) => {
          set_dismiss(&found, div.interactivity);
          log::info!("desktop mouse_down: resolved {found:x?}");
@@ -2003,7 +2008,7 @@ fn install_mouse_down_fallback(image: &Image<'static>, div: &DivLayout) {
 /// window root render, then hooks `WindowRoot::render`.
 #[expect(clippy::too_many_lines, reason = "one symbol table per located group")]
 pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
-   let (Some(div_into_any), Some(gpui_layout)) = (gpui::div_into_any_addr(), gpui::layout()) else {
+   let (Some(_), Some(gpui_layout)) = (gpui::div_into_any_addr(), gpui::layout()) else {
       log::warn!("desktop modal: GPUI builders unavailable, skipping");
       return;
    };
@@ -2011,19 +2016,13 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       log::warn!("desktop modal: Div::child(AnyElement) unavailable, skipping");
       return;
    }
-   let located = if crate::X86_CODE {
-      crate::located::MODAL.get(ix)
-   } else {
-      crate::located::get("macos::modal", || {
-         phoenix_sigs::macos::modal(image, div_into_any, &gpui_layout.div)
-      })
-   };
+   let located = crate::located::MODAL.get(ix);
    let found = match located {
       Ok(m) => m,
       Err(err) => {
          log::warn!("desktop modal: {err}, native modals disabled");
          #[cfg(arm64_desktop)]
-         install_mouse_down_fallback(image, &gpui_layout.div);
+         install_mouse_down_fallback(ix, &gpui_layout.div);
          return;
       },
    };

@@ -2,6 +2,7 @@
 
 use std::collections::{
    BTreeSet,
+   HashMap,
    HashSet,
    VecDeque,
 };
@@ -15,18 +16,699 @@ use phoenix_hook::arm64::Insn;
 
 use crate::{
    Found,
+   desktop::layout,
    index::{
+      Func,
       Index,
+      Isa,
       Native,
       Op,
+      Reg,
       Step,
+      Value,
       flow::{
+         self,
          Val,
          walk,
       },
    },
+   locate::gpui_layout::DivLayout,
    one,
 };
+
+const MODAL_TYPE: &[u8] = b"mana_html::hosted::modal::Modal";
+const BUTTON_TYPE: &[u8] = b"mana_gpui::components::button::Button";
+
+/// What the native modal overlay builds and hooks.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Modal {
+   pub overlay_render:      usize,
+   pub vec_push_any:        usize,
+   pub modal_new:           usize,
+   pub modal_into_any:      usize,
+   pub modal_child_div:     usize,
+   pub modal_footer_button: usize,
+   pub div_id:              usize,
+   pub dismiss:             Dismiss,
+   pub layout:              ModalLayout,
+}
+
+/// `mana_html::hosted::modal::Modal`.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct ModalLayout {
+   pub size:     usize,
+   /// `Vec<AnyElement>` of body children and of footer buttons.
+   pub children: usize,
+   pub footer:   usize,
+   /// `Option<SharedString>`.
+   pub subtitle: usize,
+   /// `Option<Rc<dyn Fn(&mut Window, &mut App)>>`.
+   pub on_close: usize,
+   /// The `ModalSize` byte.
+   pub scale:    usize,
+}
+
+/// What the overlay `backdrop` uses to close on a press outside the dialog.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Dismiss {
+   /// `Interactivity` offset of the mouse-down listener `Vec`.
+   pub mouse_down_listeners: usize,
+   /// `Vec<Box<dyn ..>>::push(vec, data, vtable)`.
+   pub listener_push:        usize,
+   /// `Hitbox::is_hovered(&Hitbox, &Window) -> bool`.
+   pub hitbox_is_hovered:    usize,
+   /// `App` offset of `propagate_event`.
+   pub propagate_event:      usize,
+}
+
+/// Locates [`Modal`].
+pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Modal> {
+   let modal_new = modal_new(ix)?;
+   let (modal_into_any, size) = into_any(ix, MODAL_TYPE)?;
+   let (button_into_any, _) = into_any(ix, BUTTON_TYPE)?;
+   let footers = pushers(ix, button_into_any, size);
+   let (modal_footer_button, vec_push_any, footer) = one("Modal::footer_button", &footers)?;
+   let children = pushers(ix, div_into_any, size)
+      .into_iter()
+      .filter(|&(func, push, vec)| {
+         func != modal_footer_button && push == vec_push_any && vec != footer
+      })
+      .map(|(func, _, vec)| (func, vec))
+      .collect::<Vec<_>>();
+   let (modal_child_div, children) = one("Modal::child<Div>", &children)?;
+   let setters = ix
+      .func(modal_new)?
+      .callers()
+      .into_iter()
+      .flat_map(|caller| caller.calls())
+      .filter(|&setter| setter != modal_new)
+      .collect::<BTreeSet<_>>()
+      .into_iter()
+      .filter_map(|setter| ix.func(setter).ok())
+      .filter(|func| func.size() <= 0x180 && copies(ix.isa, &func.flat_steps(), size))
+      .collect::<Vec<_>>();
+   Ok(Modal {
+      overlay_render: overlay_render(ix)?.start,
+      vec_push_any,
+      modal_new,
+      modal_into_any,
+      modal_child_div,
+      modal_footer_button,
+      div_id: div_id(ix)?,
+      dismiss: dismiss(ix, div)?,
+      layout: ModalLayout {
+         size,
+         children,
+         footer,
+         subtitle: subtitle(ix, &setters, size)?,
+         on_close: on_close(ix, &setters, size)?,
+         scale: scale(ix, modal_new, size)?,
+      },
+   })
+}
+
+/// [`Dismiss`] from the overlay's `backdrop`, or where arm64 outlines that
+/// listener past recognizing, from the `on_mouse_down` most often called
+/// right after `Div::interactivity`.
+pub fn dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Dismiss> {
+   overlay_render(ix)
+      .and_then(|render| backdrop_dismiss(ix, &render, div))
+      .or_else(|err| interactivity_dismiss(ix, div)?.ok_or(err))
+}
+
+/// Votes by listener `Vec` over the `on_mouse_down` called right after each
+/// call of the out-of-line `Div::interactivity`, which panics on a cleared
+/// arena. `None` where no build of the accessor stands alone.
+fn interactivity_dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Option<Dismiss>> {
+   const ARENA_PANIC: &[u8] = b"attempted to dereference an ArenaRef after its Arena was cleared";
+   const AFTER: usize = 5;
+   let first = ix.isa.arg(0).ok_or("no argument registers")?;
+   let reads = |pair: &[Step]| {
+      matches!(pair[0].op, Op::Load { reg, base, offset, size: 8 }
+         if reg == ix.isa.ret()
+            && base == first
+            && usize::try_from(offset) == Ok(div.interactivity))
+         && pair[1].op == Op::Ret
+   };
+   let accessors = ix
+      .text(ARENA_PANIC)
+      .into_iter()
+      .flat_map(|hit| ix.loaders(hit..hit + 1))
+      .filter(|func| {
+         let steps = func.steps();
+         steps.len() <= 24 && steps.windows(2).any(reads)
+      })
+      .map(|func| func.start)
+      .collect::<BTreeSet<_>>();
+   let mut by_vec = Vec::<(usize, Dismiss)>::new();
+   for site in accessors
+      .into_iter()
+      .flat_map(|accessor| ix.call_sites(accessor))
+   {
+      let Some(parent) = ix.function(site) else {
+         continue;
+      };
+      let steps = parent.steps();
+      let Some(found) = steps
+         .iter()
+         .skip_while(|step| step.at != site)
+         .skip(1)
+         .take(AFTER)
+         .find_map(|step| {
+            match step.op {
+               Op::Call(callee) => Some(callee),
+               _ => None,
+            }
+         })
+         .and_then(|callee| ix.func(callee).ok())
+         .filter(|func| func.steps().len() <= 24)
+         .and_then(|func| on_mouse_down(ix, &func, div.interactivity_size))
+      else {
+         continue;
+      };
+      match by_vec
+         .iter_mut()
+         .find(|(_, seen)| seen.mouse_down_listeners == found.mouse_down_listeners)
+      {
+         Some((count, _)) => *count += 1,
+         None => by_vec.push((1, found)),
+      }
+   }
+   by_vec.sort_by_key(|&(count, _)| std::cmp::Reverse(count));
+   let Some(&(top, best)) = by_vec.first() else {
+      return Ok(None);
+   };
+   if by_vec.iter().any(|(_, found)| {
+      found.hitbox_is_hovered != best.hitbox_is_hovered
+         || found.propagate_event != best.propagate_event
+   }) {
+      return Err(format!("on_mouse_down helpers disagree: {by_vec:x?}"));
+   }
+   if by_vec.get(1).is_some_and(|&(next, _)| top < 3 * next) {
+      return Err(format!("on_mouse_down is ambiguous: {by_vec:x?}"));
+   }
+   Ok(Some(best))
+}
+
+/// `Workspace::render_overlays`, the one loader of `nav-overlay-popout-layer`.
+fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
+   let text = one(
+      "nav-overlay-popout-layer",
+      &ix.text(b"nav-overlay-popout-layer"),
+   )?;
+   ix.loaders(text..text + 1).one("Workspace::render_overlays")
+}
+
+/// `Modal::new` shares `mana-modal` with the large `Modal::render`. ELF
+/// builds keep a copy per codegen unit, so the most called one wins.
+fn modal_new(ix: &Index<'_>) -> Found<usize> {
+   const ID: &[u8] = b"mana-modal";
+   let mut ranked = BTreeSet::new();
+   for hit in ix.text(ID) {
+      if ix.image.read(hit + ID.len(), 1) == Some(b"-") {
+         continue;
+      }
+      let loaders = ix.loaders(hit..hit + 1);
+      if loaders.iter().any(|func| func.size() > 0x4000) {
+         ranked.extend(
+            loaders
+               .iter()
+               .filter(|func| func.size() <= 0x800)
+               .map(|func| (ix.call_sites(func.start).len(), func.start)),
+         );
+      }
+   }
+   clear_winner("Modal::new", ranked, 4)
+}
+
+/// Whether `steps` set a block copy's length to `size`: `memcpy`'s third
+/// argument, or `rcx` of x86-64's `rep movsb`.
+fn copies(isa: Isa, steps: &[Step], size: usize) -> bool {
+   let movsb = matches!(isa, Isa::X86_64 { .. }).then_some(1);
+   steps.iter().any(|step| {
+      matches!(step.op, Op::Imm { reg, value }
+         if (Some(reg) == isa.arg(2) || Some(reg) == movsb) && usize::try_from(value) == Ok(size))
+   })
+}
+
+/// `<T as IntoElement>::into_any_element`, the one small loader of the type
+/// name that copies `T` once, and `T`'s size.
+fn into_any(ix: &Index<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
+   let label = std::str::from_utf8(type_name).unwrap_or("into_any");
+   let length = ix.isa.arg(2).ok_or("no argument registers")?;
+   let mut found = Vec::new();
+   for func in ix
+      .text(type_name)
+      .into_iter()
+      .flat_map(|hit| ix.loaders(hit..hit + 1))
+   {
+      if func.size() >= 0x100 || found.iter().any(|&(start, _)| start == func.start) {
+         continue;
+      }
+      let sizes = func
+         .flat_steps()
+         .iter()
+         .filter_map(|step| {
+            match step.op {
+               Op::Imm { reg, value } if reg == length => usize::try_from(value).ok(),
+               _ => None,
+            }
+         })
+         .filter(|size| (0x40..0x2000).contains(size))
+         .collect::<Vec<_>>();
+      if let [size] = sizes[..] {
+         found.push((func.start, size));
+      }
+   }
+   let (func, size) = one(label, &found)?;
+   if size > layout::SCRATCH_CAP {
+      return Err(format!(
+         "{label} is {size:#x} bytes, the runtime reserves {:#x}",
+         layout::SCRATCH_CAP
+      ));
+   }
+   Ok((func, size))
+}
+
+/// `(func, push, vec)` for each small `Modal` builder that calls
+/// `push(&mut modal.vec, &element)` on an element `element_into_any` erases.
+fn pushers(ix: &Index<'_>, element_into_any: usize, size: usize) -> Vec<(usize, usize, usize)> {
+   let (Some(vec_arg), Some(element_arg)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return Vec::new();
+   };
+   let mut entries = vec![element_into_any];
+   // ELF arm64 places a veneer, `b Div::into_any`, before it.
+   if let Ok(func) = ix.func(element_into_any)
+      && let [step] = func.steps()[..]
+      && let Op::Jump(target) = step.op
+   {
+      entries.push(target);
+   }
+   entries
+      .iter()
+      .filter_map(|&entry| ix.func(entry).ok())
+      .flat_map(|entry| entry.flat_callers())
+      .filter(|func| func.size() <= 0x180)
+      .filter_map(|func| {
+         let steps = func.flat_steps();
+         if !copies(ix.isa, &steps, size) {
+            return None;
+         }
+         let mut push = None;
+         walk(ix.isa, &steps, |index, step, regs| {
+            let (Op::Call(target) | Op::Jump(target)) = step.op else {
+               return;
+            };
+            if push.is_some() || !matches!(regs[usize::from(element_arg)], Val::Stack(_)) {
+               return;
+            }
+            let vec = steps[..index]
+               .iter()
+               .rev()
+               .take(6)
+               .find(|before| before.writes & 1 << vec_arg != 0)
+               .and_then(|before| {
+                  match before.op {
+                     Op::Offset { reg, base, offset }
+                        if reg == vec_arg
+                           && base != ix.isa.sp()
+                           && !matches!(regs[usize::from(base)], Val::Stack(_)) =>
+                     {
+                        usize::try_from(offset)
+                           .ok()
+                           .filter(|vec| (1..0x100).contains(vec))
+                     },
+                     _ => None,
+                  }
+               });
+            push = vec.map(|vec| (func.start, target, vec));
+         });
+         push
+      })
+      .collect::<BTreeSet<_>>()
+      .into_iter()
+      .collect()
+}
+
+/// `Div::id(out, div, id, len)`, called with `game-server-shop-carousel`.
+fn div_id(ix: &Index<'_>) -> Found<usize> {
+   const ID: &[u8] = b"game-server-shop-carousel";
+   let (Some(id_arg), Some(len_arg)) = (ix.isa.slot_arg(1), ix.isa.slot_arg(2)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let mut calls = BTreeSet::new();
+   for hit in ix.text(ID) {
+      for func in ix.loaders(hit..hit + 1) {
+         walk(ix.isa, &func.flat_steps(), |_, step, regs| {
+            if let Op::Call(callee) = step.op
+               && regs[usize::from(id_arg)] == Val::Addr(hit)
+               && regs[usize::from(len_arg)] == Val::Imm(ID.len() as u64)
+            {
+               calls.insert(callee);
+            }
+         });
+      }
+   }
+   let div_id = one(
+      "Div::id call with the carousel id",
+      &calls.into_iter().collect::<Vec<_>>(),
+   )?;
+   let checks_none = ix.func(div_id)?.steps().iter().any(|step| {
+      matches!(
+         step.op,
+         Op::Cmp { value: 0xFF, .. }
+            | Op::CmpMem {
+               value: 0xFF,
+               size: 1,
+               ..
+            }
+      )
+   });
+   if !checks_none {
+      return Err("Div::id element_id check failed".to_owned());
+   }
+   Ok(div_id)
+}
+
+/// `Modal::subtitle`, the most called setter that checks an old
+/// `SharedString`'s tag for `None` (`0xFF`), inline or, on Linux, in a
+/// shared helper taking the field's address.
+fn subtitle(ix: &Index<'_>, setters: &[Func<'_>], size: usize) -> Found<usize> {
+   let self_arg = ix.isa.arg(0).ok_or("no argument registers")?;
+   let checks_tag = |steps: &[Step], at: usize| -> Option<(Reg, isize)> {
+      let Op::Load {
+         reg,
+         base,
+         offset,
+         size: 1,
+      } = steps.get(at)?.op
+      else {
+         return None;
+      };
+      matches!(steps.get(at + 1)?.op, Op::Cmp { reg: tested, value: 0xFF } if tested == reg)
+         .then_some((base, offset))
+   };
+   let ranked = setters.iter().filter_map(|setter| {
+      let steps = setter.flat_steps();
+      let field = (0..steps.len()).find_map(|at| {
+         if let Some((base, offset)) = checks_tag(&steps, at) {
+            let moved = match at.checked_sub(1).map(|before| steps[before].op) {
+               Some(Op::Offset {
+                  reg,
+                  base: from,
+                  offset,
+               }) if reg == base && from == base => offset,
+               _ => 0,
+            };
+            return Some(offset + moved);
+         }
+         match (steps[at].op, steps.get(at + 1).map(|step| step.op)) {
+            (Op::Offset { reg, base, offset }, Some(Op::Call(helper)))
+               if reg == self_arg && base == self_arg =>
+            {
+               let head = ix.func(helper).ok()?.head(2);
+               checks_tag(&head, 0)
+                  .filter(|&(base, at)| base == self_arg && at == 0)
+                  .map(|_| offset)
+            },
+            _ => None,
+         }
+      })?;
+      let field = usize::try_from(field)
+         .ok()
+         .filter(|field| field + 24 <= size)?;
+      Some((ix.call_sites(setter.start).len(), field))
+   });
+   clear_winner("Modal subtitle setter", ranked, 2)
+}
+
+/// `Modal::on_close`, the field most setters store an `Rc<dyn Fn>` in: data,
+/// then a vtable 8 bytes on.
+fn on_close(ix: &Index<'_>, setters: &[Func<'_>], size: usize) -> Found<usize> {
+   let mut votes = HashMap::<usize, usize>::new();
+   for setter in setters.iter().filter(|setter| setter.size() <= 0x140) {
+      let mut stores = Vec::<(Reg, isize, Val)>::new();
+      walk(ix.isa, &setter.flat_steps(), |_, step, regs| {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(value),
+               base,
+               offset,
+               size: 8,
+            } => stores.push((base, offset, regs[usize::from(value)])),
+            Op::StorePair {
+               values: [first, second],
+               base,
+               offset,
+               size: 8,
+            } => {
+               stores.push((base, offset, regs[usize::from(first)]));
+               stores.push((base, offset + 8, regs[usize::from(second)]));
+            },
+            _ => {},
+         }
+      });
+      let fields = stores
+         .iter()
+         .filter(|&&(base, offset, _)| {
+            base != ix.isa.sp()
+               && stores.iter().any(|&(other, next, vtable)| {
+                  other == base && next == offset + 8 && matches!(vtable, Val::Addr(_))
+               })
+         })
+         .filter_map(|&(_, offset, _)| usize::try_from(offset).ok())
+         .filter(|field| field + 16 <= size)
+         .collect::<BTreeSet<_>>();
+      for field in fields {
+         *votes.entry(field).or_default() += 1;
+      }
+   }
+   clear_winner(
+      "Modal on_close store",
+      votes.into_iter().map(|(field, count)| (count, field)),
+      4,
+   )
+}
+
+/// `Modal::size`, the byte most often stored into the `Modal` right after
+/// `Modal::new` returns it.
+fn scale(ix: &Index<'_>, modal_new: usize, size: usize) -> Found<usize> {
+   const AFTER: usize = 12;
+   let mut counts = HashMap::<usize, usize>::new();
+   for caller in ix.func(modal_new)?.callers() {
+      let steps = caller.steps();
+      let mut regs = Vec::with_capacity(steps.len());
+      walk(ix.isa, &steps, |_, _, before| regs.push(*before));
+      for (at, step) in steps.iter().enumerate() {
+         if step.op != Op::Call(modal_new) {
+            continue;
+         }
+         let Val::Stack(out) = regs[at][usize::from(ix.isa.sret())] else {
+            continue;
+         };
+         let mut seen = HashSet::new();
+         for (index, after) in steps.iter().enumerate().skip(at + 1).take(AFTER) {
+            match after.op {
+               Op::Call(_) | Op::Jump(_) => break,
+               Op::Store {
+                  base,
+                  offset,
+                  size: 1,
+                  ..
+               } => {
+                  if let Val::Stack(stored) = regs[index][usize::from(base)]
+                     && let Ok(field) = usize::try_from(stored + offset - out)
+                     && field < size
+                     && seen.insert(field)
+                  {
+                     *counts.entry(field).or_default() += 1;
+                  }
+               },
+               _ => {},
+            }
+         }
+      }
+   }
+   clear_winner(
+      "Modal size store",
+      counts.into_iter().map(|(field, count)| (count, field)),
+      4,
+   )
+}
+
+/// Follows the `backdrop` element in `Workspace::render_overlays` a few small
+/// helpers deep (`when(..)`, `|div| ..`) to its `on_mouse_down`.
+fn backdrop_dismiss(ix: &Index<'_>, overlay: &Func<'_>, div: &DivLayout) -> Found<Dismiss> {
+   const REACH: usize = 0x400;
+   const LEVELS: usize = 3;
+   let steps = overlay.steps();
+   let backdrops = steps
+      .iter()
+      .filter(|step| {
+         matches!(step.op, Op::Addr { target, .. }
+            if ix.image.read(target, 8) == Some(b"backdrop"))
+      })
+      .map(|step| step.at)
+      .collect::<Vec<_>>();
+   let backdrop = one("backdrop load in render_overlays", &backdrops)?;
+   let mut frontier = steps
+      .iter()
+      .filter(|step| (backdrop..backdrop + REACH).contains(&step.at))
+      .filter_map(|step| {
+         match step.op {
+            Op::Call(callee) => Some(callee),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let mut seen = HashSet::new();
+   for _ in 0..LEVELS {
+      let mut next = Vec::new();
+      for callee in frontier {
+         let Ok(func) = ix.func(callee) else {
+            continue;
+         };
+         if func.size() > REACH || !seen.insert(callee) {
+            continue;
+         }
+         if let Some(found) = on_mouse_down(ix, &func, div.interactivity_size) {
+            return Ok(found);
+         }
+         next.extend(func.calls());
+      }
+      frontier = next;
+   }
+   Err("backdrop on_mouse_down not found".to_owned())
+}
+
+/// `Interactivity::on_mouse_down(self, ..)`, adding the listener `Vec` to
+/// `self` and pushing a vtable whose `call(self, event, phase, hitbox, ..)`
+/// skips all but the bubble phase, reads the button, and clears
+/// `propagate_event` when `Hitbox::is_hovered`.
+fn on_mouse_down(ix: &Index<'_>, func: &Func<'_>, interactivity_size: usize) -> Option<Dismiss> {
+   let isa = ix.isa;
+   let [first, event, phase, hitbox] = [0, 1, 2, 3].map(|index| isa.arg(index));
+   let (first, event, phase, hitbox) = (first?, event?, phase?, hitbox?);
+   let steps = func.flat_steps();
+   let lea = steps
+      .iter()
+      .rposition(|step| matches!(step.op, Op::Addr { reg, .. } if reg == phase))?;
+   let Op::Addr { target: vtable, .. } = steps[lea].op else {
+      return None;
+   };
+   let mut listeners = None;
+   flow::follow(isa, &steps, first, |step, holds| {
+      if let Op::Offset { base, offset, .. } = step.op
+         && holds(base)
+         && listeners.is_none()
+      {
+         listeners = usize::try_from(offset)
+            .ok()
+            .filter(|&vec| vec > 0 && vec + 0x18 <= interactivity_size);
+      }
+   });
+   let listener_push = steps[lea + 1..].iter().find_map(|step| {
+      match step.op {
+         Op::Call(target) => Some(target),
+         Op::Jump(target) if !(func.start..func.end).contains(&target) => Some(target),
+         _ => None,
+      }
+   })?;
+   if !ix.image.is_code(listener_push) {
+      return None;
+   }
+
+   let wrapper = ix.func(ix.image.read_usize(vtable + 0x28)?).ok()?.steps();
+   let tests_phase = |step: &Step| {
+      match step.native {
+         Native::X86(Mnemonic::Test) => {
+            ix.image
+               .read(step.at, usize::from(step.len))
+               .is_some_and(|code| {
+                  let insn = Decoder::with_ip(64, code, step.at as u64, 0).decode();
+                  let tested = insn.op0_register().full_register();
+                  insn.op1_register().full_register() == tested
+                     && tested.is_gpr64()
+                     && usize::from(phase) == tested.number()
+               })
+         },
+         Native::Arm64(Insn::Cbz { rt, .. }) => rt == phase,
+         _ => false,
+      }
+   };
+   if !wrapper.iter().take(6).any(tests_phase) {
+      return None;
+   }
+   let hovered = wrapper
+      .iter()
+      .position(|step| matches!(step.op, Op::Move { dst, src } if dst == first && src == hitbox))?;
+   let (at, hitbox_is_hovered) =
+      wrapper
+         .iter()
+         .enumerate()
+         .skip(hovered)
+         .take(3)
+         .find_map(|(at, step)| {
+            match step.op {
+               Op::Call(target) => Some((at, target)),
+               _ => None,
+            }
+         })?;
+   let reads_button = wrapper[..at]
+      .iter()
+      .any(|step| matches!(step.op, Op::Load { base, size: 1, .. } if base == event));
+   if !reads_button || !ix.image.is_code(hitbox_is_hovered) {
+      return None;
+   }
+   let after = &wrapper[at + 1..wrapper.len().min(at + 5)];
+   let branch = after
+      .iter()
+      .position(|step| matches!(step.op, Op::Branch(_)))?;
+   let propagate_event = after[branch + 1..].iter().find_map(|step| {
+      match step.op {
+         Op::Store {
+            value,
+            offset,
+            size: 1,
+            ..
+         } if value == Value::Imm(0) || Some(value) == isa.zero().map(Value::Reg) => {
+            usize::try_from(offset)
+               .ok()
+               .filter(|&offset| offset < 0x10000)
+         },
+         _ => None,
+      }
+   })?;
+   Some(Dismiss {
+      mouse_down_listeners: listeners?,
+      listener_push,
+      hitbox_is_hovered,
+      propagate_event,
+   })
+}
+
+/// The top `(count, value)` if it beats the runner-up `margin` times over.
+fn clear_winner(
+   what: &str,
+   counts: impl IntoIterator<Item = (usize, usize)>,
+   margin: usize,
+) -> Found<usize> {
+   let mut ranked = counts.into_iter().collect::<Vec<_>>();
+   ranked.sort_unstable_by(|a, b| b.cmp(a));
+   match ranked[..] {
+      [(top, value), ref rest @ ..]
+         if rest.first().is_none_or(|&(next, _)| top >= margin * next) =>
+      {
+         Ok(value)
+      },
+      _ => {
+         Err(format!(
+            "{what} is ambiguous ({:x?})",
+            &ranked[..ranked.len().min(4)]
+         ))
+      },
+   }
+}
 
 /// GPUI's next-frame scheduler, `fn(window, app)`: the short caller of
 /// `on_next_frame_notify` (which boxes a 12-byte closure) reached from the

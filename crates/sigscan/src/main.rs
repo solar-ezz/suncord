@@ -401,23 +401,9 @@ fn check(
                   let layouts = layouts
                      .as_ref()
                      .map_err(|_| "needs the layouts".to_owned())?;
-                  desktop::modal(image, gpui.div_into_any, &layouts.div)
+                  locate::modal::modal(ix, gpui.div_into_any, &layouts.div)
                })
-               .map(|m| {
-                  format!(
-                     "overlay={}, push={}, new={}, into_any={}, div_id={}, mouse_down=+{:#x}, listener_push={}, is_hovered={}, propagate=+{:#x} {:x?}",
-                     at(m.overlay_render),
-                     at(m.vec_push_any),
-                     at(m.modal_new),
-                     at(m.modal_into_any),
-                     at(m.div_id),
-                     m.dismiss.mouse_down_listeners,
-                     at(m.dismiss.listener_push),
-                     at(m.dismiss.hitbox_is_hovered),
-                     m.dismiss.propagate_event,
-                     m.layout,
-                  )
-               }),
+               .map(|found| modal_line(&found)),
          );
          report(
             "native text fields",
@@ -574,16 +560,9 @@ fn check(
                   let layout = gpui_layout
                      .as_ref()
                      .map_err(|_| "needs gpui layouts".to_owned())?;
-                  phoenix_sigs::macos::modal(image, gpui.div_into_any, &layout.div)
+                  locate::modal::modal(ix, gpui.div_into_any, &layout.div)
                })
-               .map(|modal| {
-                  format!(
-                     "overlay {}, modal {}, {:x?}",
-                     at(modal.overlay_render),
-                     at(modal.modal_new),
-                     modal.layout
-                  )
-               }),
+               .map(|found| modal_line(&found)),
          );
          report(
             "native text fields",
@@ -609,7 +588,7 @@ fn check(
             gpui_layout
                .as_ref()
                .map_err(|_| "needs gpui layouts".to_owned())
-               .and_then(|layout| phoenix_sigs::macos::mouse_down(image, &layout.div))
+               .and_then(|layout| locate::modal::dismiss(ix, &layout.div))
                .map(|dismiss| format!("{dismiss:x?}")),
          );
          report(
@@ -945,4 +924,20 @@ impl Tools<'_> {
          }
       }
    }
+}
+
+fn modal_line(found: &locate::modal::Modal) -> String {
+   format!(
+      "overlay {:#x}, push {:#x}, new {:#x}, into_any {:#x}, child {:#x}, footer {:#x}, div_id \
+       {:#x}, {:x?}, {:x?}",
+      found.overlay_render,
+      found.vec_push_any,
+      found.modal_new,
+      found.modal_into_any,
+      found.modal_child_div,
+      found.modal_footer_button,
+      found.div_id,
+      found.dismiss,
+      found.layout,
+   )
 }

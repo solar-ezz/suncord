@@ -33,7 +33,6 @@ use phoenix_sigs::{
    desktop::{
       self,
       Gpui,
-      Modal,
       TextFields,
    },
    index::{
@@ -84,7 +83,10 @@ use phoenix_sigs::{
          self,
          AvatarViewer,
       },
-      modal,
+      modal::{
+         self,
+         Modal,
+      },
       menu::{
          self,
          MessageMenu,
@@ -229,9 +231,9 @@ pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::g
 pub static GPUI_LAYOUTS: Locator<GpuiLayout> = Locator::new("gpui_layout::gpui_layouts", |ix| {
    gpui_layout::gpui_layouts(ix, &GPUI.get(ix)?)
 });
-pub static MODAL: Locator<Modal> = Locator::new("desktop::modal", |ix| {
+pub static MODAL: Locator<Modal> = Locator::new("modal::modal", |ix| {
    let layout = GPUI_LAYOUTS.get(ix)?;
-   desktop::modal(ix.image(), GPUI.get(ix)?.div_into_any, &layout.div)
+   modal::modal(ix, GPUI.get(ix)?.div_into_any, &layout.div)
 });
 pub static TEXT_FIELDS: Locator<TextFields> = Locator::new("desktop::text_fields", |ix| {
    desktop::text_fields(ix.image())
@@ -301,7 +303,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ANIMATION_FRAME,
       &MESSAGE_CONTEXT_MENU,
       &DM_ROW,
-      #[cfg(x86_desktop)]
       &MODAL,
       #[cfg(target_os = "linux")]
       &PRIMARY_DISPLAY,
