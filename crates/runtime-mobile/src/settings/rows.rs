@@ -17,7 +17,10 @@ use crate::settings::{
    ICON_PLUGIN,
    Press,
    Slot,
-   theme::template_props,
+   theme::{
+      Color,
+      template_props,
+   },
    tree::{
       Animate,
       Tree,
@@ -123,6 +126,22 @@ pub fn value_row(label: &str, value: &str) -> Tree {
          value_node.set(Prop::TEXT, Some(text(value)));
       }
       row.kids.truncate(2);
+   }
+   root
+}
+
+/// A read-only notice, with the error tint when `danger`.
+pub fn notice_row(value: &str, danger: bool) -> Tree {
+   let mut root = value_row("", value);
+   if danger
+      && let Some(node) = root
+         .kids
+         .first_mut()
+         .and_then(|row| row.kids.get_mut(1))
+         .and_then(|wrap| wrap.kids.get_mut(0))
+         .and_then(|inner| inner.kids.get_mut(0))
+   {
+      node.set(Prop::COLOR, Some(Value::I64(Color::Error.argb())));
    }
    root
 }
