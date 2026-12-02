@@ -140,6 +140,8 @@ names! {
    /// Places `ui.mount` puts a node, by name.
    Slot {
       ComposerActions = "composer-actions",
+      /// The account row at the foot of the channel list, ahead of Mute, on Desktop.
+      AccountActions = "account-actions",
       HeaderActions = "header-actions",
       ServerList = "server-list",
       SettingsPage = "settings-page",

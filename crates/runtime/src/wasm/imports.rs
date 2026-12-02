@@ -1745,6 +1745,7 @@ impl ui::Host for Guest {
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let slot = match slot.as_str() {
          "composer-actions" => MountSlot::ComposerActions,
+         "account-actions" => MountSlot::AccountActions,
          "header-actions" => MountSlot::HeaderActions,
          "server-list" => MountSlot::ServerList,
          "settings-page" => return Err(ui::UiError::NotOnThisPlatform),

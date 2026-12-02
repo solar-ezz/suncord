@@ -1,6 +1,7 @@
 //! The composer's Nitro gift button, which `phoenix.ui.hide("composer.gift")`
 //! leaves out, and `phoenix.ui.addComposerButton`'s buttons, drawn ahead of
-//! the chat bar's own through a detour on the bar's render.
+//! the chat bar's own through a detour on the bar's render. The same buttons
+//! go in the account row too, for `phoenix.ui.addAccountButton`.
 
 use std::sync::{
    Mutex,
@@ -122,15 +123,32 @@ pub mod buttons {
       pub icon:  Option<&'static str>,
    }
 
+   /// Where a plugin button goes.
+   #[derive(Clone, Copy, PartialEq, Eq)]
+   pub enum Place {
+      /// The chat bar, ahead of the emoji button.
+      Composer,
+      /// The account row at the foot of the channel list, ahead of Mute.
+      Account,
+   }
+
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+
+   fn list(place: Place) -> &'static Mutex<Vec<Button>> {
+      match place {
+         Place::Composer => &BUTTONS,
+         Place::Account => &ACCOUNT,
+      }
+   }
 
    type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> RawAnyElement;
 
    static ORIG: OnceLock<RenderFn> = OnceLock::new();
 
-   /// Adds or replaces the button with `button.id` and redraws.
-   pub fn set(button: Button) {
-      let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
+   /// Adds or replaces the button with `button.id` in `place` and redraws.
+   pub fn set(place: Place, button: Button) {
+      let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
       match buttons.iter_mut().find(|known| known.id == button.id) {
          Some(known) => *known = button,
          None => buttons.push(button),
@@ -144,12 +162,23 @@ pub mod buttons {
       ORIG.get().is_some()
    }
 
+   /// Whether account row buttons are drawn in this build: the account row
+   /// renders with the user panel, and its microphone pair is found through
+   /// `Div::id`.
+   pub fn account_hooked() -> bool {
+      ORIG_ID.get().is_some() && crate::user_panel::hooked()
+   }
+
+   /// Stops drawing the buttons `ids`, wherever they are.
    pub fn remove(ids: &[u64]) {
-      let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
-      let before = buttons.len();
-      buttons.retain(|button| !ids.contains(&button.id));
-      if buttons.len() != before {
-         drop(buttons);
+      let mut gone = false;
+      for place in [Place::Composer, Place::Account] {
+         let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
+         let before = buttons.len();
+         buttons.retain(|button| !ids.contains(&button.id));
+         gone |= buttons.len() != before;
+      }
+      if gone {
          accessories::invalidate_discord_windows();
       }
    }
@@ -195,6 +224,11 @@ pub mod buttons {
 
    /// The emoji button's wrapper, which the plugin buttons join.
    const ANCHOR: &[u8] = b"emoji-tooltip";
+   /// The account row's microphone button and its menu chevron, which the
+   /// account buttons go ahead of.
+   const ACCOUNT_ANCHOR: &[u8] = b"account-input-pair";
+   /// The account row's buttons are 2rem boxes around 1.25rem icons.
+   const ACCOUNT_PAD_REMS: f32 = 0.375;
    /// The chat bar's icons sit 2.5rem apart, so they follow Discord's zoom:
    /// 1.25rem boxes with 1.25rem between ours, and less before the emoji
    /// button, whose element is wider than its icon.
@@ -248,6 +282,8 @@ pub mod buttons {
             let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
          } else if in_panel && id == crate::user_panel::ANCHOR {
             crate::user_panel::join(out);
+         } else if in_panel && id == ACCOUNT_ANCHOR {
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
          }
       }
       out
@@ -285,18 +321,49 @@ pub mod buttons {
          s.length(s.at.padding[3], gpui_rems(LEAD_REMS));
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button) {
-            if let Some(found) = CLICKABLE.get() {
-               push_any(&mut ours, &mut tooltipped(cell, button, found));
-            } else {
-               ours = push_div(ours, cell);
-            }
+         if let Some(cell) = icon_button(button, 0.0) {
+            ours = push_cell(ours, cell, button, "sunbird-composer");
          }
       }
       drop(buttons);
       div = push_div(div, ours);
       // SAFETY: as above.
       unsafe { ptr::write(wrapper, div) };
+   }
+
+   /// Puts the account buttons first in the microphone pair, so they sit
+   /// ahead of Mute, in boxes the size of the row's own buttons.
+   fn join_account(pair: *mut RawDiv) {
+      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      if buttons.is_empty() {
+         return;
+      }
+      let Some(mut ours) = h_row(0.0, false) else {
+         return;
+      };
+      for button in buttons.iter() {
+         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
+            ours = push_cell(ours, cell, button, "sunbird-account");
+         }
+      }
+      drop(buttons);
+      // SAFETY: `pair` holds the div `Div::id` just returned, and gets back the
+      // div it becomes.
+      let div = unsafe { ptr::read(pair) };
+      // SAFETY: as above.
+      unsafe { ptr::write(pair, push_div(div, ours)) };
+   }
+
+   /// `row` with `cell` added, inside a tooltip of `button`'s label when
+   /// tooltips were found. `prefix` names the tooltip's element.
+   fn push_cell(mut row: RawDiv, cell: RawDiv, button: &Button, prefix: &str) -> RawDiv {
+      match CLICKABLE.get() {
+         Some(found) => {
+            push_any(&mut row, &mut tooltipped(cell, button, found, prefix));
+            row
+         },
+         None => push_div(row, cell),
+      }
    }
 
    /// Mana's `Clickable`, which the buttons sit in for their tooltips.
@@ -349,13 +416,18 @@ pub mod buttons {
 
    /// `cell` inside a Mana `Clickable` labeled `button.label`, which shows the
    /// label as its tooltip above the button.
-   fn tooltipped(cell: RawDiv, button: &Button, found: &clickable::Clickable) -> RawAnyElement {
+   fn tooltipped(
+      cell: RawDiv,
+      button: &Button,
+      found: &clickable::Clickable,
+      prefix: &str,
+   ) -> RawAnyElement {
       type NewFn =
          unsafe extern "C" fn(*mut u8, *const u8, usize, *mut gpui::SharedString) -> *mut u8;
       type IntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut u8) -> *mut RawAnyElement;
       let mut inner = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       write_any(cell, inner.as_mut_ptr());
-      let id = gpui::intern_str(&format!("sunbird-composer-{}", button.id));
+      let id = gpui::intern_str(&format!("{prefix}-{}", button.id));
       let mut label = gpui::SharedString::from_str(&button.label);
       let mut built = gpui::Scratch::<CLICKABLE_CAP>::zeroed();
       let mut out = std::mem::MaybeUninit::<RawAnyElement>::uninit();
@@ -380,8 +452,9 @@ pub mod buttons {
       }
    }
    /// A button drawn like the chat bar's own: its icon in Discord's
-   /// interactive icon color, or the plugin's tint while it has one.
-   fn icon_button(button: &Button) -> Option<RawDiv> {
+   /// interactive icon color, or the plugin's tint while it has one, with
+   /// `pad_rems` around it.
+   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
       let color = button.tint.map_or_else(
          || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
          gpui::argb_to_hsla,
@@ -389,6 +462,9 @@ pub mod buttons {
       let mut cell = h_row(0.0, false)?;
       style_div(&mut cell, |s| {
          s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+         if pad_rems > 0.0 {
+            s.lengths(&s.at.padding, gpui_rems(pad_rems));
+         }
       });
       if let Some(mut icon) = button
          .icon

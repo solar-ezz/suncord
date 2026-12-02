@@ -701,6 +701,7 @@ impl Platform for Desktop {
    ) -> Result<(), UiRefusal> {
       let drawn = match slot {
          MountSlot::ComposerActions => buttons::hooked(),
+         MountSlot::AccountActions => buttons::account_hooked(),
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
       };
@@ -725,9 +726,14 @@ impl Platform for Desktop {
          .copied();
       let label = button.label.clone();
       match slot {
-         Some(MountSlot::ComposerActions) => {
+         Some(slot @ (MountSlot::ComposerActions | MountSlot::AccountActions)) => {
+            let place = if slot == MountSlot::AccountActions {
+               buttons::Place::Account
+            } else {
+               buttons::Place::Composer
+            };
             let icon = button.icon.as_ref().and_then(icons::path);
-            buttons::set(buttons::Button {
+            buttons::set(place, buttons::Button {
                id,
                label,
                tint: button.active.then_some(ACCENT),
@@ -757,7 +763,7 @@ impl Platform for Desktop {
          .unwrap_or_else(PoisonError::into_inner)
          .remove(&id);
       match slot {
-         Some(MountSlot::ComposerActions) => buttons::remove(&[id]),
+         Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          None => {},

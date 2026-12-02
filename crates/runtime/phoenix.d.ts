@@ -1532,6 +1532,11 @@ declare namespace Phoenix {
     /// source, drawn in the bar's icon color, or in `tint` while it is set; a `res://` icon shows
     /// `label` instead.
     addComposerButton(options: ButtonOptions): ButtonRemover;
+    /// In the account row at the foot of the channel list, left of Mute, drawn like its buttons:
+    /// `icon` as SVG source in the row's icon color, or in `tint` while it is set, with `label` as
+    /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
+    /// elsewhere it does nothing.
+    addAccountButton(options: ButtonOptions): ButtonRemover;
     /// A line under each message's content, or after its timestamp with `placement: "header"`.
     /// It runs once per message and place, and the result is kept until `update`.
     addMessageAccessory(options: {

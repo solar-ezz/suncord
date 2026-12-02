@@ -246,6 +246,11 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
    unsafe { wrap(slot, stack, rc) }
 }
 
+/// Whether the user panel render is hooked, so panels draw.
+pub fn hooked() -> bool {
+   ORIG.get().is_some()
+}
+
 /// Whether this thread is inside the user panel render.
 pub fn inside() -> bool {
    IN_PANEL.get()

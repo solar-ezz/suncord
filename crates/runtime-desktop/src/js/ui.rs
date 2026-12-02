@@ -1479,12 +1479,16 @@ pub fn press_header_button(engine: &Engine, id: u64) {
    });
 }
 
-/// `phoenix.ui.addComposerButton`: a button ahead of the chat bar's own.
-/// `update` changes its label or tint.
+/// `phoenix.ui.addComposerButton`: a button ahead of the chat bar's own, or
+/// `phoenix.ui.addAccountButton`, ahead of Mute in the account row, by
+/// `place`. `update` changes its label, tint or icon until it is removed.
+/// Where the account row isn't hooked, and for a plugin no longer loaded, it
+/// returns a handle that does nothing.
 fn add_composer_button<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
    options: &Object<'js>,
+   place: composer::buttons::Place,
 ) -> rquickjs::Result<Function<'js>> {
    use composer::buttons::{
       self,
@@ -1497,6 +1501,14 @@ fn add_composer_button<'js>(
    let tint = options.get::<_, Option<u32>>("tint")?;
    let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
    let on_press = options.get::<_, Function<'js>>("onPress")?;
+   if place == buttons::Place::Account && !buttons::account_hooked() {
+      log::warn!("[{plugin}] addAccountButton: the account row isn't hooked on this build");
+      return noop_handle(ctx);
+   }
+   // A promise job of an unloaded plugin can still get here.
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
@@ -1507,7 +1519,7 @@ fn add_composer_button<'js>(
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
-   buttons::set(Button {
+   buttons::set(place, Button {
       id,
       label,
       tint,
@@ -1528,23 +1540,50 @@ fn add_composer_button<'js>(
       "update",
       Function::new(
          ctx.clone(),
-         move |patch: Object<'js>| -> rquickjs::Result<()> {
-            let mut state = state.borrow_mut();
-            if let Some(label) = patch.get::<_, Option<String>>("label")? {
-               state.0 = label;
+         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
+            // Reading the patch runs its getters, which can update or remove
+            // this button, so it is read in full before anything is borrowed.
+            let label = patch.get::<_, Option<String>>("label")?;
+            // `tint: null` resets the tint, and no `tint` keeps it.
+            let tint = if patch.contains_key("tint")? {
+               Some(patch.get::<_, Option<u32>>("tint")?)
+            } else {
+               None
+            };
+            let icon = patch.get::<_, Option<String>>("icon")?;
+            // A removed button stays removed, so an update can't draw it back
+            // without its press.
+            let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+               return Ok(());
+            };
+            let live = registry
+               .composer_buttons
+               .borrow()
+               .iter()
+               .any(|(held, ..)| *held == id);
+            drop(registry);
+            if !live {
+               return Ok(());
             }
-            if patch.contains_key("tint")? {
-               state.1 = patch.get::<_, Option<u32>>("tint")?;
-            }
-            if let Some(icon) = patch.get::<_, Option<String>>("icon")? {
-               state.2 = composer_icon(Some(icon));
-            }
-            buttons::set(Button {
-               id,
-               label: state.0.clone(),
-               tint: state.1,
-               icon: state.2,
-            });
+            let button = {
+               let mut state = state.borrow_mut();
+               if let Some(label) = label {
+                  state.0 = label;
+               }
+               if let Some(tint) = tint {
+                  state.1 = tint;
+               }
+               if let Some(icon) = icon {
+                  state.2 = composer_icon(Some(icon));
+               }
+               Button {
+                  id,
+                  label: state.0.clone(),
+                  tint: state.1,
+                  icon: state.2,
+               }
+            };
+            buttons::set(place, button);
             Ok(())
          },
       )?,
@@ -1793,7 +1832,7 @@ pub fn unload_user_panels(registry: &Desktop<'_>, plugin: &str) {
    crate::user_panel::remove(&gone);
 }
 
-/// Drops the composer buttons `plugin` added.
+/// Drops the composer and account buttons `plugin` added.
 pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    let mut gone = Vec::new();
    registry
@@ -1809,7 +1848,7 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    composer::buttons::remove(&gone);
 }
 
-/// Runs the `onPress` of composer button `id`.
+/// Runs the `onPress` of composer or account button `id`.
 pub fn press_composer_button(engine: &Engine, id: u64) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -1829,7 +1868,7 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
          return;
       };
       if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
-         log::error!("[{plugin}] addComposerButton onPress: {err}");
+         log::error!("[{plugin}] button onPress: {err}");
       }
    });
 }
@@ -2405,7 +2444,24 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
    ui.set(
       "addComposerButton",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
-         add_composer_button(&ctx, &composer_owner, &options)
+         add_composer_button(
+            &ctx,
+            &composer_owner,
+            &options,
+            composer::buttons::Place::Composer,
+         )
+      })?,
+   )?;
+   let account_owner = plugin.to_owned();
+   ui.set(
+      "addAccountButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_composer_button(
+            &ctx,
+            &account_owner,
+            &options,
+            composer::buttons::Place::Account,
+         )
       })?,
    )?;
    for slot_fn in [

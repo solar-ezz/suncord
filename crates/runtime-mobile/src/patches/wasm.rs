@@ -241,7 +241,7 @@ pub fn mount_button(
    let target = match slot {
       MountSlot::ComposerActions => Target::Composer,
       MountSlot::HeaderActions => Target::Header,
-      MountSlot::ServerList => return Err(UiRefusal::NotOnThisPlatform),
+      MountSlot::ServerList | MountSlot::AccountActions => return Err(UiRefusal::NotOnThisPlatform),
    };
    stand_in(Owned::Button(id), Contribution {
       id: ContributionId::next(),

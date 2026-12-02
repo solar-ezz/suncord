@@ -41,6 +41,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountSlot {
    ComposerActions,
+   /// The account row at the foot of the channel list, ahead of Mute.
+   /// Desktop only.
+   AccountActions,
    HeaderActions,
    ServerList,
 }
