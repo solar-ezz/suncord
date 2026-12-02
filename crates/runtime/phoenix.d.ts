@@ -993,7 +993,10 @@ declare namespace Phoenix {
         onChange?(value: string[]): void;
       })
     | (SpecBase & { type: "number"; default?: number; onChange?(value: number): void })
-    | (SpecBase & { type: "button"; onPress(): void });
+    | (SpecBase & { type: "button"; onPress(): void })
+    /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
+    /// and mobile.
+    | (SpecBase & { type: "notice"; variant?: "danger" });
 
   /// The value a setting reads as. Buttons have none.
   type SettingValue<S> = S extends { type: "switch" }
@@ -1009,7 +1012,7 @@ declare namespace Phoenix {
         : never;
 
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "notice" } ? never : K]: SettingValue<S[K]>;
   } & {
     -readonly [K in keyof S as S[K] extends { type: "select" } ? K : never]: SettingValue<S[K]>;
   };
