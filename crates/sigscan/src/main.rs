@@ -15,6 +15,7 @@
 //!   shipping against it.
 //! - `dis <addr> [count]`: the bounds of the function holding `addr`, and
 //!   `count` instructions from `addr` to that function's end.
+//! - `channel-rows`: Windows channel row renderers and their height state.
 //!
 //! Addresses are hex at the file's preferred base. One below the base is an
 //! RVA. Every address printed carries its RVA too, for a live process's base.
@@ -56,8 +57,10 @@ use phoenix_sigs::{
 
 const USAGE: &str = "usage: sigscan <library.so | Discord.exe | Discord | PhoenixFatClient | \
                      main.jsbundle> [check | strings <text> | refs <addr> [end] | dis <addr> \
-                     [count] | explain <addr> | ops <addr> [count] | source <path suffix>]";
+                     [count] | explain <addr> | ops <addr> [count] | source <path suffix> | \
+                     channel-rows]";
 
+#[expect(clippy::too_many_lines, reason = "one command per subcommand")]
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
    let args = env::args().skip(1).collect::<Vec<String>>();
@@ -98,6 +101,25 @@ fn main() -> misstep::Result<()> {
          };
          let ix = Index::new(image, isa_of(image, parsed.machine()));
          check(image, &ix, family, parsed.machine(), macho)
+      },
+      #[cfg(any(
+         target_arch = "x86_64",
+         target_os = "macos",
+         all(target_arch = "aarch64", target_os = "linux")
+      ))]
+      Some("channel-rows") => {
+         let ix = Index::new(image, isa_of(image, parsed.machine()));
+         let heights = locate::channel::channel_list_heights(&ix).map_err(misstep::Report::msg)?;
+         println!("channel list height collection at {}", tools.at(heights.collect_site));
+         let gpui = locate::gpui::gpui(&ix).map_err(misstep::Report::msg)?;
+         let row = locate::channel::channel_row(&ix).map_err(misstep::Report::msg)?;
+         let rows = locate::channel::channel_row_conversions(&ix, &row, gpui.div_into_any)
+            .map_err(misstep::Report::msg)?;
+         println!("row builder {}", tools.at(rows.render));
+         for (render, convert) in rows.sites {
+            println!("row call {}, conversion {}", tools.at(render), tools.at(convert));
+         }
+         Ok(())
       },
       Some("ops") => {
          let ix = Index::new(image, isa_of(image, parsed.machine()));
