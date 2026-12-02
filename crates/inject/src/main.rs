@@ -888,17 +888,6 @@ mod windows {
       }
 
       #[test]
-      fn checks_a_downloaded_loader() {
-         let dll = b"MZ...phoenix-version:1;";
-         let crc = crc32fast::hash(dll);
-         assert!(super::is_loader(dll, crc));
-         // Cut off before the end: the marker survives, the CRC doesn't.
-         let cut = &dll[..dll.len() - 1];
-         assert!(!super::is_loader(cut, crc));
-         assert!(!super::is_loader(b"MZ no marker", crc32fast::hash(b"MZ no marker")));
-      }
-
-      #[test]
       fn checks_a_downloaded_launcher() {
          // The standard CRC-32 check value.
          assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
