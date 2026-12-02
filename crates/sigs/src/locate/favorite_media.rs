@@ -17,6 +17,7 @@ use self::flow::{
    Body,
    Flow,
    Val,
+   decode,
 };
 use super::serde_layout;
 use crate::{
@@ -260,15 +261,6 @@ fn video_star(ix: &Index<'_>, abi: Abi, accessory: usize, animated: usize) -> Fo
       src,
       size,
    })
-}
-
-fn decode(ix: &Index<'_>, func: Func<'_>) -> Option<Vec<Instruction>> {
-   let bytes = ix.image.read(func.start, func.size())?;
-   Some(
-      Decoder::with_ip(64, bytes, func.start as u64, DecoderOptions::NONE)
-         .into_iter()
-         .collect(),
-   )
 }
 
 fn at_usize(value: u64) -> Found<usize> {

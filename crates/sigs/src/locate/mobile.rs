@@ -159,7 +159,6 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
       })
       .ok_or("media viewer star is not an address load")?;
    let (kind, merge, video, still) = star_gate(&steps, ix.isa.sp(), star)?;
-   let merge = steps.iter().position(|s| s.at == merge).unwrap_or_default();
    let (cmp, cset) = video_flag(ix, &steps[merge..], kind)?;
    let word = |at: usize| {
       ix.image
@@ -180,7 +179,7 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
 }
 
 /// The kind test of [`viewer_star`]'s gate around the star load at `star`, as
-/// `(kind register, merge, video skip, still skip)`.
+/// `(kind register, merge's index in steps, video skip, still skip)`.
 fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, usize, usize)> {
    let index_of = |at: usize| steps.iter().position(|s| s.at == at);
    let mut gates = steps.windows(2).enumerate().filter_map(|(at, pair)| {
@@ -244,12 +243,13 @@ fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, usize, 
                value: 1,
             })
       });
+      let merged = index_of(merge)?;
       (base == sp
          && below + 8 == offset
          && tests
-         && index_of(merge)? == index_of(still.at)? + 1
+         && merged == index_of(still.at)? + 1
          && (merge..none).contains(&star))
-      .then_some((kind, merge, video.at, still.at))
+      .then_some((kind, merged, video.at, still.at))
    });
    match (gates.next(), gates.next()) {
       (Some(gate), None) => Ok(gate),

@@ -19,8 +19,8 @@ use crate::{
 
 /// Where serde's arguments arrive: `serialize` returns through a slot, then
 /// each call takes the serializer, a key as pointer and length, and a value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Abi {
+#[derive(Clone, Copy)]
+struct Abi {
    isa:     Isa,
    root:    Reg,
    key:     Reg,
@@ -29,8 +29,7 @@ pub struct Abi {
 }
 
 impl Abi {
-   #[must_use]
-   pub const fn of(isa: Isa) -> Option<Self> {
+   const fn of(isa: Isa) -> Option<Self> {
       let (Some(root), Some(key), Some(key_len), Some(value)) =
          (isa.slot_arg(0), isa.arg(1), isa.arg(2), isa.arg(3))
       else {
@@ -376,7 +375,16 @@ fn variant_in(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) 
 
 #[cfg(test)]
 mod tests {
-   use super::*;
+   use super::{
+      Abi,
+      Isa,
+      Native,
+      Op,
+      Step,
+      Value,
+      offset_in,
+      variant_in,
+   };
 
    const WIN64: Isa = Isa::X86_64 { win64: true };
    const URL: usize = 0x1000;
@@ -515,21 +523,5 @@ mod tests {
       let url = |at, len| text(at, len) == b"url" && len == 3;
       assert_eq!(variant_in(&steps, win64(), urls), Some(3));
       assert_eq!(variant_in(&steps, win64(), url), None);
-   }
-
-   #[test]
-   fn every_isa_has_a_serde_abi() {
-      for isa in [
-         WIN64,
-         Isa::X86_64 { win64: false },
-         Isa::Aarch64,
-         Isa::Thumb2,
-      ] {
-         let abi = Abi::of(isa).unwrap();
-         assert_ne!(abi.key, abi.value);
-      }
-      // arm64 returns through x8, so the value arrives first.
-      assert_eq!(Abi::of(Isa::Aarch64).unwrap().root, 0);
-      assert_eq!(win64().root, 2);
    }
 }

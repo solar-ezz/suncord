@@ -251,6 +251,15 @@ pub fn callee(ix: &Index<'_>, insn: &Instruction) -> Option<usize> {
    ix.image.is_code(target).then_some(target)
 }
 
+pub fn decode(ix: &Index<'_>, func: Func<'_>) -> Option<Vec<Instruction>> {
+   let bytes = ix.image.read(func.start, func.size())?;
+   Some(
+      Decoder::with_ip(64, bytes, func.start as u64, DecoderOptions::NONE)
+         .into_iter()
+         .collect(),
+   )
+}
+
 pub fn is_call(insn: &Instruction) -> bool {
    matches!(
       insn.flow_control(),
@@ -260,10 +269,7 @@ pub fn is_call(insn: &Instruction) -> bool {
 
 impl Body {
    pub fn new(ix: &Index<'_>, abi: Abi, func: Func<'_>) -> Option<Self> {
-      let bytes = ix.image.read(func.start, func.size())?;
-      let code = Decoder::with_ip(64, bytes, func.start as u64, DecoderOptions::NONE)
-         .into_iter()
-         .collect::<Vec<_>>();
+      let code = decode(ix, func)?;
       let (depth, rbp) = depths(&code);
       Some(Self {
          code,
