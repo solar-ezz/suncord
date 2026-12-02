@@ -6,6 +6,7 @@ use std::sync::{
 
 use phoenix_sigs::locate::{
    CodePatch,
+   apply_all,
    spotify,
 };
 
@@ -61,7 +62,7 @@ pub fn acquire(tweak: Tweak) -> bool {
    let mut holders = HOLDERS_PER_TWEAK
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
-   if holders[tweak.index()] == 0 && !write(tweak, patch, patch.patched) {
+   if holders[tweak.index()] == 0 && !write(tweak, patch, true) {
       return false;
    }
    holders[tweak.index()] += 1;
@@ -79,24 +80,20 @@ pub fn release(tweak: Tweak) {
    let held = &mut holders[tweak.index()];
    *held = held.saturating_sub(1);
    if *held == 0 {
-      write(tweak, patch, patch.shipped);
+      write(tweak, patch, false);
    }
    // Held through the write, so an acquire cannot patch in between.
    drop(holders);
 }
 
-fn write(tweak: Tweak, patch: &CodePatch, bytes: [u8; 4]) -> bool {
+fn write(tweak: Tweak, patch: &CodePatch, on: bool) -> bool {
    let Some(state) = phoenix_runtime::state() else {
       return false;
    };
    // SAFETY: the locator patches one x86 opcode byte or one aligned arm64
    // instruction, so a thread at the site runs the old or the new
    // instruction whole.
-   match unsafe { state.image.write_code(patch.site, &bytes[..patch.len]) } {
-      Ok(()) => true,
-      Err(err) => {
-         log::error!("spotify {tweak:?}: {err}");
-         false
-      },
-   }
+   unsafe { apply_all(&state.image, std::slice::from_ref(patch), on) }
+      .inspect_err(|err| log::error!("spotify {tweak:?}: {err}"))
+      .is_ok()
 }

@@ -140,6 +140,29 @@ impl CodePatch {
    }
 }
 
+/// Writes the patched bytes in order when `on`, else the shipped ones in
+/// reverse, stopping at the first failure.
+///
+/// # Safety
+///
+/// A thread runs each patch whole, and every mix of old and new is safe.
+pub unsafe fn apply_all(
+   image: &Image<'static>,
+   patches: &[CodePatch],
+   on: bool,
+) -> Result<(), phoenix_hook::Error> {
+   let write = |patch: &CodePatch| {
+      let bytes = if on { patch.patched } else { patch.shipped };
+      // SAFETY: forwarded from the caller.
+      unsafe { image.write_code(patch.site, &bytes[..patch.len]) }
+   };
+   if on {
+      patches.iter().try_for_each(write)
+   } else {
+      patches.iter().rev().try_for_each(write)
+   }
+}
+
 /// What the island in front of a hooked call hands its detour after the
 /// callee's own arguments, and what frame slots are read from.
 #[cfg(desktop_locators)]

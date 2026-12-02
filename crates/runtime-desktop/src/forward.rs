@@ -9,6 +9,7 @@ use std::sync::{
 
 use phoenix_sigs::locate::{
    CodePatch,
+   apply_all,
    forward,
 };
 
@@ -38,7 +39,7 @@ pub fn acquire() -> bool {
       return false;
    };
    let mut holders = HOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
-   if *holders == 0 && !write(patch, patch.patched) {
+   if *holders == 0 && !write(patch, true) {
       return false;
    }
    *holders += 1;
@@ -53,24 +54,20 @@ pub fn release() {
    let mut holders = HOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
    *holders = holders.saturating_sub(1);
    if *holders == 0 {
-      write(patch, patch.shipped);
+      write(patch, false);
    }
    // Held through the write, so an acquire cannot patch in between.
    drop(holders);
 }
 
-fn write(patch: &CodePatch, bytes: [u8; 4]) -> bool {
+fn write(patch: &CodePatch, on: bool) -> bool {
    let Some(state) = phoenix_runtime::state() else {
       return false;
    };
    // SAFETY: the locator patches the switch's first x86 byte or its first
    // aligned arm64 instruction, so a thread entering it runs the old or the
    // new instruction whole.
-   match unsafe { state.image.write_code(patch.site, &bytes[..patch.len]) } {
-      Ok(()) => true,
-      Err(err) => {
-         log::error!("stay after forward: {err}");
-         false
-      },
-   }
+   unsafe { apply_all(&state.image, std::slice::from_ref(patch), on) }
+      .inspect_err(|err| log::error!("stay after forward: {err}"))
+      .is_ok()
 }

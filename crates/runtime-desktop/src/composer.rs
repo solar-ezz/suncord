@@ -10,6 +10,7 @@ use std::sync::{
 
 use phoenix_sigs::locate::{
    CodePatch,
+   apply_all,
    composer::composer_gift,
 };
 
@@ -41,15 +42,11 @@ pub fn hide_gift(hide: bool) -> bool {
       hiders.saturating_sub(1)
    };
    if (*hiders > 0) != (next > 0) {
-      let bytes = if hide {
-         &patch.patched[..patch.len]
-      } else {
-         &patch.shipped[..patch.len]
-      };
       // SAFETY: all patch bytes lie in one aligned word, which the locator
       // checked, so a thread at the branch reads the old or the new opcode
       // whole.
-      if let Err(err) = unsafe { state.image.write_code(patch.site, bytes) } {
+      let written = unsafe { apply_all(&state.image, std::slice::from_ref(patch), hide) };
+      if let Err(err) = written {
          log::error!("composer gift: {err}");
          return false;
       }

@@ -10,25 +10,29 @@ use std::sync::{
 use phoenix_runtime::UiRefusal;
 use phoenix_sigs::locate::{
    CodePatch,
+   apply_all,
    mobile,
 };
 
-static PATCHES: OnceLock<Option<[CodePatch; 4]>> = OnceLock::new();
+static PATCHES: OnceLock<[CodePatch; 4]> = OnceLock::new();
 /// The handles of plugins holding the star on, patched while any does.
 static HOLDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Locates the viewer's star gate while the shared index is alive.
 pub fn install() {
-   PATCHES.get_or_init(|| {
-      let image = &phoenix_runtime::state()?.image;
-      crate::with_index(image, mobile::viewer_star)
-         .inspect_err(|err| log::warn!("favorite media: {err}"))
-         .ok()
-   });
+   let Some(state) = phoenix_runtime::state() else {
+      return;
+   };
+   match crate::with_index(&state.image, mobile::viewer_star) {
+      Ok(patches) => {
+         let _ = PATCHES.set(patches);
+      },
+      Err(err) => log::warn!("favorite media: {err}"),
+   }
 }
 
 pub fn take() -> Result<u64, UiRefusal> {
-   let Some(Some(patches)) = PATCHES.get() else {
+   let Some(patches) = PATCHES.get() else {
       return Err(UiRefusal::NotFoundInThisBuild);
    };
    let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -52,7 +56,7 @@ pub fn release(handle: u64) -> bool {
    };
    holds.swap_remove(at);
    if holds.is_empty()
-      && let Some(Some(patches)) = PATCHES.get()
+      && let Some(patches) = PATCHES.get()
    {
       write(patches, false);
    }
@@ -64,19 +68,11 @@ fn write(patches: &[CodePatch; 4], on: bool) -> bool {
    let Some(state) = phoenix_runtime::state() else {
       return false;
    };
-   let apply = |patch: &CodePatch| {
-      let bytes = if on { patch.patched } else { patch.shipped };
-      // SAFETY: each patch is one aligned arm64 instruction, which a thread
-      // runs whole, old or new, and the locator orders them so every mix of
-      // old and new keeps the viewer's own behavior or the patched one, when
-      // restored in reverse.
-      unsafe { state.image.write_code(patch.site, &bytes[..patch.len]) }
-         .inspect_err(|err| log::error!("favorite media: {err}"))
-         .is_ok()
-   };
-   if on {
-      patches.iter().all(apply)
-   } else {
-      patches.iter().rev().all(apply)
-   }
+   // SAFETY: each patch is one aligned arm64 instruction, which a thread
+   // runs whole, old or new, and the locator orders them so every mix of
+   // old and new keeps the viewer's own behavior or the patched one, when
+   // restored in reverse.
+   unsafe { apply_all(&state.image, patches, on) }
+      .inspect_err(|err| log::error!("favorite media: {err}"))
+      .is_ok()
 }
