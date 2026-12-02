@@ -1,5 +1,6 @@
 //! Panels plugins add to the user area above the account row
-//! (`phoenix.ui.addUserPanel`): a title, a subtitle and a row of buttons.
+//! (`phoenix.ui.addUserPanel`, and `ui.add-user-panel` for wasm plugins): a
+//! title, a subtitle and a row of buttons.
 //!
 //! The detour on the user panel render only marks the thread while the render
 //! runs. The render names its panel stack `user-panels` through `Div::id`, and
@@ -246,6 +247,11 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
    unsafe { wrap(slot, stack, rc) }
 }
 
+/// Whether the user panel render is hooked, so panels draw.
+pub fn hooked() -> bool {
+   ORIG.get().is_some()
+}
+
 /// Whether this thread is inside the user panel render.
 pub fn inside() -> bool {
    IN_PANEL.get()
@@ -479,7 +485,9 @@ fn press(id: u64) {
          .name("sunbird-user-panel".to_owned())
          .spawn(move || {
             while let Ok(id) = rx.recv() {
-               if let Some(engine) = phoenix_runtime::engine() {
+               if id & phoenix_runtime::wasm::OWNED != 0 {
+                  phoenix_runtime::wasm_button_pressed(id);
+               } else if let Some(engine) = phoenix_runtime::engine() {
                   js::ui::press_user_panel_button(&engine, id);
                }
             }

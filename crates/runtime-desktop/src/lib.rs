@@ -95,6 +95,7 @@ use phoenix_runtime::{
    Notice,
    PageEvent,
    PageSpec,
+   PanelSpec,
    Picker,
    Platform,
    Plugin,
@@ -746,6 +747,49 @@ impl Platform for Desktop {
 
    fn remove_shortcut(&self, id: u64) {
       shortcuts::release_wasm(id);
+   }
+
+   fn user_panels(&self) -> Result<(), UiRefusal> {
+      if user_panel::hooked() {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn show_user_panel(&self, id: u64, panel: Option<&PanelSpec>) {
+      let Some(panel) = panel else {
+         user_panel::remove(&[id]);
+         return;
+      };
+      user_panel::set(user_panel::Panel {
+         id,
+         title: panel.title.clone(),
+         subtitle: panel.subtitle.clone(),
+         progress: panel.progress.as_ref().map(|progress| {
+            user_panel::Progress {
+               value: progress.value,
+               start: progress.start.clone(),
+               end:   progress.end.clone(),
+            }
+         }),
+         buttons: panel
+            .buttons
+            .iter()
+            .map(|button| {
+               user_panel::Button {
+                  id:     button.id,
+                  label:  button.label.clone(),
+                  icon:   button.icon.as_ref().and_then(icons::path),
+                  active: button.active,
+               }
+            })
+            .collect(),
+      });
+   }
+
+   fn remove_user_panel(&self, id: u64) {
+      user_panel::remove(&[id]);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
