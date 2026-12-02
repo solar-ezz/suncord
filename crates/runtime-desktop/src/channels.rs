@@ -159,7 +159,13 @@ unsafe extern "C" fn label_detour(
 /// the row's label call.
 unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    RENDERS.fetch_add(1, Ordering::Relaxed);
-   if !CHANNELS.active() || item.is_null() || frame.is_null() {
+   let capture = {
+      #[cfg(windows)]
+      { crate::channel_sidebar_rows::capturing() }
+      #[cfg(not(windows))]
+      { false }
+   };
+   if (!CHANNELS.active() && !capture) || item.is_null() || frame.is_null() {
       return;
    }
    // SAFETY: the decoded slot holding the channel id is addressed from
@@ -172,6 +178,10 @@ unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    };
    if channel_id < MIN_SNOWFLAKE {
       return;
+   }
+   #[cfg(windows)]
+   if capture {
+      crate::channel_sidebar_rows::record(channel_id);
    }
    if let Some((start, end)) = pieces_for(channel_id) {
       // SAFETY: the setter just stored the label's `AnyElement` at the
