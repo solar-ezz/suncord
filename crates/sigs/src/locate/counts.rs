@@ -78,15 +78,16 @@ pub fn home_count(ix: &Index<'_>, friend_requests: usize) -> Found<usize> {
       .filter(|func| {
          func.start != friend_requests && !returns_badge(ix, func) && counts_incoming(func)
       })
-      // Build 2383 adds a memoized `(out, cell, &Store, _)` caller.
-      .filter(|func| !reads_third_arg(ix, func))
+      // Build 2383 adds a memoized `(out, cell, &Store, _)` caller, later
+      // builds an `(out, &Store)` one.
+      .filter(|func| !reads_arg(ix, func, 1) && !reads_arg(ix, func, 2))
       .one("Home count")
       .map(|func| func.start)
 }
 
-/// Whether `func` reads its third argument register before writing it.
-fn reads_third_arg(ix: &Index<'_>, func: &Func<'_>) -> bool {
-   let Some(arg) = ix.isa.arg(2) else {
+/// Whether `func` reads argument register `index` before writing it.
+fn reads_arg(ix: &Index<'_>, func: &Func<'_>, index: usize) -> bool {
+   let Some(arg) = ix.isa.arg(index) else {
       return false;
    };
    for step in func.steps() {
