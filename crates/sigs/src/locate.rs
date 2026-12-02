@@ -1680,10 +1680,8 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
          marks_in_flight(head, this) && loads(head, 0).is_some() && loads(head, 8).is_some()
       })
       .one("Wayland frame")?;
-   let head = frame.head(HEAD * 2);
-   let state = loads(&head, 0).ok_or("Wayland frame loads no state")?;
-   let force_render =
-      force_render(ix, &head, this, state).ok_or("Wayland frame force_render did not decode")?;
+   let force_render = force_render(ix, &frame.head(HEAD * 2), this)
+      .ok_or("Wayland frame force_render did not decode")?;
    let requests = ix
       .heads(8, |head| {
          loads(head, STATUS).is_some_and(|status| {
@@ -1708,11 +1706,10 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
                   }
             )
          });
-         let (last, body) = steps.split_last()?;
-         let Op::Jump(ping) = last.op else {
+         let Op::Jump(ping) = steps.last()?.op else {
             return None;
          };
-         (requested && passes_ping(ix, body, this) && ix.image.is_code(ping)).then_some(ping)
+         (requested && passes_ping(ix, &steps, this) && ix.image.is_code(ping)).then_some(ping)
       })
       .collect::<Vec<_>>();
    let ping = crate::one("Wayland request_frame", &requests)?;
@@ -1770,89 +1767,39 @@ fn marks_in_flight(head: &[Step], this: Reg) -> bool {
 /// it. The state's fields sit past 4 KiB, reached through `add r, state, #n`,
 /// so each register's offset from the state is followed in instruction order.
 #[cfg(desktop_locators)]
-fn force_render(ix: &Index<'_>, head: &[Step], this: Reg, state: Reg) -> Option<usize> {
-   let caller_saved = ix.isa.caller_saved();
-   let mut from_state = [None::<isize>; 32];
-   for step in head {
-      match step.op {
-         Op::Load {
-            reg,
-            base,
-            offset: 0,
-            size: 8,
-         } if reg == state && base == this => from_state[usize::from(reg)] = Some(0),
-         Op::Load {
-            base,
-            offset,
-            size: 1,
-            ..
-         } if from_state[usize::from(base)].is_some() => {
-            return from_state[usize::from(base)]
-               .and_then(|from| from.checked_add(offset))
-               .and_then(|at| usize::try_from(at).ok());
-         },
-         Op::Offset { reg, base, offset } => {
-            from_state[usize::from(reg)] =
-               from_state[usize::from(base)].and_then(|from| from.checked_add(offset));
-         },
-         Op::Move { dst, src } => from_state[usize::from(dst)] = from_state[usize::from(src)],
-         op => {
-            let clobbered = if matches!(op, Op::Call(_)) {
-               caller_saved | step.writes
-            } else {
-               step.writes
-            };
-            for (reg, held) in from_state.iter_mut().enumerate() {
-               if clobbered & (1 << reg) != 0 {
-                  *held = None;
-               }
-            }
-         },
-      }
-   }
-   None
+fn force_render(ix: &Index<'_>, head: &[Step], this: Reg) -> Option<usize> {
+   let steps = seeded_steps(ix, head.to_vec(), &[(this, 0)]);
+   let regs = regs_of(ix, &steps);
+   steps.iter().zip(&regs).find_map(|(step, regs)| {
+      let Op::Load {
+         base,
+         offset,
+         size: 1,
+         ..
+      } = step.op
+      else {
+         return None;
+      };
+      let Val::Spilled { slot, bias } = regs[usize::from(base)] else {
+         return None;
+      };
+      (arg_offset(Val::Stack(slot)) == Some(0)).then(|| {
+         bias
+            .checked_add(offset)
+            .and_then(|at| usize::try_from(at).ok())
+      })
+   })?
 }
 
-/// Whether `body` leaves `&self.ping` (`self + 0x18`) in the first argument:
-/// the offset taken off a copy of the receiver and moved there, calls
-/// clobbering the caller-saved registers.
+/// Whether `steps` reach their last with `&self.ping` (`self + 0x18`) in the
+/// first argument.
 #[cfg(desktop_locators)]
-fn passes_ping(ix: &Index<'_>, body: &[Step], this: Reg) -> bool {
+fn passes_ping(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
    const PING: isize = 0x18;
-   let caller_saved = ix.isa.caller_saved();
-   let mut receiver = 1u32 << this;
-   let mut ping = 0u32;
-   for step in body {
-      match step.op {
-         Op::Offset {
-            reg,
-            base,
-            offset: PING,
-         } if receiver & (1 << base) != 0 => {
-            receiver &= !(1 << reg);
-            ping |= 1 << reg;
-         },
-         Op::Move { dst, src } => {
-            for held in [&mut receiver, &mut ping] {
-               if *held & (1 << src) != 0 {
-                  *held |= 1 << dst;
-               } else {
-                  *held &= !(1 << dst);
-               }
-            }
-         },
-         op => {
-            let clobbered = if matches!(op, Op::Call(_)) {
-               caller_saved | step.writes
-            } else {
-               step.writes
-            };
-            receiver &= !clobbered;
-            ping &= !clobbered;
-         },
-      }
-   }
-   ping & (1 << this) != 0
+   let steps = seeded_steps(ix, steps.to_vec(), &[(this, 0)]);
+   regs_of(ix, &steps)
+      .last()
+      .is_some_and(|regs| arg_offset(regs[usize::from(this)]) == Some(PING))
 }
 
 /// `libdiscord_media::fetch`, the function that enters its tracing span.
