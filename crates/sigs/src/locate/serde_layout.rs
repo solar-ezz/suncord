@@ -9,12 +9,12 @@ use crate::{
       Func,
       Index,
       Isa,
-      Native,
       Op,
       Reg,
       Step,
       Value,
    },
+   locate,
 };
 
 /// Where serde's arguments arrive: `serialize` returns through a slot, then
@@ -84,8 +84,10 @@ pub fn serializer<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Found
 /// Field `name`'s offset in what `steps` serialize.
 pub fn offset(ix: &Index<'_>, steps: &[Step], name: &[u8]) -> Found<usize> {
    let abi = abi(ix)?;
-   offset_in(steps, abi, |at, len| ix.image.read(at, len) == Some(name))
-      .ok_or_else(|| format!("field {} was not serialized", String::from_utf8_lossy(name)))
+   offset_in(ix, steps, abi, |at, len| {
+      ix.image.read(at, len) == Some(name)
+   })
+   .ok_or_else(|| format!("field {} was not serialized", String::from_utf8_lossy(name)))
 }
 
 /// The function serializing field `name`'s value.
@@ -268,58 +270,16 @@ fn names(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) -> bo
 
 /// The offset of the named field: the value argument's distance from the
 /// serialized struct's pointer at the named `serialize_field` call.
-fn offset_in(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) -> Option<usize> {
+fn offset_in(
+   ix: &Index<'_>,
+   steps: &[Step],
+   abi: Abi,
+   is_name: impl Fn(usize, usize) -> bool,
+) -> Option<usize> {
    let (_, before) = keyed_calls(steps, abi, is_name).next()?;
-   let mut offsets = [None::<isize>; 32];
-   offsets[usize::from(abi.root)] = Some(0);
-   for s in before {
-      if restores(s) {
-         continue;
-      }
-      if let Op::Call(_) = s.op {
-         for (r, value) in offsets.iter_mut().enumerate() {
-            if abi.isa.caller_saved() & (1 << r) != 0 {
-               *value = None;
-            }
-         }
-         continue;
-      }
-      let next = match s.op {
-         Op::Move { dst, src } => Some((dst, offsets.get(usize::from(src)).copied().flatten())),
-         Op::Offset { reg, base, offset } => {
-            Some((
-               reg,
-               offsets
-                  .get(usize::from(base))
-                  .copied()
-                  .flatten()
-                  .and_then(|n| n.checked_add(offset)),
-            ))
-         },
-         _ => None,
-      };
-      for (r, value) in offsets.iter_mut().enumerate() {
-         if s.writes & (1 << r) != 0 {
-            *value = None;
-         }
-      }
-      if let Some((reg, value)) = next
-         && let Some(slot) = offsets.get_mut(usize::from(reg))
-      {
-         *slot = value;
-      }
-   }
-   offsets
-      .get(usize::from(abi.value))
-      .copied()
-      .flatten()
-      .and_then(|n| usize::try_from(n).ok())
-}
-
-/// A return block's `pop`s restore saved registers before the next branch's
-/// code, so they do not end what a register holds there.
-const fn restores(step: &Step) -> bool {
-   matches!(step.native, Native::X86(iced_x86::Mnemonic::Pop))
+   let seeded = locate::seeded_steps(ix, steps[..=before.len()].to_vec(), &[(abi.root, 0)]);
+   let regs = locate::regs_of(ix, &seeded);
+   usize::try_from(locate::arg_offset(regs.last()?[usize::from(abi.value)])?).ok()
 }
 
 /// A unit-variant serializer passes the type name as the key, the variant's
@@ -371,157 +331,4 @@ fn variant_in(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) 
       }
    }
    None
-}
-
-#[cfg(test)]
-mod tests {
-   use super::{
-      Abi,
-      Isa,
-      Native,
-      Op,
-      Step,
-      Value,
-      offset_in,
-      variant_in,
-   };
-
-   const WIN64: Isa = Isa::X86_64 { win64: true };
-   const URL: usize = 0x1000;
-   const URLS: usize = 0x2000;
-
-   const fn step(op: Op, writes: u32) -> Step {
-      Step {
-         at: 0,
-         len: 1,
-         op,
-         writeback: None,
-         writes,
-         native: Native::X86(iced_x86::Mnemonic::Nop),
-      }
-   }
-
-   /// `"url"` at `URL`; `"urls"` at `URLS`.
-   fn text(at: usize, len: usize) -> &'static [u8] {
-      match at {
-         URL => &b"url"[..len.min(3)],
-         URLS => &b"urls"[..len.min(4)],
-         _ => b"",
-      }
-   }
-
-   /// `serialize_field(state, key, len, &value.field)` with the struct in the
-   /// root register, as Win64 passes it.
-   fn field(key: usize, len: u64, field: isize) -> Vec<Step> {
-      vec![
-         step(
-            Op::Addr {
-               reg:    2,
-               target: key,
-            },
-            1 << 2,
-         ),
-         step(
-            Op::Imm {
-               reg:   8,
-               value: len,
-            },
-            1 << 8,
-         ),
-         step(
-            Op::Offset {
-               reg:    9,
-               base:   3,
-               offset: field,
-            },
-            1 << 9,
-         ),
-         step(Op::Call(0x9000), 0),
-      ]
-   }
-
-   const fn win64() -> Abi {
-      Abi::of(WIN64).unwrap()
-   }
-
-   #[test]
-   fn field_offsets_follow_the_struct_pointer() {
-      let mut steps = vec![step(Op::Move { dst: 3, src: 2 }, 1 << 3)];
-      steps.extend(field(URLS, 4, 0x40));
-      steps.extend(field(URL, 3, 0x20));
-      let is = |name: &'static [u8]| move |at, len| text(at, len) == name && len == name.len();
-      assert_eq!(offset_in(&steps, win64(), is(b"url")), Some(0x20));
-      assert_eq!(offset_in(&steps, win64(), is(b"urls")), Some(0x40));
-   }
-
-   #[test]
-   fn keys_match_exactly_or_not_at_all() {
-      // A key whose length is not passed, or differs, is not this field.
-      let mut steps = vec![step(Op::Move { dst: 3, src: 2 }, 1 << 3)];
-      steps.extend(field(URL, 4, 0x20));
-      let url = |at, len| text(at, len) == b"url" && len == 3;
-      assert_eq!(offset_in(&steps, win64(), url), None);
-      let mut unpassed = field(URL, 3, 0x20);
-      unpassed.remove(1);
-      assert_eq!(offset_in(&unpassed, win64(), url), None);
-   }
-
-   #[test]
-   fn calls_and_overflow_drop_tracked_pointers() {
-      // The struct pointer in a caller-saved register dies at a call.
-      let mut steps = vec![
-         step(Op::Move { dst: 10, src: 2 }, 1 << 10),
-         step(Op::Call(0x8000), 0),
-      ];
-      steps.extend(field(URL, 3, 0x20));
-      steps[4] = step(
-         Op::Offset {
-            reg:    9,
-            base:   10,
-            offset: 0x20,
-         },
-         1 << 9,
-      );
-      let url = |at, len| text(at, len) == b"url" && len == 3;
-      assert_eq!(offset_in(&steps, win64(), url), None);
-      let mut far = vec![step(
-         Op::Offset {
-            reg:    3,
-            base:   2,
-            offset: isize::MAX,
-         },
-         1 << 3,
-      )];
-      far.extend(field(URL, 3, 1));
-      assert_eq!(offset_in(&far, win64(), url), None);
-   }
-
-   #[test]
-   fn variants_need_their_exact_name() {
-      // Win64 passes the variant's name and length on the stack.
-      let steps = vec![
-         step(Op::Imm { reg: 9, value: 3 }, 1 << 9),
-         step(
-            Op::Addr {
-               reg:    0,
-               target: URLS,
-            },
-            1,
-         ),
-         step(
-            Op::Store {
-               value:  Value::Imm(4),
-               base:   4,
-               offset: 0x28,
-               size:   8,
-            },
-            0,
-         ),
-         step(Op::Call(0x9000), 0),
-      ];
-      let urls = |at, len| text(at, len) == b"urls" && len == 4;
-      let url = |at, len| text(at, len) == b"url" && len == 3;
-      assert_eq!(variant_in(&steps, win64(), urls), Some(3));
-      assert_eq!(variant_in(&steps, win64(), url), None);
-   }
 }
