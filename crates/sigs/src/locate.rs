@@ -1340,7 +1340,7 @@ pub fn notification_gate(ix: &Index<'_>) -> Found<usize> {
       return Ok(enforced.start);
    }
    let callers = enforced.callers();
-   let steps = callers.iter().map(crate::index::Func::steps).collect::<Vec<_>>();
+   let steps = callers.iter().map(Func::steps).collect::<Vec<_>>();
    let mut maps = steps.iter().flat_map(|steps| kind_maps(steps)).collect::<Vec<_>>();
    // Builds before 2383 also hold an unmapped read in another predicate, so
    // the read counts only where no mapping is left.

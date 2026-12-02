@@ -380,12 +380,11 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
       })
    };
    // `Div::child::<SharedString>` sits near `div_child_div` and pushes onto
-   // the same children list. Only its kind counts: build 2383 puts an unwind
-   // funclet in between, whose `Div` drop also drops strings.
-   let push = div_push_any;
+   // the same children list. Build 2383 puts an unwind funclet in between,
+   // whose `Div` drop also drops strings, so only a caller of that push counts.
    let str_into_any = std::iter::successors(Some(child), Func::next)
       .take(NEIGHBOURS + 1)
-      .filter(|func| push.is_some_and(|push| func.calls().contains(&push)))
+      .filter(|func| div_push_any.is_some_and(|push| func.calls().contains(&push)))
       .find_map(|func| {
          func
             .calls()

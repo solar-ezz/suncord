@@ -71,7 +71,6 @@ use phoenix_sigs::{
       modal::{
          Dismiss,
          ModalLayout,
-         OVERLAY_ARGS as OVERLAY_ARG_RANGE,
       },
       scale_fade::ScaleFadeLayout,
       settings,
@@ -439,8 +438,8 @@ struct RawVecAny {
 }
 
 /// `Workspace::render_overlays(sret, .., window, cx)`, which builds have given
-/// five and nine arguments. The detour takes and forwards as many as
-/// [`OVERLAY_ARG_RANGE`] allows; a function never reads the extra ones.
+/// five and nine arguments. The detour takes and forwards the twelve the
+/// locator allows, and a function never reads the extra ones.
 type OverlayRenderFn = unsafe extern "C" fn(
    sret: *mut RawVecAny,
    a1: usize,
@@ -2180,7 +2179,7 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       },
    }
 
-   let args = found.overlay_args.max(*OVERLAY_ARG_RANGE.start());
+   let args = found.overlay_args;
    // arm64's return slot thunks carry seven arguments after the slot.
    if !crate::X86_CODE && args > 8 {
       log::warn!("desktop modal: Workspace::render_overlays takes {args} arguments, skipping");

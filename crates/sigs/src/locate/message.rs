@@ -16,6 +16,7 @@ use crate::{
    index::{
       Func,
       Index,
+      Isa,
       Native,
       Op,
       Reg,
@@ -113,7 +114,7 @@ fn takes_row(ix: &Index<'_>, render: &Func<'_>, rc: usize) -> bool {
    let (Some(row), Ok(rc)) = (ix.isa.arg(1), isize::try_from(rc)) else {
       return false;
    };
-   !matches!(ix.isa, crate::index::Isa::Aarch64)
+   ix.isa != Isa::Aarch64
       && render.steps().iter().take(HEAD).any(|step| {
          matches!(step.op, Op::Load { base, offset, size: 8, .. } if base == row && offset == rc)
       })

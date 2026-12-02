@@ -8,9 +8,13 @@ use crate::{
       Isa,
       Op,
       Reg,
+      Value,
       flow,
    },
-   locate::entry_hookable,
+   locate::{
+      entry_hookable,
+      stack_arity,
+   },
    one,
 };
 
@@ -89,7 +93,7 @@ fn reads_third_arg(ix: &Index<'_>, func: &Func<'_>) -> bool {
       let reads = match step.op {
          Op::Move { src, .. } => src == arg,
          Op::Load { base, .. } | Op::Offset { base, .. } => base == arg,
-         Op::Store { value, base, .. } => base == arg || value == crate::index::Value::Reg(arg),
+         Op::Store { value, base, .. } => base == arg || value == Value::Reg(arg),
          _ => false,
       };
       if reads {
@@ -318,20 +322,16 @@ fn returns_badge(ix: &Index<'_>, func: &Func<'_>) -> bool {
       && tail.iter().any(|step| step.writes & 1 << second != 0)
 }
 
-/// Whether `first` and `second` run the same instructions, whatever they
-/// branch to or call. Each copy of a generic calls its own copies of others.
 /// Whether two copies of the badge builder read the same stack arguments:
 /// build 2383 compiles one per id with different code.
 fn same_arity(ix: &Index<'_>, first: usize, second: usize) -> bool {
-   let arity = |func: usize| {
-      ix.func(func)
-         .ok()
-         .and_then(|func| crate::locate::stack_arity(ix, &func))
-   };
+   let arity = |func: usize| ix.func(func).ok().and_then(|func| stack_arity(ix, &func));
    let first = arity(first);
    first.is_some() && first == arity(second)
 }
 
+/// Whether `first` and `second` run the same instructions, whatever they
+/// branch to or call. Each copy of a generic calls its own copies of others.
 fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
    let shape = |func: usize| {
       ix.func(func).map(|func| {
