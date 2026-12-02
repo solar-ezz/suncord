@@ -331,12 +331,13 @@ fn same_arity(ix: &Index<'_>, first: usize, second: usize) -> bool {
 }
 
 /// Whether `first` and `second` run the same instructions, whatever they
-/// branch to or call. Each copy of a generic calls its own copies of others.
+/// branch to or call, but for a few in 32. Each copy of a generic calls its
+/// own copies of others, and macOS outlines different runs of each.
 fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
    let shape = |func: usize| {
       ix.func(func).map(|func| {
          func
-            .steps()
+            .flat_steps()
             .iter()
             .map(|step| {
                let op = match step.op {
@@ -352,5 +353,23 @@ fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
             .collect::<Vec<_>>()
       })
    };
-   matches!((shape(first), shape(second)), (Ok(first), Ok(second)) if first == second)
+   let (Ok(first), Ok(second)) = (shape(first), shape(second)) else {
+      return false;
+   };
+   // Longest common subsequence, as outlining moves a few steps around.
+   let mut row = vec![0_usize; second.len() + 1];
+   for step in &first {
+      let mut diagonal = 0;
+      for (at, other) in second.iter().enumerate() {
+         let above = row[at + 1];
+         row[at + 1] = if step == other {
+            diagonal + 1
+         } else {
+            above.max(row[at])
+         };
+         diagonal = above;
+      }
+   }
+   let common = row[second.len()];
+   first.len().max(second.len()) <= common + common / 32
 }
