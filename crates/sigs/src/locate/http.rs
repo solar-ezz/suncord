@@ -697,39 +697,69 @@ fn stream_vtable(image: &Image<'_>, vtable: usize) -> bool {
       && align <= 64
 }
 
-/// The host's `(__rust_alloc, __rust_dealloc)` on arm64, from `alloc_or_oom`:
-/// its first call reaches `__rust_alloc`, and `__rust_dealloc` follows it,
-/// negating the size for its live-bytes counter.
+/// The host's `(__rust_alloc, __rust_dealloc)` on arm64, from `alloc_or_oom`.
+///
+/// Its first call reaches `__rust_alloc`, and `__rust_dealloc` negates the
+/// size for its live-bytes counter. It follows `__rust_alloc`, or on newer
+/// macOS builds loads the allocator state that `__rust_alloc`'s first callee
+/// reads.
 pub fn host_allocator(ix: &Index<'_>, alloc_or_oom: usize) -> Found<(usize, usize)> {
    let image = ix.image;
-   let alloc = ix
-      .func(alloc_or_oom)?
-      .flat_steps()
-      .iter()
-      .find_map(|step| {
+   let first_call = |func: &Func<'_>| {
+      func.flat_steps().iter().find_map(|step| {
          match step.op {
             Op::Call(target) if image.is_function(target) => Some(target),
             _ => None,
          }
       })
-      .ok_or("alloc_or_oom calls no allocator")?;
+   };
+   let alloc = first_call(&ix.func(alloc_or_oom)?).ok_or("alloc_or_oom calls no allocator")?;
+   let frees = |start: usize, end: usize| {
+      let negates = op::decode(image, ix.isa, start, end).iter().any(|step| {
+         matches!(step.native, Native::Arm64(Insn::Other(word)) if word & 0xFFE0_FFE0 == 0xCB00_03E0)
+      });
+      negates && counts_down(ix, start, end)
+   };
    let (_, end) = image
       .function_bounds(alloc)
       .ok_or("__rust_alloc has no bounds")?;
-   let (dealloc, dealloc_end) = image
-      .function_bounds(end)
-      .ok_or("nothing follows __rust_alloc")?;
-   let negates = op::decode(image, ix.isa, dealloc, dealloc_end)
-      .iter()
-      .any(|step| {
-         matches!(step.native, Native::Arm64(Insn::Other(word)) if word & 0xFFE0_FFE0 == 0xCB00_03E0)
-      });
-   if dealloc != end || !negates || !counts_down(ix, dealloc, dealloc_end) {
-      return Err(format!(
-         "no __rust_dealloc after __rust_alloc {alloc:#x} (next {dealloc:#x})"
-      ));
+   if let Some((next, next_end)) = image.function_bounds(end)
+      && next == end
+      && frees(next, next_end)
+   {
+      return Ok((alloc, next));
    }
-   Ok((alloc, dealloc))
+   let state = ix
+      .func(alloc)
+      .ok()
+      .as_ref()
+      .and_then(first_call)
+      .and_then(|gate| {
+         ix.func(gate).ok()?.steps().iter().find_map(|step| {
+            match step.op {
+               Op::Global {
+                  target,
+                  store: false,
+               } => Some(target),
+               _ => None,
+            }
+         })
+      })
+      .ok_or_else(|| format!("__rust_alloc {alloc:#x} reads no allocator state"))?;
+   let found = ix
+      .loaders(state..state + 1)
+      .into_iter()
+      .filter(|func| frees(func.start, func.end))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   match found[..] {
+      [dealloc] => Ok((alloc, dealloc)),
+      _ => {
+         Err(format!(
+            "__rust_alloc {alloc:#x} state {state:#x} has deallocs {found:#x?}"
+         ))
+      },
+   }
 }
 
 /// Whether `[start, end)` counts freed bytes down with an atomic: an x86
