@@ -219,7 +219,15 @@ fn interactivity_dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Option<Dismis
    }) {
       return Err(format!("on_mouse_down helpers disagree: {by_vec:x?}"));
    }
-   if by_vec.get(1).is_some_and(|&(next, _)| top < 3 * next) {
+   // `on_mouse_up` has the same shape and pushes to the `Vec` GPUI declares
+   // right after the mouse down one.
+   let lowest = by_vec
+      .iter()
+      .all(|(_, found)| found.mouse_down_listeners >= best.mouse_down_listeners);
+   if by_vec
+      .get(1)
+      .is_some_and(|&(next, _)| top < 3 * next && !(lowest && top > next))
+   {
       return Err(format!("on_mouse_down is ambiguous: {by_vec:x?}"));
    }
    Ok(Some(best))
