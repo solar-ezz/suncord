@@ -929,6 +929,68 @@ declare namespace Phoenix {
     ): Remover;
   }
 
+  /// One codec capability entry in Voice Gateway OP 1 `SELECT_PROTOCOL`.
+  interface VoiceCodecEntry {
+    name: string;
+    type: "audio" | "video" | string;
+    priority: number;
+    payload_type: number;
+    rtx_payload_type?: number | null;
+    encode?: boolean;
+    decode?: boolean;
+    [key: string]: unknown;
+  }
+
+  /// Outgoing Voice Gateway `SELECT_PROTOCOL` payload (op 1).
+  interface VoiceSelectProtocol {
+    protocol: string;
+    data: Record<string, unknown>;
+    codecs?: VoiceCodecEntry[];
+    [key: string]: unknown;
+  }
+
+  /// Incoming Voice Gateway `SESSION_DESCRIPTION` payload (op 4).
+  interface VoiceSessionDescription {
+    mode: string;
+    secret_key?: number[];
+    audio_codec: string;
+    video_codec: string;
+    media_session_id?: string;
+    dave_protocol_version?: number;
+    sdp?: string;
+    [key: string]: unknown;
+  }
+
+  /// Voice Gateway `VIDEO` payload (op 12).
+  interface VoiceVideo {
+    audio_ssrc?: number;
+    video_ssrc?: number;
+    streams?: Array<Record<string, unknown>>;
+    codecs?: VoiceCodecEntry[];
+    [key: string]: unknown;
+  }
+
+  interface VoiceGatewaySendPayloads {
+    1: VoiceSelectProtocol;
+    12: VoiceVideo;
+  }
+
+  /// Voice Gateway WebSocket frame hooks (desktop only, requires `hooks` permission).
+  interface VoiceGateway {
+    /// Intercepts outgoing Voice Gateway frames for numeric opcode `op`.
+    /// Identify (0) and Resume (7) carry credentials and cannot be hooked.
+    onSend<Op extends keyof VoiceGatewaySendPayloads>(
+      op: Op,
+      handler: (
+        payload: VoiceGatewaySendPayloads[Op]
+      ) => VoiceGatewaySendPayloads[Op] | false | void
+    ): Remover;
+    onSend<P = unknown>(
+      op: number,
+      handler: (payload: P) => P | false | void
+    ): Remover;
+  }
+
   /// One handle per entry in the client's gateway registry, read from the
   /// running binary. Events without a payload type here are `Sig<unknown>`, and
   /// any event can be missing from a given build.
@@ -1024,6 +1086,8 @@ declare namespace Phoenix {
   interface Api {
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
+    /// Voice Gateway WebSocket frame hooks (desktop only).
+    readonly voiceGateway: VoiceGateway;
     /// Observes a hook point after the client handled it.
     on<P>(sig: Sig<P>, listener: (payload: P) => void): void;
     hook<P>(sig: Sig<P>, hooks: Hooks<P>): void;

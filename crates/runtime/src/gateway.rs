@@ -674,7 +674,7 @@ unsafe fn text<'a>(raw: RawStr) -> Option<&'a str> {
 /// Runs `work` on the engine, logging JS errors and panics instead of unwinding
 /// into the host. Nested gateway calls made while JS runs go straight to the
 /// original.
-fn run_js<T>(
+pub(crate) fn run_js<T>(
    state: &State,
    work: impl FnOnce(&mut crate::js::Engine) -> Result<T, Error>,
 ) -> Option<T> {
