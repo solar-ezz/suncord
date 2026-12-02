@@ -335,6 +335,7 @@ pub enum Control {
    },
    Number(f64),
    Button,
+   Notice { danger: bool },
 }
 
 impl Control {
@@ -357,7 +358,12 @@ impl Control {
                .collect();
             Some(Chosen::List(next))
          },
-         Self::Switch(_) | Self::Text(_) | Self::Secret(_) | Self::Number(_) | Self::Button => None,
+         Self::Switch(_)
+         | Self::Text(_)
+         | Self::Secret(_)
+         | Self::Number(_)
+         | Self::Button
+         | Self::Notice { .. } => None,
       }
    }
 }

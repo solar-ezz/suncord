@@ -88,7 +88,8 @@ fn submit(field: Field) {
             Control::Switch(_)
             | Control::Select { .. }
             | Control::Multi { .. }
-            | Control::Button => return,
+            | Control::Button
+            | Control::Notice { .. } => return,
          };
          phoenix_runtime::set_setting(&plugin.name, &setting.key, value);
       },
