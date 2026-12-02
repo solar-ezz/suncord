@@ -64,7 +64,10 @@ use phoenix_sigs::locate::{
 use phoenix_sigs::{
    layout,
    locate::{
-      fields::FieldLayout,
+      fields::{
+         FieldLayout,
+         Placeholders,
+      },
       modal::{
          Dismiss,
          ModalLayout,
@@ -2441,7 +2444,7 @@ unsafe fn new_field_entity(
       );
       if !field.is_null()
          && field as usize != 1
-         && let Some(slots) = tf.layout.placeholders
+         && let Placeholders::Field(slots) = tf.layout.placeholders
       {
          for slot in slots {
             field
@@ -3640,8 +3643,8 @@ unsafe fn field_element(
          ta.put(rows + 2, [1u8, lines]);
       }
       // The constructor leaves the slot `None`, so nothing is dropped.
-      if let Some(slot) = tf.layout.text_area_placeholder {
-         ta.put(slot, SharedString::from_static(placeholder));
+      if let Placeholders::Elements { text_area, .. } = tf.layout.placeholders {
+         ta.put(text_area, SharedString::from_static(placeholder));
       }
       // SAFETY: constructor initialized `ta`; `text_area_into_any` initializes
       // all of `any` before it is read.
@@ -3651,8 +3654,8 @@ unsafe fn field_element(
       // SAFETY: `entity` is a live handle and `ti` is a zeroed local the
       // constructor writes an initialised `RawTextInput` into.
       unsafe { (tf.text_input_new)(&raw mut ti, &raw const entity) };
-      if let Some(slot) = tf.layout.text_input_placeholder {
-         ti.put(slot, SharedString::from_static(placeholder));
+      if let Placeholders::Elements { text_input, .. } = tf.layout.placeholders {
+         ti.put(text_input, SharedString::from_static(placeholder));
       }
       // SAFETY: constructor initialized `ti`; `text_input_into_any` initializes
       // all of `any` before it is read.

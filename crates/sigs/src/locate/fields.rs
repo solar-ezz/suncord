@@ -60,24 +60,30 @@ pub struct TextFields {
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct FieldLayout {
-   pub text_input_size:        usize,
-   pub text_input_entity:      usize,
-   pub text_area_size:         usize,
-   pub text_area_entity:       usize,
+   pub text_input_size:   usize,
+   pub text_input_entity: usize,
+   pub text_area_size:    usize,
+   pub text_area_entity:  usize,
    /// `TextArea`'s `min_rows: Option<u8>`, `max_rows` 2 bytes on.
-   pub text_area_rows:         Option<usize>,
-   /// The two placeholder `Option<SharedString>`s in `FieldState`, which
-   /// build 2383 dropped.
-   pub placeholders:           Option<[usize; 2]>,
-   /// The placeholder `Option<SharedString>` in `TextInput`.
-   pub text_input_placeholder: Option<usize>,
-   /// The placeholder `Option<SharedString>` in `TextArea`.
-   pub text_area_placeholder:  Option<usize>,
-   pub pending_value:          usize,
+   pub text_area_rows:    Option<usize>,
+   pub placeholders:      Placeholders,
+   pub pending_value:     usize,
    /// `App`'s `EntityMap`.
-   pub app_entities:           usize,
+   pub app_entities:      usize,
    /// The `Weak` inside a `WeakEntity`, what `weak_drop` takes a pointer to.
-   pub weak_ptr:               usize,
+   pub weak_ptr:          usize,
+}
+
+/// Where a field's placeholder `Option<SharedString>` lives.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum Placeholders {
+   /// The two slots in `FieldState`.
+   Field([usize; 2]),
+   /// The slots in the hosted `TextInput` and `TextArea`, from build 2383.
+   Elements {
+      text_input: usize,
+      text_area:  usize,
+   },
 }
 
 #[derive(Clone, Copy)]
@@ -125,13 +131,13 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
       into_any(ix, b"mana_html::hosted::text_input::TextInput")?;
    let (text_area_into_any, text_area_size) =
       into_any(ix, b"mana_html::hosted::text_area::TextArea")?;
-   let text_input_placeholder = placeholder_slot(ix, text_input_size);
-   let text_area_placeholder = placeholder_slot(ix, text_area_size);
-   let (placeholders, [text_input_placeholder, text_area_placeholder]) =
-      field_placeholders(slots, set_value.pending_value, [
-         text_input_placeholder,
-         text_area_placeholder,
-      ])?;
+   let placeholders = placeholders(
+      ix,
+      slots,
+      set_value.pending_value,
+      text_input_size,
+      text_area_size,
+   )?;
    let hosted = hosted_news(ix, single.entity_clone);
    let hosted_new = |size: usize, name: &str| {
       let mut hits = hosted
@@ -197,8 +203,6 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
          text_area_entity,
          text_area_rows: (rows.len() == 1).then(|| rows[0]),
          placeholders,
-         text_input_placeholder,
-         text_area_placeholder,
          pending_value: set_value.pending_value,
          app_entities,
          weak_ptr: single.weak_ptr,
@@ -716,36 +720,40 @@ fn into_any(ix: &Index<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
    Ok((func, size))
 }
 
-/// `FieldState`'s two placeholder slots, or else `TextInput`'s and `TextArea`'s.
-type Placeholders = (Option<[usize; 2]>, [Option<usize>; 2]);
-
 /// `FieldState`'s two placeholder slots besides `pending_value` among the
-/// `slots` `FieldState::new` clears.
+/// `slots` `FieldState::new` clears, or else the hosted elements' own.
 ///
-/// Build 2383 moved them onto the hosted elements (`TextInput`'s and
-/// `TextArea`'s in `elements`), so `FieldState::new` clears `pending_value`
-/// alone and `slots` are a callee's. One of the two places must hold them,
-/// and builds that still keep them in `FieldState` get only those, as before.
-fn field_placeholders(
+/// Build 2383 moved them onto the elements, so `FieldState::new` clears
+/// `pending_value` alone and `slots` are a callee's.
+fn placeholders(
+   ix: &Index<'_>,
    slots: [usize; 3],
    pending_value: usize,
-   elements: [Option<usize>; 2],
+   text_input_size: usize,
+   text_area_size: usize,
 ) -> Found<Placeholders> {
-   let field = match slots
+   if let [first, second] = slots
       .into_iter()
       .filter(|&slot| slot != pending_value)
       .collect::<Vec<_>>()[..]
+      && slots.contains(&pending_value)
    {
-      [first, second] if slots.contains(&pending_value) => Some([first, second]),
-      _ => None,
-   };
-   if field.is_none() && elements.contains(&None) {
+      return Ok(Placeholders::Field([first, second]));
+   }
+   let elements = [
+      placeholder_slot(ix, text_input_size),
+      placeholder_slot(ix, text_area_size),
+   ];
+   let [Some(text_input), Some(text_area)] = elements else {
       return Err(format!(
          "no placeholder slots: FieldState::new clears {slots:x?} besides pending_value \
           {pending_value:#x}, TextInput and TextArea {elements:x?}"
       ));
-   }
-   Ok((field, if field.is_some() { [None; 2] } else { elements }))
+   };
+   Ok(Placeholders::Elements {
+      text_input,
+      text_area,
+   })
 }
 
 /// The `Option<SharedString>` a hosted element of `size` bytes shows while
