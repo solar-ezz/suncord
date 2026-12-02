@@ -180,6 +180,13 @@ if [ -n "\$version" ] && [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)"
    fi
 fi
 [ "\${1:-}" = --update ] && exit 0
+# Without the loader Discord would only show its access gate.
+if [ ! -f "\$home/libphoenix.so" ]; then
+   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
+   command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
+   echo "\$msg" >&2
+   exit 1
+fi
 while [ "\${1:-}" = --no-runtime ] || [ "\${1:-}" = --gate-only ]; do
    export SUNBIRD_GATE_ONLY=1
    shift
@@ -205,13 +212,6 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       [ -z "\$alive" ] && break
       sleep 0.5
    done
-fi
-# Without the loader Discord would only show its access gate.
-if [ ! -f "\$home/libphoenix.so" ]; then
-   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
-   command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
-   echo "\$msg" >&2
-   exit 1
 fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
