@@ -227,18 +227,18 @@ extern "C" fn animated(
 }
 
 fn still_image(url: &[u8]) -> bool {
+   const STILLS: [&[u8]; 10] = [
+      b"png", b"jpg", b"jpeg", b"jfif", b"webp", b"bmp", b"tif", b"tiff", b"heic", b"heif",
+   ];
    let path = url
       .split(|&b| b == b'?' || b == b'#')
       .next()
       .unwrap_or_default();
-   let Some(dot) = path.iter().rposition(|&b| b == b'.') else {
-      return false;
-   };
-   let ext = path[dot + 1..].to_ascii_lowercase();
-   let stills: [&[u8]; 10] = [
-      b"png", b"jpg", b"jpeg", b"jfif", b"webp", b"bmp", b"tif", b"tiff", b"heic", b"heif",
-   ];
-   stills.contains(&ext.as_slice())
+   path.iter().rposition(|&b| b == b'.').is_some_and(|dot| {
+      STILLS
+         .iter()
+         .any(|still| path[dot + 1..].eq_ignore_ascii_case(still))
+   })
 }
 
 extern "C" fn accessory(

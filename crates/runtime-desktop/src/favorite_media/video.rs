@@ -90,7 +90,6 @@ extern "C" fn finish(out: *mut u8, root: *mut u8) -> *mut u8 {
    let (component, app) = RENDERING.get();
    if ENABLED.load(Ordering::Acquire)
       && component != 0
-      && RENDER.get().is_some()
       && let Some(found) = FOUND.get()
    {
       // SAFETY: this call runs inside the render that recorded the component,

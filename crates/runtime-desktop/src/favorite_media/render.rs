@@ -9,6 +9,7 @@ use std::{
       Hasher,
    },
    sync::{
+      LazyLock,
       Mutex,
       OnceLock,
       PoisonError,
@@ -52,7 +53,7 @@ static ORIGINAL: OnceLock<RenderFn> = OnceLock::new();
 static CLICK: OnceLock<ClickFn> = OnceLock::new();
 /// URL hashes of still images promoted to animated items, whose favorite
 /// metadata this module supplied.
-static PROMOTED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+static PROMOTED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
 // ponytail: cleared wholesale past this size, an LRU if long sessions lose
 // stars.
 const MAX_PROMOTED: usize = 4096;
@@ -96,14 +97,11 @@ pub(super) fn key(url: &[u8]) -> u64 {
 }
 
 pub(super) fn promote(url: &[u8]) {
-   let key = key(url);
-   let mut guard = PROMOTED.lock().unwrap_or_else(PoisonError::into_inner);
-   let set = guard.get_or_insert_with(HashSet::new);
+   let mut set = PROMOTED.lock().unwrap_or_else(PoisonError::into_inner);
    if set.len() >= MAX_PROMOTED {
       set.clear();
    }
-   set.insert(key);
-   drop(guard);
+   set.insert(key(url));
 }
 
 /// Whether `url` is a still image promoted here, so its favorite metadata is
@@ -112,8 +110,7 @@ pub(super) fn is_promoted(url: &[u8]) -> bool {
    PROMOTED
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .as_ref()
-      .is_some_and(|set| set.contains(&key(url)))
+      .contains(&key(url))
 }
 
 fn promoted_image(item: *const u8, found: &FavoriteMedia) -> bool {
