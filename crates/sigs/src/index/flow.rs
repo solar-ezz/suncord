@@ -212,6 +212,17 @@ pub fn follow(
             offset,
             size: 8,
          } if holds(value) => (Some((base, offset)), None),
+         Op::StorePair {
+            values: [first, second],
+            base,
+            offset,
+            size: 8,
+         } if holds(first) || holds(second) => {
+            (
+               Some((base, if holds(first) { offset } else { offset + 8 })),
+               None,
+            )
+         },
          Op::Move { dst, src } if holds(src) => (None, Some(dst)),
          Op::Load {
             reg,
