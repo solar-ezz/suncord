@@ -379,6 +379,9 @@ fn x86(
    // The immediate the previous instruction pushed: `push 1; pop rsi` is how
    // ELF builds load small constants.
    let mut pushed = None;
+   // The frame size a Win64 prologue over a page loads for `__chkstk`, `mov
+   // eax, size; call __chkstk; sub rsp, rax`.
+   let mut probe = None;
    while steps.len() < limit && decoder.can_decode() {
       decoder.decode_out(&mut instruction);
       if instruction.is_invalid() {
@@ -620,8 +623,24 @@ fn x86(
             Some((SP, -(instruction.immediate(1).cast_signed() as isize)))
          },
          Mnemonic::Add if moves_sp => Some((SP, instruction.immediate(1).cast_signed() as isize)),
+         Mnemonic::Sub
+            if instruction.op0_register() == Register::RSP
+               && instruction.op1_register() == Register::RAX =>
+         {
+            probe.map(|size: isize| (SP, -size))
+         },
          _ => None,
       };
+      if instruction.op0_kind() == OpKind::Register
+         && matches!(instruction.op0_register(), Register::EAX | Register::RAX)
+      {
+         probe = match op {
+            Op::Imm { value, .. } if instruction.mnemonic() == Mnemonic::Mov => {
+               Some(value.cast_signed() as isize)
+            },
+            _ => None,
+         };
+      }
       pushed = (instruction.mnemonic() == Mnemonic::Push
          && matches!(
             instruction.op0_kind(),
