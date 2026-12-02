@@ -764,6 +764,7 @@ impl Platform for Desktop {
       };
       user_panel::set(user_panel::Panel {
          id,
+         image: panel.image.clone(),
          title: panel.title.clone(),
          subtitle: panel.subtitle.clone(),
          progress: panel.progress.as_ref().map(|progress| {

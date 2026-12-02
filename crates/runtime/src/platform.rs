@@ -84,6 +84,8 @@ pub struct PanelButtonSpec {
 /// A wasm plugin's panel above the account row, as the platform draws it.
 #[derive(Clone, Debug)]
 pub struct PanelSpec {
+   /// Drawn square before the title and subtitle.
+   pub image:    Option<String>,
    pub title:    String,
    pub subtitle: String,
    pub progress: Option<ProgressSpec>,

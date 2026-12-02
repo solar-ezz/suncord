@@ -1662,8 +1662,8 @@ fn button_ids(
 
 impl Guest {
    /// `panel` as the platform draws it, its buttons with the ids in `ids`.
-   /// An icon the plugin has no grant for is left out, so its button shows
-   /// its label.
+   /// An image the plugin has no grant for is left out, and so is such an
+   /// icon, so its button shows its label.
    fn panel_spec(&self, panel: ui::Panel, ids: &[PanelButtonId]) -> PanelSpec {
       let buttons = panel
          .buttons
@@ -1682,6 +1682,9 @@ impl Guest {
          })
          .collect();
       PanelSpec {
+         image: panel
+            .image
+            .filter(|uri| self.plugin.permissions.image(uri)),
          title: panel.title,
          subtitle: panel.subtitle,
          progress: panel.progress.map(|progress| {
