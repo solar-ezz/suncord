@@ -229,6 +229,42 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
+/// The channel kind a wasm sidebar row stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarKind {
+   Text,
+   Voice,
+   Stage,
+   Announcement,
+   Forum,
+   Media,
+   Category,
+}
+
+/// A call member a masked voice or stage row draws under itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarPerson {
+   pub user: u64,
+   pub name: String,
+   pub avatar: Option<String>,
+}
+
+/// One injected channel list row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarRow {
+   pub kind:         SidebarKind,
+   pub participants: Vec<SidebarPerson>,
+}
+
+/// Rows a wasm plugin draws around `channel` in the channel list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarAnchor {
+   pub channel:  u64,
+   pub fallback: Vec<u64>,
+   pub before:   Vec<SidebarRow>,
+   pub after:    Vec<SidebarRow>,
+}
+
 /// A letter or digit key, `A`-`Z` or `0`-`9`, held with Ctrl or Alt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShortcutSpec {
@@ -720,6 +756,9 @@ pub trait Platform: Sync {
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 
    fn decorator_removed(&self, _decorator: &WasmDecorator) {}
+
+   /// Replaces wasm `plugin`'s channel list rows with `anchors`, an empty list removing them.
+   fn set_channel_sidebar_rows(&self, _plugin: &str, _anchors: &[SidebarAnchor]) {}
 
    /// Adds `tab` to profiles. Opening it reaches [`crate::wasm_tab_opened`].
    fn tab_added(&self, _tab: &WasmTab) -> Result<(), UiRefusal> {

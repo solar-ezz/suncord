@@ -398,6 +398,8 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          Ok(handle)
       })?,
    )?;
+   // The channel sidebar rows are drawn on Desktop Phoenix on Windows only.
+   ui.set("setChannelSidebarRows", Function::new(ctx.clone(), || {}))?;
    // The user area panel is drawn on Desktop Phoenix only.
    ui.set(
       "addUserPanel",
