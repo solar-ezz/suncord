@@ -487,12 +487,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
 
-   if !crate::X86_CODE {
-      #[cfg(arm64_desktop)]
-      arm64::install(image, ix);
-      return;
-   }
-
    let row = match crate::located::MESSAGE_ROW.get(ix) {
       Ok(row) => row,
       Err(err) => {
@@ -500,11 +494,19 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   WRAPS_ROWS.store(wraps_rows(&row), Ordering::Release);
+   if !crate::X86_CODE {
+      #[cfg(arm64_desktop)]
+      if arm64::install(image, row) {
+         install_body_tint(image, ix, row.func);
+      }
+      return;
+   }
+
    let render_row = row.func;
    MSG_ID_OFFSET.store(row.id, Ordering::Release);
    ROW_RC.store(row.rc, Ordering::Release);
    ROW_VALUE.store(row.value, Ordering::Release);
-   WRAPS_ROWS.store(wraps_rows(&row), Ordering::Release);
 
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `render_row_detour` matches `MessageRow::render`'s exact 11-argument sret
@@ -650,10 +652,15 @@ unsafe extern "C" fn render_row_detour(
    let Some(orig) = ORIG_RENDER_ROW.get().copied() else {
       return sret;
    };
-   if !row.is_null() {
+   let message_id = if row.is_null() {
+      0
+   } else {
       let offset = MSG_ID_OFFSET.load(Ordering::Relaxed);
-      // SAFETY: `row` is Discord's live `&MessageRow`, see below.
-      let message_id = unsafe { row.cast::<u8>().add(offset).cast::<u64>().read_unaligned() };
+      // SAFETY: `row` is Discord's live `&MessageRow` and `offset` was decoded
+      // from its `message-content-{id}` formatting read.
+      unsafe { row.cast::<u8>().add(offset).cast::<u64>().read_unaligned() }
+   };
+   if !row.is_null() {
       double_click::pane::note(message_id, &[a2]);
       // SAFETY: the row holds its message's `Arc` at the decoded `ROW_RC`, the
       // message `ROW_VALUE` into it, alive while the row renders.
@@ -673,15 +680,9 @@ unsafe extern "C" fn render_row_detour(
    // `MessageRow::render`.
    let out = unsafe { orig(sret, row, a2, a3, s0, s1, s2, s3, s4, s5, s6) };
 
-   if row.is_null() || sret.is_null() {
-      return out;
+   if !sret.is_null() {
+      decorate(sret, message_id);
    }
-
-   let offset = MSG_ID_OFFSET.load(Ordering::Relaxed);
-   // SAFETY: `row` is Discord's live `&MessageRow` and `offset` was decoded
-   // from its `message-content-{id}` formatting read.
-   let message_id = unsafe { row.cast::<u8>().add(offset).cast::<u64>().read_unaligned() };
-   decorate(sret, message_id);
    out
 }
 
@@ -875,14 +876,8 @@ mod arm64 {
       RENDERING.with(std::cell::Cell::get)
    }
 
-   pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-      let row = match crate::located::MESSAGE_ROW.get(ix) {
-         Ok(row) => row,
-         Err(err) => {
-            log::warn!("desktop accessories: {err}, skipping");
-            return;
-         },
-      };
+   /// Hooks the row render, returning whether it did.
+   pub fn install(image: &Image<'static>, row: MessageRow) -> bool {
       // SAFETY: runs from `prepare` before Discord's threads; `detour` has the
       // render's arm64 signature.
       let Some(orig) = (unsafe {
@@ -893,13 +888,12 @@ mod arm64 {
             "desktop accessories: MessageRow hook failed",
          )
       }) else {
-         return;
+         return false;
       };
       let _ = ORIG.set(orig);
       let _ = ROW.set(row);
-      super::WRAPS_ROWS.store(super::wraps_rows(&row), std::sync::atomic::Ordering::Release);
       log::info!("desktop accessories: hooked MessageRow render {row:x?}");
-      super::install_body_tint(image, ix, row.func);
+      true
    }
 
    type BodyFn =
