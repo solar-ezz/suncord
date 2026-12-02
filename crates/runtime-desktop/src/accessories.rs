@@ -841,7 +841,6 @@ mod arm64 {
 
    use super::{
       RawAnyElement,
-      active,
       decorate,
    };
 
@@ -1004,11 +1003,8 @@ mod arm64 {
       };
       crate::headers::arm64::clear_last_name_node();
       RENDERING.with(|slot| slot.set(prev));
-      if valid && super::WRAPS_ROWS.load(std::sync::atomic::Ordering::Acquire) {
-         if active() {
-            decorate(&raw mut out, id);
-         }
-         crate::double_click::wrap_row(&raw mut out, id);
+      if valid {
+         decorate(&raw mut out, id);
       }
       out
    }
