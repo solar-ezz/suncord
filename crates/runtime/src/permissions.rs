@@ -446,7 +446,11 @@ impl Permissions {
    /// `res://ic_mana_id` and inline SVG paths load nothing.
    #[must_use]
    pub fn image(&self, uri: &str) -> bool {
-      let lower = uri.trim_start().to_ascii_lowercase();
+      // URL parsers drop tabs and newlines anywhere in a URL, so
+      // `h\nttps://` is still a web image, and its hosts are read from the
+      // same cleaned string.
+      let cleaned = uri.trim_start().replace(['\t', '\n', '\r'], "");
+      let lower = cleaned.to_ascii_lowercase();
       if !["http:", "https:", "//"]
          .iter()
          .any(|scheme| lower.starts_with(scheme))
@@ -454,7 +458,7 @@ impl Permissions {
          return true;
       }
       let mut links = Links::default();
-      links.plain(uri);
+      links.plain(&cleaned);
       !links.0.is_empty() && links.0.values().all(|found| self.refused(found).is_none())
    }
 
@@ -521,5 +525,22 @@ mod tests {
       assert!(!none.link("file:///C:/Windows/notepad.exe"));
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.link("https://lens.google.com/uploadbyurl?url=x"));
+   }
+
+   #[test]
+   fn web_images_need_http_however_the_scheme_is_split() {
+      let none = Permissions::Declared(BTreeSet::new());
+      assert!(none.image("res://ic_mana_id"));
+      assert!(!none.image("https://example.org/cover.png"));
+      // URL parsers drop tabs and newlines anywhere in a URL.
+      assert!(!none.image("h\nttps://example.org/cover.png"));
+      assert!(!none.image("ht\ttp://example.org/cover.png"));
+      assert!(!none.image("/\r\n/example.org/cover.png"));
+      // The hosts are read from the same string the scheme is, so a Discord
+      // link later on doesn't vouch for a split one before it.
+      assert!(!none.image("h\nttps://example.org/cover.png#https://discord.com/"));
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      assert!(http.image("https://example.org/cover.png"));
+      assert!(http.image("h\nttps://example.org/cover.png"));
    }
 }
