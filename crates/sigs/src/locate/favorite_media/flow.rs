@@ -114,16 +114,6 @@ impl Abi {
       self.regs
    }
 
-   /// Argument `n`'s number in [`Val::Arg`], with `floats` float parameters
-   /// before it: its position on Win64, its integer index on System V.
-   pub const fn arg(self, n: usize, floats: usize) -> Option<usize> {
-      if self.positional {
-         Some(n)
-      } else {
-         n.checked_sub(floats)
-      }
-   }
-
    /// Where [`Val::Arg`] `n` arrives on the stack, from the entry stack
    /// pointer, if past the registers.
    pub fn stack(self, n: usize) -> Option<i64> {

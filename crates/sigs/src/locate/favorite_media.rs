@@ -2,8 +2,6 @@
 //! overlay.
 
 use iced_x86::{
-   Decoder,
-   DecoderOptions,
    Instruction,
    Mnemonic,
    OpKind,
@@ -19,14 +17,22 @@ use self::flow::{
    Val,
    decode,
 };
-use super::serde_layout;
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Isa,
+      Native,
       Op,
+      Reg,
+      Step,
       Value,
+   },
+   locate::{
+      self,
+      header,
+      serde_layout,
    },
 };
 
@@ -142,7 +148,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
    let embed_animated_call = embed_animated_check(ix, build, test)?;
    let (accessory, gif_format, animated) = accessory_selector(ix, abi)?;
    let video = video_star(ix, abi, accessory, animated)?;
-   let render = attachment_renderer(ix, abi, animation)?;
+   let render = attachment_renderer(ix, animation)?;
    let poster = poster_star(ix, abi, render, &video).ok();
    let clickable = clickable_wrapper(ix, abi, render)?;
    let item_size = item_stride(ix, abi, build)?;
@@ -155,7 +161,6 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
       (kind, 1),
       (animation, 24),
    ])?;
-   crate::locate::entry_hookable(ix, build.start)?;
    Ok(FavoriteMedia {
       build: build.start,
       string_from_slice,
@@ -253,7 +258,7 @@ fn video_star(ix: &Index<'_>, abi: Abi, accessory: usize, animated: usize) -> Fo
       render,
       finish,
       children,
-      div_size: div_size(ix, abi, children)?,
+      div_size: div_size(ix, children)?,
       context: at_offset(context)?,
       no_accessory,
       favorite: at_offset(favorite)?,
@@ -349,21 +354,24 @@ fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
 
 /// `children` moves the root with one fixed-size copy, its length in the
 /// third integer argument register.
-fn div_size(ix: &Index<'_>, abi: Abi, children: usize) -> Found<usize> {
-   let func = ix
+fn div_size(ix: &Index<'_>, children: usize) -> Found<usize> {
+   let len = ix.isa.arg(2).ok_or("no third argument register")?;
+   let sizes = ix
       .function(children)
       .filter(|func| func.size() <= 256)
-      .ok_or("video children is not a small function")?;
-   let sizes = decode(ix, func)
-      .ok_or("video children is unreadable")?
+      .ok_or("video children is not a small function")?
+      .steps()
       .iter()
-      .filter(|i| {
-         i.mnemonic() == Mnemonic::Mov
-            && i.op0_kind() == OpKind::Register
-            && i.op0_register().full_register() == abi.reg(2)
-            && i.op1_kind() == OpKind::Immediate32
+      .filter_map(|s| {
+         match s.op {
+            Op::Imm { reg, value }
+               if reg == len && matches!(s.native, Native::X86(Mnemonic::Mov)) =>
+            {
+               usize::try_from(value).ok()
+            },
+            _ => None,
+         }
       })
-      .map(|i| i.immediate32() as usize)
       .collect::<Vec<_>>();
    match sizes[..] {
       [size] if size <= VIDEO_DIV_CAP => Ok(size),
@@ -412,20 +420,18 @@ fn accessory_selector(ix: &Index<'_>, abi: Abi) -> Found<(usize, u8, usize)> {
       .filter_map(|target| Some((target, accessory_format(ix, abi, ix.function(target)?)?)))
       .collect();
    let (target, format) = only(selectors, "GIF accessory selectors")?;
-   crate::locate::entry_hookable(ix, target)?;
    Ok((target, format, render.start))
 }
 
 /// Discord's attachment media renderer. Its thirteenth argument asks for
 /// animated playback, the only route to the animated component that draws the
 /// GIF star; without it every item becomes a plain image.
-fn attachment_renderer(ix: &Index<'_>, abi: Abi, animation: usize) -> Found<usize> {
-   let found = ix
+fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<usize> {
+   Ok(ix
       .literal(b"media-{}")
-      .filter(|func| renderer_abi(ix, abi, *func, animation))
-      .one("attachment media renderer")?;
-   crate::locate::entry_hookable(ix, found.start)?;
-   Ok(found.start)
+      .filter(|func| renderer_abi(ix, *func, animation))
+      .one("attachment media renderer")?
+      .start)
 }
 
 /// The renderer's media wrapper takes `!playing` as its first byte argument:
@@ -471,45 +477,36 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<usize> {
          })
       })
       .collect();
-   let wrapper = only(found, "attachment media click wrappers")?;
-   crate::locate::entry_hookable(ix, wrapper)?;
-   Ok(wrapper)
+   only(found, "attachment media click wrappers")
 }
 
 /// The renderer takes seventeen arguments, three of them floats: it reads the
 /// last from the stack, a byte from the thirteenth (the playback flag) and
 /// tests the `MediaItem`'s optional animation.
-fn renderer_abi(ix: &Index<'_>, abi: Abi, func: Func<'_>, animation: usize) -> bool {
-   const FLOATS: usize = 3;
-   let Some(body) = Body::new(ix, abi, func) else {
-      return false;
+fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
+   let (ints, play) = match ix.isa {
+      Isa::X86_64 { win64: true } => (17, 0x68),
+      _ => (14, 0x20),
    };
-   let stack = |n| abi.arg(n, FLOATS).and_then(|arg| abi.stack(arg));
-   let (Some(play), Some(last)) = (stack(12), stack(16)) else {
-      return false;
-   };
-   let reads = |n: usize| {
-      body
-         .slot(n)
-         .filter(|_| body.code[n].op1_kind() == OpKind::Memory)
-   };
-   let highest = (0..body.code.len())
-      .filter_map(reads)
-      .filter(|&at| at > 0)
-      .max();
-   highest == Some(last)
-      && (0..body.code.len()).any(|n| {
-         body.code[n].mnemonic() == Mnemonic::Mov
-            && reads(n) == Some(play)
-            && body.code[n].memory_size().size() == 1
-      })
-      && body.code.iter().any(|insn| {
-         insn.mnemonic() == Mnemonic::Cmp
-            && insn.op0_kind() == OpKind::Memory
-            && insn.memory_displacement64() == animation as u64
-            && insn.memory_size().size() == 8
-            && insn.op1_kind() == OpKind::Immediate8to64
-            && insn.immediate(1) == u64::MAX
+   let steps = func.steps();
+   let mut reads_play = false;
+   crate::index::flow::walk(ix.isa, &steps, |_, step, vals| {
+      if let Op::Load {
+         base,
+         offset,
+         size: 1,
+         ..
+      } = step.op
+         && let crate::index::flow::Val::Stack(at) = vals[usize::from(base)]
+      {
+         reads_play |= at + offset == play && matches!(step.native, Native::X86(Mnemonic::Mov));
+      }
+   });
+   reads_play
+      && locate::stack_arity(ix, &func) == Some(ints)
+      && steps.iter().any(|s| {
+         matches!(s.op, Op::CmpMem { offset, size: 8, value: u64::MAX, .. }
+            if usize::try_from(offset).ok() == Some(animation))
       })
 }
 
@@ -561,7 +558,6 @@ fn accessory_format(ix: &Index<'_>, abi: Abi, func: Func<'_>) -> Option<u8> {
       .flatten()
 }
 
-/// Whether `func` loads a literal starting with `prefix`.
 fn loads_prefix(ix: &Index<'_>, func: &Func<'_>, prefix: &[u8]) -> bool {
    func
       .loads()
@@ -708,12 +704,12 @@ fn poster_star(ix: &Index<'_>, abi: Abi, render: usize, video: &VideoStar) -> Fo
       .ok_or("keyed component constructor makes no calls")?;
    Ok(PosterStar {
       cover: cover(&body, &flow, cover_id(ix, abi, &flow, shared)?)?,
-      node_new: node_new(ix, abi, &body)?,
+      node_new: node_new(ix, render)?,
       component: node_component(ix, abi, keyed)?,
       push,
-      element_size: element_size(ix, abi, push)?,
+      element_size: element_size(ix, push)?,
       context_clone,
-      context_drop: context_drop(ix, abi, vtable, video.context)?,
+      context_drop: context_drop(ix, vtable, video.context)?,
       context_size,
    })
 }
@@ -831,19 +827,28 @@ fn cover(body: &Body, flow: &Flow, id: usize) -> Found<usize> {
 }
 
 /// Discord's node constructor, which the renderer calls at least twice with
-/// no arguments: it first tries its pool, `call; test rax, rax`.
-fn node_new(ix: &Index<'_>, abi: Abi, body: &Body) -> Found<usize> {
-   let code = &body.code;
-   let calls = code
+/// no arguments.
+fn node_new(ix: &Index<'_>, render: usize) -> Found<usize> {
+   let this = ix.isa.arg(0).ok_or("no first argument register")?;
+   let steps = ix
+      .function(render)
+      .ok_or("attachment renderer is not a function")?
+      .steps();
+   let calls = steps
       .iter()
       .enumerate()
-      .filter_map(|(at, i)| Some((at, flow::callee(ix, i)?)))
+      .filter_map(|(at, s)| {
+         match s.op {
+            Op::Call(callee) => Some((at, callee)),
+            _ => None,
+         }
+      })
       .collect::<Vec<_>>();
    // Pointer helpers share the shape but take their pointer first.
    let sets_first = |at: usize| {
-      code[at.saturating_sub(3)..at].iter().any(|i| {
-         i.op0_kind() == OpKind::Register && i.op0_register().full_register() == abi.reg(0)
-      })
+      steps[at.saturating_sub(3)..at]
+         .iter()
+         .any(|s| s.writes & 1 << this != 0)
    };
    let mut targets = calls
       .iter()
@@ -860,55 +865,37 @@ fn node_new(ix: &Index<'_>, abi: Abi, body: &Body) -> Found<usize> {
       .chunk_by(|a, b| a == b)
       .filter(|calls| calls.len() >= 2)
       .map(|calls| calls[0])
-      .filter(|&callee| takes_nothing(ix, abi, callee))
+      .filter(|&callee| pooled(ix, callee))
       .collect::<Vec<_>>();
    crate::one("node constructor", &found)
 }
 
-/// Whether the function at `func`, past leading `jmp`s (build 2383 chains two
-/// thunks), makes its first call before touching an argument register and
-/// tests the returned pointer.
-fn takes_nothing(ix: &Index<'_>, abi: Abi, func: usize) -> bool {
+/// Whether `func`, past leading jumps (build 2383 chains two thunks), takes
+/// nothing and first tries its pool, `call; test rax, rax`.
+fn pooled(ix: &Index<'_>, mut func: usize) -> bool {
    const THUNKS: usize = 4;
-   let decode_at = |at: usize| {
-      ix.image.read(at, 96).map(|bytes| {
-         Decoder::with_ip(64, bytes, at as u64, DecoderOptions::NONE)
-            .into_iter()
-            .take(24)
-            .collect::<Vec<_>>()
-      })
-   };
-   let Some(mut code) = decode_at(func) else {
-      return false;
-   };
    for _ in 0..THUNKS {
-      let Some(jmp) = code
-         .first()
-         .filter(|i| i.mnemonic() == Mnemonic::Jmp && i.op0_kind() == OpKind::NearBranch64)
-      else {
-         break;
-      };
-      let Some(body) = at_usize(jmp.near_branch_target()).ok().and_then(decode_at) else {
-         return false;
-      };
-      code = body;
+      match ix.func(func).map(|f| f.head(1)).as_deref() {
+         Ok(
+            [
+               Step {
+                  op: Op::Jump(target),
+                  ..
+               },
+            ],
+         ) => func = *target,
+         _ => break,
+      }
    }
-   let args = abi.regs();
-   let uses_args = |insn: &Instruction| {
-      (0..insn.op_count()).any(|n| {
-         insn.op_kind(n) == OpKind::Register && args.contains(&insn.op_register(n).full_register())
-      }) || args.contains(&insn.memory_base().full_register())
-         || args.contains(&insn.memory_index().full_register())
-   };
-   let Some(call) = code.iter().position(flow::is_call) else {
+   let Ok(head) = ix.func(func).map(|f| f.head(24)) else {
       return false;
    };
-   !code[..call].iter().any(uses_args)
-      && code.get(call + 1).is_some_and(|i| {
-         i.mnemonic() == Mnemonic::Test
-            && i.op0_register() == Register::RAX
-            && i.op1_register() == Register::RAX
-      })
+   header::takes_nothing(ix, func)
+      && head
+         .iter()
+         .position(|s| matches!(s.op, Op::Call(_)))
+         .and_then(|call| head.get(call + 1))
+         .is_some_and(|s| matches!(s.native, Native::X86(Mnemonic::Test)))
 }
 
 /// The builder's first call cloning one of its arguments into a frame slot,
@@ -1029,51 +1016,45 @@ fn node_component(ix: &Index<'_>, abi: Abi, keyed: usize) -> Found<usize> {
 
 /// The closure's drop releases the component's accessory context with
 /// `drop(&mut self.context)`.
-fn context_drop(ix: &Index<'_>, abi: Abi, vtable: usize, context: usize) -> Found<usize> {
+fn context_drop(ix: &Index<'_>, vtable: usize, context: usize) -> Found<usize> {
+   const RBP: Reg = 5;
+   let this = ix.isa.arg(0).ok_or("no first argument register")?;
    let drop = ix
       .image
       .read_usize(vtable)
-      .ok_or("closure vtable is unreadable")?;
-   let found = decode(
-      ix,
-      ix.function(drop)
-         .ok_or("video closure drop is unreadable")?,
-   )
-   .ok_or("video closure drop is unreadable")?
-   .windows(2)
-   .filter(|w| {
-      w[0].mnemonic() == Mnemonic::Lea
-         && w[0].op0_register() == abi.reg(0)
-         && !matches!(
-            w[0].memory_base(),
-            Register::RSP | Register::RBP | Register::None | Register::RIP
-         )
-         && w[0].memory_index() == Register::None
-         && w[0].memory_displacement64() == context as u64
-   })
-   .filter_map(|w| flow::callee(ix, &w[1]))
-   .collect();
+      .and_then(|drop| ix.function(drop))
+      .ok_or("video closure drop is unreadable")?;
+   let found = drop
+      .steps()
+      .windows(2)
+      .filter_map(|w| {
+         match (w[0].op, w[1].op) {
+            (Op::Offset { reg, base, offset }, Op::Call(callee))
+               if reg == this
+                  && base != ix.isa.sp()
+                  && base != RBP
+                  && usize::try_from(offset).ok() == Some(context) =>
+            {
+               Some(callee)
+            },
+            _ => None,
+         }
+      })
+      .collect();
    only(found, "accessory context drops")
 }
 
 /// The push boxes the component by copying it whole with `rep movsb` in its
 /// first callee.
-fn element_size(ix: &Index<'_>, abi: Abi, push: usize) -> Found<usize> {
-   let boxer = ix
+fn element_size(ix: &Index<'_>, push: usize) -> Found<usize> {
+   let steps = ix
       .function(push)
-      .and_then(|f| f.calls().first().copied())
-      .ok_or("component push makes no calls")?;
-   Body::at(ix, abi, boxer)
-      .ok_or("component box is unreadable")?
-      .flow(ix)
-      .copies
-      .iter()
-      .find_map(|copy| {
-         match copy.len {
-            Some(Val::Imm(len)) => usize::try_from(len).ok(),
-            _ => None,
-         }
-      })
+      .and_then(|f| ix.function(*f.calls().first()?))
+      .ok_or("component push makes no calls")?
+      .steps();
+   locate::copies(ix, &steps, &locate::regs_of(ix, &steps))
+      .first()
+      .map(|copy| copy.len)
       .filter(|&size| (0x20..=POSTER_ELEMENT_CAP).contains(&size))
       .ok_or_else(|| "component element size is unknown".to_owned())
 }

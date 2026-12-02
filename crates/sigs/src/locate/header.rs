@@ -647,7 +647,7 @@ fn reads(ix: &Index<'_>, step: &Step) -> u32 {
 }
 
 /// Whether `func` calls or leaves before reading an argument register.
-fn takes_nothing(ix: &Index<'_>, func: usize) -> bool {
+pub(crate) fn takes_nothing(ix: &Index<'_>, func: usize) -> bool {
    const HEAD: usize = 8;
    let args = (0..4)
       .filter_map(|index| ix.isa.arg(index))
