@@ -48,11 +48,14 @@ use phoenix_sigs::{
    },
 };
 
-use crate::modal::{
-   ModalButton,
-   ModalSection,
-   PageModalSpec,
-   SettingField,
+use crate::{
+   modal::{
+      ModalButton,
+      ModalSection,
+      PageModalSpec,
+      SettingField,
+   },
+   sret_wrap,
 };
 
 /// `gpui::SharedString` (24 bytes): tag `0x18` is `Static(&'static str)` and
@@ -137,6 +140,14 @@ impl<const N: usize> Scratch<N> {
       Self([0; N])
    }
 
+   pub const fn as_ptr(&self) -> *const u8 {
+      self.0.as_ptr()
+   }
+
+   pub const fn bytes(&self) -> &[u8; N] {
+      &self.0
+   }
+
    pub const fn as_mut_ptr(&mut self) -> *mut u8 {
       self.0.as_mut_ptr()
    }
@@ -193,30 +204,42 @@ pub struct RcFnVtbl {
    pub extra:         *const c_void,
 }
 
+impl RcFnVtbl {
+   /// A closure over `size` bytes aligned to `align` that GPUI copies into its
+   /// `Rc` and never drops, called through `call` in every `Fn*` slot.
+   pub const fn sized(call: *const c_void, size: usize, align: usize) -> Self {
+      Self {
+         drop_in_place: ptr::null(),
+         size,
+         align,
+         call_once: call,
+         call_mut: call,
+         call,
+         extra: ptr::null(),
+      }
+   }
+
+   /// A closure over one `u64`, like an action id.
+   pub const fn for_u64(call: *const c_void) -> Self {
+      Self::sized(call, size_of::<u64>(), align_of::<u64>())
+   }
+
+   /// A zero-sized closure, whose data pointer GPUI never reads or frees.
+   pub const fn zst(call: *const c_void) -> Self {
+      Self {
+         drop_in_place: noop_drop as *const c_void,
+         ..Self::sized(call, 0, 1)
+      }
+   }
+}
+
 // SAFETY: vtables contain only function pointers and plain integers.
 unsafe impl Sync for RcFnVtbl {}
 // SAFETY: as above, nothing in it is tied to a thread.
 unsafe impl Send for RcFnVtbl {}
 
-static SWITCH_FN_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: ptr::null(),
-   size:          size_of::<u64>(),
-   align:         align_of::<u64>(),
-   call_once:     switch_callback as *const c_void,
-   call_mut:      switch_callback as *const c_void,
-   call:          switch_callback as *const c_void,
-   extra:         ptr::null(),
-};
-
-static BUTTON_FN_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: ptr::null(),
-   size:          size_of::<u64>(),
-   align:         align_of::<u64>(),
-   call_once:     button_callback as *const c_void,
-   call_mut:      button_callback as *const c_void,
-   call:          button_callback as *const c_void,
-   extra:         ptr::null(),
-};
+static SWITCH_FN_VTBL: RcFnVtbl = RcFnVtbl::for_u64(switch_callback as *const c_void);
+static BUTTON_FN_VTBL: RcFnVtbl = RcFnVtbl::for_u64(button_callback as *const c_void);
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -260,17 +283,9 @@ const CURSOR_POINTING_HAND: u8 = 5;
 /// A press on a plain element made clickable by [`Builder::clickable`]. It is
 /// zero-sized, so the action's id plus one rides in its data pointer, which
 /// GPUI never reads or frees.
-static PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     element_press as *const c_void,
-   call_mut:      element_press as *const c_void,
-   call:          element_press as *const c_void,
-   extra:         ptr::null(),
-};
+static PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(element_press as *const c_void);
 
-const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+pub const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn element_press(
@@ -625,15 +640,26 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
       return true;
    }
 
-   let found = if crate::X86_CODE {
-      crate::located::GPUI.get(ix).and_then(|gpui| {
-         let layout = crate::located::GPUI_LAYOUTS.get(ix)?;
-         let raw = gpui.div_into_any;
-         Ok((gpui, layout, raw))
-      })
-   } else {
-      arm64_builders(ix)
-   };
+   // arm64 builders returning through `x8` are thunked to take the slot first.
+   let found = crate::located::GPUI.get(ix).and_then(|gpui| {
+      let layout = crate::located::GPUI_LAYOUTS.get(ix)?;
+      let callable = Gpui {
+         div_new: sret_wrap(gpui.div_new)?,
+         div_flex: sret_wrap(gpui.div_flex)?,
+         div_flex_col: sret_wrap(gpui.div_flex_col)?,
+         div_child_div: sret_wrap(gpui.div_child_div)?,
+         div_child_button: sret_wrap(gpui.div_child_button)?,
+         div_into_any: sret_wrap(gpui.div_into_any)?,
+         str_into_any: gpui.str_into_any.map(sret_wrap).transpose()?,
+         text_block: sret_wrap(gpui.text_block)?,
+         switch_new: sret_wrap(gpui.switch_new)?,
+         switch_into_div: sret_wrap(gpui.switch_into_div)?,
+         button_new: sret_wrap(gpui.button_new)?,
+         action_row: sret_wrap(gpui.action_row)?,
+         ..gpui
+      };
+      Ok((callable, layout, gpui.div_into_any))
+   });
    #[cfg(x86_desktop)]
    let hover_style = found.as_ref().ok().and_then(|(gpui, layout, _)| {
       match crate::located::get("gpui::hover_style", || locate::gpui::hover_style(ix, gpui, layout)) {
@@ -718,42 +744,6 @@ pub fn locate(ix: &crate::located::LazyIndex<'_>) -> bool {
    true
 }
 
-/// The arm64 builders ([`phoenix_sigs::locate::gpui::gpui`]) with every one
-/// that returns through `x8` swapped for an `image::sret_caller` thunk, so they
-/// are called the x86 way, result slot first, like the types here say.
-#[cfg(arm64_desktop)]
-fn arm64_builders(ix: &crate::located::LazyIndex<'_>) -> Result<(Gpui, GpuiLayout, usize), String> {
-   let gpui = crate::located::GPUI.get(ix)?;
-   let layout = crate::located::GPUI_LAYOUTS.get(ix)?;
-   let raw = gpui.div_into_any;
-   let thunk = |addr: usize| {
-      phoenix_hook::image::sret_caller(addr).ok_or_else(|| "no memory for a thunk".to_owned())
-   };
-   let thunked = Gpui {
-      div_new: thunk(gpui.div_new)?,
-      div_flex: thunk(gpui.div_flex)?,
-      div_flex_col: thunk(gpui.div_flex_col)?,
-      div_child_div: thunk(gpui.div_child_div)?,
-      div_child_button: thunk(gpui.div_child_button)?,
-      div_into_any: thunk(gpui.div_into_any)?,
-      str_into_any: gpui.str_into_any.map(thunk).transpose()?,
-      text_block: thunk(gpui.text_block)?,
-      switch_new: thunk(gpui.switch_new)?,
-      switch_into_div: thunk(gpui.switch_into_div)?,
-      button_new: thunk(gpui.button_new)?,
-      action_row: thunk(gpui.action_row)?,
-      ..gpui
-   };
-   Ok((thunked, layout, raw))
-}
-
-#[cfg(not(arm64_desktop))]
-fn arm64_builders(
-   _ix: &crate::located::LazyIndex<'_>,
-) -> Result<(Gpui, GpuiLayout, usize), String> {
-   Err("no arm64 builders off macOS".to_owned())
-}
-
 /// `div.f(..)` for a `Div` builder taking and returning it by value.
 fn chain(f: DivMutFn, mut div: RawDiv) -> RawDiv {
    let mut out = RawDiv::zeroed();
@@ -810,6 +800,12 @@ impl Style {
       }
    }
 
+   /// `x` pixels of padding left and right, `y` top and bottom.
+   pub fn pad_xy(&self, x: f32, y: f32) {
+      self.lengths(&[self.at.padding[1], self.at.padding[3]], gpui_px(x));
+      self.lengths(&[self.at.padding[0], self.at.padding[2]], gpui_px(y));
+   }
+
    /// `Some(Hsla)`: a `u32` tag, then four `f32`s.
    pub fn hsla(&self, field: usize, hsla: [f32; 4]) {
       if field + 20 <= self.at.bytes {
@@ -851,26 +847,6 @@ struct Builder {
 }
 
 impl Builder {
-   #[expect(
-      clippy::cast_ptr_alignment,
-      reason = "alloc_or_oom returns memory aligned to align_of::<RcInner>()"
-   )]
-   fn alloc_rc_action(&self, action: Action) -> *mut RcInner {
-      let id = register_action(action);
-      // SAFETY: calls Discord's own `alloc_or_oom(align=8, size=24)` so
-      // Discord's `Rc::drop` frees it with the matching allocator.
-      unsafe {
-         let raw = (self.sym.alloc_or_oom)(align_of::<RcInner>(), size_of::<RcInner>());
-         let inner = raw.cast::<RcInner>();
-         inner.write(RcInner {
-            strong:    1,
-            weak:      1,
-            action_id: id,
-         });
-         inner
-      }
-   }
-
    fn raw_div(&self) -> RawDiv {
       let mut d = RawDiv::zeroed();
       // SAFETY: constructs an empty GPUI `Div` into a buffer that fits it.
@@ -935,10 +911,7 @@ impl Builder {
       self.style_div(&mut badge, |s| {
          s.solid_background(bg);
          s.lengths(&s.at.corner_radii, gpui_px(6.0));
-         s.length(s.at.padding[0], gpui_px(4.0));
-         s.length(s.at.padding[1], gpui_px(10.0));
-         s.length(s.at.padding[2], gpui_px(4.0));
-         s.length(s.at.padding[3], gpui_px(10.0));
+         s.pad_xy(10.0, 4.0);
       });
       Some(badge)
    }
@@ -950,10 +923,7 @@ impl Builder {
       self.style_div(&mut pill, |s| {
          s.solid_background([tint[0], tint[1], tint[2], alpha]);
          s.lengths(&s.at.corner_radii, gpui_px(6.0));
-         s.length(s.at.padding[0], gpui_px(3.0));
-         s.length(s.at.padding[1], gpui_px(9.0));
-         s.length(s.at.padding[2], gpui_px(3.0));
-         s.length(s.at.padding[3], gpui_px(9.0));
+         s.pad_xy(9.0, 3.0);
       });
       Some(pill)
    }
@@ -988,7 +958,7 @@ impl Builder {
       size: BtnSize,
       action: Action,
    ) -> RawButton {
-      let rc_ptr = self.alloc_rc_action(action);
+      let rc_ptr = rc_u64(self.sym, register_action(action));
       new_button(
          self.sym,
          id,
@@ -1033,7 +1003,7 @@ impl Builder {
       checked: bool,
       action: Action,
    ) -> RawDiv {
-      let rc_ptr = self.alloc_rc_action(action);
+      let rc_ptr = rc_u64(self.sym, register_action(action));
       new_switch(
          self.sym,
          id,
@@ -1154,8 +1124,7 @@ impl Builder {
             line
          };
          self.style_div(&mut option, |s| {
-            s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(8.0));
-            s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(10.0));
+            s.pad_xy(10.0, 8.0);
             s.lengths(&s.at.corner_radii, gpui_px(6.0));
             if chosen {
                s.solid_background(chosen_bg);
@@ -1173,8 +1142,7 @@ impl Builder {
       self.style_div(div, |s| {
          s.lengths(&s.at.border_widths, gpui_px(1.0));
          s.lengths(&s.at.corner_radii, gpui_px(8.0));
-         s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(10.0));
-         s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(12.0));
+         s.pad_xy(12.0, 10.0);
          s.hsla(
             s.at.border_color,
             crate::mana_theme::color_to_hsla(pal.border, Some(0.6)),
@@ -1295,10 +1263,7 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
    let Some(sym) = SYMBOLS.get() else { return false };
    let Some((slot, init)) = sym.hover_style else { return false };
    let unset = if init.is_some() { None } else { unset_refinement() };
-   if init.is_none() && unset.is_none() {
-      return false;
-   }
-   if !crate::modal::set_div_id(div, id) {
+   if init.is_none() && unset.is_none() || !crate::modal::set_div_id(div, id) {
       return false;
    }
    // SAFETY: the live Div owns its Interactivity box. The locator bounds the
@@ -1589,24 +1554,24 @@ pub fn argb_to_hsla(argb: u32) -> [f32; 4] {
 /// Allocates an `RcInner { strong: 1, weak: 1, action_id: value }` on
 /// `Discord.exe`'s own heap so Discord's `Rc::drop` frees it cleanly.
 pub fn alloc_rc_u64(value: u64) -> Option<*mut RcInner> {
-   let sym = SYMBOLS.get()?;
-   // SAFETY: uses Discord's resolved `alloc_or_oom(align, size)` for a 24-byte
-   // `RcInner` layout matching `std::rc::RcBox<u64>`.
+   SYMBOLS.get().map(|sym| rc_u64(sym, value))
+}
+
+#[expect(
+   clippy::cast_ptr_alignment,
+   reason = "allocated with `RcInner`'s alignment"
+)]
+fn rc_u64(sym: &GpuiSymbols, value: u64) -> *mut RcInner {
+   // SAFETY: Discord's `alloc_or_oom(align, size)`, which aborts rather than
+   // return null, for a 24-byte `RcInner` laid out like `RcBox<u64>`.
    unsafe {
-      #[expect(
-         clippy::cast_ptr_alignment,
-         reason = "allocated with `RcInner`'s alignment"
-      )]
       let ptr = (sym.alloc_or_oom)(align_of::<RcInner>(), size_of::<RcInner>()).cast::<RcInner>();
-      if ptr.is_null() {
-         return None;
-      }
       ptr.write(RcInner {
          strong:    1,
          weak:      1,
          action_id: value,
       });
-      Some(ptr)
+      ptr
    }
 }
 
@@ -1747,11 +1712,12 @@ static SVG: OnceLock<SvgSymbols> = OnceLock::new();
 /// Resolves the `Svg` builders, after [`locate`].
 pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::get("svg::svg_builders", || svg_builders(ix)).and_then(|svg| {
-      if crate::X86_CODE {
-         Ok(svg)
-      } else {
-         arm64_svg_builders(svg)
-      }
+      Ok(SvgBuilders {
+         new: sret_wrap(svg.new)?,
+         path: sret_wrap(svg.path)?,
+         into_any: sret_wrap(svg.into_any)?,
+         ..svg
+      })
    });
    let found = match located {
       Ok(found) => found,
@@ -1780,25 +1746,6 @@ pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
    };
    let _ = SVG.set(symbols);
    log::info!("desktop gpui: resolved Svg builders {found:x?}");
-}
-
-#[cfg(arm64_desktop)]
-fn arm64_svg_builders(svg: SvgBuilders) -> Result<SvgBuilders, String> {
-   let thunk = |addr: usize| {
-      phoenix_hook::image::sret_caller(addr)
-         .ok_or_else(|| "no memory for an Svg thunk".to_owned())
-   };
-   Ok(SvgBuilders {
-      new: thunk(svg.new)?,
-      path: thunk(svg.path)?,
-      into_any: thunk(svg.into_any)?,
-      ..svg
-   })
-}
-
-#[cfg(not(arm64_desktop))]
-fn arm64_svg_builders(_svg: SvgBuilders) -> Result<SvgBuilders, String> {
-   Err("no arm64 Svg builders off macOS".to_owned())
 }
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
@@ -1837,7 +1784,8 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
       );
       return;
    }
-   let (new, into_any) = match img_entries(found.new, found.into_any) {
+   let entries = sret_wrap(found.new).and_then(|new| Ok((new, sret_wrap(found.into_any)?)));
+   let (new, into_any) = match entries {
       Ok(entries) => entries,
       Err(err) => {
          log::warn!("desktop gpui: {err}, images are not drawn");
@@ -1855,21 +1803,6 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
    };
    let _ = IMG.set(symbols);
    log::info!("desktop gpui: resolved Img builders {found:x?}");
-}
-
-/// The entries the runtime calls, through a return slot thunk on arm64.
-#[cfg(arm64_desktop)]
-fn img_entries(new: usize, into_any: usize) -> Result<(usize, usize), String> {
-   let thunk = |addr: usize| {
-      phoenix_hook::image::sret_caller(addr).ok_or_else(|| "no memory for an Img thunk".to_owned())
-   };
-   Ok((thunk(new)?, thunk(into_any)?))
-}
-
-#[cfg(not(arm64_desktop))]
-#[expect(clippy::unnecessary_wraps, reason = "arm64 thunks can fail")]
-const fn img_entries(new: usize, into_any: usize) -> Result<(usize, usize), String> {
-   Ok((new, into_any))
 }
 
 /// An `img(source)` of `width` by `height` pixels, as an `AnyElement`. A
@@ -1912,15 +1845,6 @@ pub fn image_any(source: &str, width: f32, height: f32) -> Option<RawAnyElement>
 /// Whether icons can be drawn.
 pub fn svg_ready() -> bool {
    SVG.get().is_some() && SYMBOLS.get().is_some()
-}
-
-/// `len` bytes from Discord's own allocator, so Discord can free them.
-pub fn discord_alloc(len: usize) -> Option<*mut u8> {
-   let sym = SYMBOLS.get()?;
-   // SAFETY: Discord's `alloc_or_oom(align, size)`, which aborts rather than
-   // returning null.
-   let ptr = unsafe { (sym.alloc_or_oom)(1, len.max(1)) };
-   (!ptr.is_null()).then_some(ptr)
 }
 
 /// An `svg().path(path)` of `px` pixels filled with `color`, as an
@@ -2007,7 +1931,7 @@ thread_local! {
    static DREW_ANIMATED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
    u64::try_from(EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis())
       .unwrap_or(u64::MAX)

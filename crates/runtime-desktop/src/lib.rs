@@ -205,6 +205,24 @@ struct HealthReply {
 /// what they locate stays off.
 pub(crate) const X86_CODE: bool = cfg!(all(target_arch = "x86_64", not(target_os = "macos")));
 
+/// The hooked function `hooked` returned as `F`, or `None` after logging the
+/// error after `what`.
+///
+/// # Safety
+///
+/// `hooked` runs the hooked code with `F`'s ABI.
+unsafe fn typed<F: Copy>(hooked: Result<usize, phoenix_hook::Error>, what: &str) -> Option<F> {
+   const { assert!(size_of::<F>() == size_of::<usize>()) };
+   match hooked {
+      // SAFETY: forwarded from the caller.
+      Ok(orig) => Some(unsafe { std::mem::transmute_copy::<usize, F>(&orig) }),
+      Err(err) => {
+         log::warn!("{what}: {err}");
+         None
+      },
+   }
+}
+
 /// Hooks `target` with `detour` and returns the trampoline as `F`, or logs the
 /// error after `what`.
 ///
@@ -218,17 +236,26 @@ pub(crate) unsafe fn hook<F: Copy>(
    detour: usize,
    what: &str,
 ) -> Option<F> {
-   const { assert!(size_of::<F>() == size_of::<usize>()) };
+   // SAFETY: forwarded from the caller, and the trampoline runs `target`'s
+   // displaced instructions.
+   unsafe { typed(image.hook_entry(target, detour), what) }
+}
+
+/// Points the one call at `site` to `detour` and returns the call's original
+/// target as `F`, or logs the error after `what`.
+///
+/// # Safety
+///
+/// Runs before Discord's threads reach `site`, `detour` takes the target's
+/// arguments, and `F` is the target's function pointer type.
+pub(crate) unsafe fn hook_call<F: Copy>(
+   image: &Image<'static>,
+   site: usize,
+   detour: usize,
+   what: &str,
+) -> Option<F> {
    // SAFETY: forwarded from the caller.
-   match unsafe { image.hook_entry(target, detour) } {
-      // SAFETY: the trampoline runs `target`'s displaced instructions, so it
-      // has `F`'s ABI.
-      Ok(trampoline) => Some(unsafe { std::mem::transmute_copy::<usize, F>(&trampoline) }),
-      Err(err) => {
-         log::warn!("{what}: {err}");
-         None
-      },
-   }
+   unsafe { typed(image.hook_call(site, &[], detour), what) }
 }
 
 /// Hooks an sret function `target` with `detour` (written in the x86-64
@@ -245,22 +272,25 @@ pub(crate) unsafe fn hook_sret<F: Copy>(
    detour: usize,
    what: &str,
 ) -> Option<F> {
-   const { assert!(size_of::<F>() == size_of::<usize>()) };
    // SAFETY: forwarded from the caller.
    #[cfg(arm64_desktop)]
    let hooked = unsafe { image.hook_sret_entry(target, detour, None) };
    // SAFETY: forwarded from the caller.
    #[cfg(not(arm64_desktop))]
    let hooked = unsafe { image.hook_entry(target, detour) };
-   let orig = match hooked {
-      Ok(orig) => orig,
-      Err(err) => {
-         log::warn!("{what}: {err}");
-         return None;
-      },
-   };
-   // SAFETY: `orig` runs `target`'s displaced instructions with `F`'s ABI.
-   Some(unsafe { std::mem::transmute_copy::<usize, F>(&orig) })
+   // SAFETY: the trampoline runs `target`'s displaced instructions with `F`'s
+   // ABI.
+   unsafe { typed(hooked, what) }
+}
+
+/// `addr` callable the x86 way with its return slot first, through an
+/// `sret_caller` thunk on arm64, where the slot goes in `x8`.
+pub(crate) fn sret_wrap(addr: usize) -> Result<usize, &'static str> {
+   if X86_CODE {
+      Ok(addr)
+   } else {
+      phoenix_hook::image::sret_caller(addr).ok_or("no memory for sret caller thunk")
+   }
 }
 
 /// The target and its swapped gateway registry, once [`prepare`] hooked them.

@@ -147,7 +147,7 @@ fn copy_icon(path: &str) -> Option<Loaded> {
       .unwrap_or_else(PoisonError::into_inner)
       .get(path)?
       .clone();
-   let ptr = gpui::discord_alloc(svg.len())?;
+   let ptr = gpui::host_alloc(svg.len().max(1), 1)?;
    // SAFETY: `ptr` holds `svg.len()` fresh bytes.
    unsafe { std::ptr::copy_nonoverlapping(svg.as_ptr(), ptr, svg.len()) };
    Some(Loaded {

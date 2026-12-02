@@ -99,6 +99,7 @@ use crate::{
       DesktopOs,
       Os,
    },
+   sret_wrap,
 };
 
 const MAX_HIGHLIGHT_LINES: usize = 600;
@@ -541,16 +542,6 @@ struct DismissStack {
    ours:     &'static RcFnVtbl,
 }
 
-/// A dismiss stack entry's config, which `build` fills and `register` takes.
-/// Larger than any build's (0x88 bytes on 2026-11 builds).
-#[repr(C, align(16))]
-struct DismissConfig([u8; 0x100]);
-
-/// The closure `build` moves into the entry, never read: [`DismissStack::ours`]
-/// ignores it and drops nothing.
-#[repr(C, align(16))]
-struct DismissClosure([u8; 0x400]);
-
 struct TextFieldSymbols {
    cx_new_single:       CxNewFieldFn,
    cx_new_multiline:    CxNewFieldFn,
@@ -598,16 +589,6 @@ const SETTINGS_RECENT_MS: u64 = 500;
 /// Whether a redraw is due once [`SETTINGS_RECENT_MS`] has passed.
 static RECHECK: AtomicBool = AtomicBool::new(false);
 
-fn epoch_ms() -> u64 {
-   static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-   u64::try_from(
-      EPOCH
-         .get_or_init(std::time::Instant::now)
-         .elapsed()
-         .as_millis(),
-   )
-   .unwrap_or(u64::MAX)
-}
 static MODAL_SYM: OnceLock<ModalSymbols> = OnceLock::new();
 static FIELD_SYM: OnceLock<TextFieldSymbols> = OnceLock::new();
 static DISMISS_SYM: OnceLock<DismissSymbols> = OnceLock::new();
@@ -889,32 +870,29 @@ fn active_modal() -> ActiveGuard {
 }
 
 /// Has GPUI render the view rendering now again next frame, as its own
-/// animations do. Does nothing where `animation_frame` was not located.
+/// animations do, and returns whether it asked. Does nothing where
+/// `animation_frame` was not located.
 ///
 /// # Safety
 ///
 /// Called on the UI thread inside a render, with that render's live `window`
 /// and `app`.
-pub unsafe fn request_animation_frame(window: *mut c_void, app: *mut c_void) {
+pub unsafe fn request_animation_frame(window: *mut c_void, app: *mut c_void) -> bool {
    if let Some(&anim_frame) = ANIMATION_FRAME.get()
       && !window.is_null()
       && !app.is_null()
    {
       // SAFETY: forwarded from the caller.
       unsafe { anim_frame(window, app) };
+      return true;
    }
+   false
 }
 
 fn schedule_next_frame(window: *mut c_void, app: *mut c_void) {
-   if let Some(&anim_frame) = ANIMATION_FRAME.get()
-      && !window.is_null()
-      && !app.is_null()
-   {
-      // SAFETY: called on the GPUI main thread with live `window` and `app`.
-      unsafe { anim_frame(window, app) };
-      return;
-   }
-   if PUMP_RUNNING.swap(true, Ordering::AcqRel) {
+   // SAFETY: called on the GPUI main thread with live `window` and `app`.
+   let requested = unsafe { request_animation_frame(window, app) };
+   if requested || PUMP_RUNNING.swap(true, Ordering::AcqRel) {
       return;
    }
    std::thread::spawn(|| {
@@ -1160,79 +1138,19 @@ fn lookup_modal_action(id: u64) -> Option<ModalAction> {
 // Vtables for Modal on_close (3 args), Modal Buttons (4 args), & update_entity
 // ---------------------------------------------------------------------------
 
-static MODAL_CLOSE_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: ptr::null(),
-   size:          size_of::<u64>(),
-   align:         align_of::<u64>(),
-   call_once:     modal_close_callback as *const c_void,
-   call_mut:      modal_close_callback as *const c_void,
-   call:          modal_close_callback as *const c_void,
-   extra:         ptr::null(),
-};
-
-static MODAL_SWITCH_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: ptr::null(),
-   size:          size_of::<u64>(),
-   align:         align_of::<u64>(),
-   call_once:     modal_switch_callback as *const c_void,
-   call_mut:      modal_switch_callback as *const c_void,
-   call:          modal_switch_callback as *const c_void,
-   extra:         ptr::null(),
-};
-
-static MODAL_BTN_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: ptr::null(),
-   size:          size_of::<u64>(),
-   align:         align_of::<u64>(),
-   call_once:     modal_button_callback as *const c_void,
-   call_mut:      modal_button_callback as *const c_void,
-   call:          modal_button_callback as *const c_void,
-   extra:         ptr::null(),
-};
+static MODAL_CLOSE_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_close_callback as *const c_void);
+static MODAL_SWITCH_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_switch_callback as *const c_void);
+static MODAL_BTN_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_button_callback as *const c_void);
 
 // `Box<dyn Fn(&MouseDownEvent, DispatchPhase, &Hitbox, &mut Window, &mut App)>`
 // vtables for zero-sized listeners, so the box holds no allocation.
-static SCRIM_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     scrim_press as *const c_void,
-   call_mut:      scrim_press as *const c_void,
-   call:          scrim_press as *const c_void,
-   extra:         ptr::null(),
-};
-
-static CARD_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     card_press as *const c_void,
-   call_mut:      card_press as *const c_void,
-   call:          card_press as *const c_void,
-   extra:         ptr::null(),
-};
-
-static SWALLOW_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     swallow_press as *const c_void,
-   call_mut:      swallow_press as *const c_void,
-   call:          swallow_press as *const c_void,
-   extra:         ptr::null(),
-};
+static SCRIM_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(scrim_press as *const c_void);
+static CARD_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(card_press as *const c_void);
+static SWALLOW_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(swallow_press as *const c_void);
 
 /// A press on a plain element on a page, like a dropdown's picker. It is
 /// zero-sized, so the [`ModalAction`]'s id plus one rides in its data pointer.
-static MODAL_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
-   drop_in_place: noop_drop as *const c_void,
-   size:          0,
-   align:         1,
-   call_once:     modal_press as *const c_void,
-   call_mut:      modal_press as *const c_void,
-   call:          modal_press as *const c_void,
-   extra:         ptr::null(),
-};
+static MODAL_PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(modal_press as *const c_void);
 
 pub const PHASE_BUBBLE: u8 = 0;
 pub const PHASE_CAPTURE: u8 = 1;
@@ -1253,31 +1171,34 @@ fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
    let Some(stack) = DISMISS_STACK.get() else {
       return;
    };
-   let mut config = DismissConfig([0; 0x100]);
-   let closure = DismissClosure([0; 0x400]);
+   // The entry's config, 0x88 bytes on 2026-11 builds, which `build` fills and
+   // `register` takes.
+   let mut config = Scratch::<0x100>::zeroed();
+   // The closure `build` moves into the entry, never read: `stack.ours`
+   // ignores it and drops nothing.
+   let closure = Scratch::<0x400>::zeroed();
    // SAFETY: Discord's builder fills `config`, which is larger than its config,
    // and copies `closure`, larger than the closure it takes, into an `Rc`.
    unsafe {
       (stack.build)(
-         config.0.as_mut_ptr(),
+         config.as_mut_ptr(),
          name.as_ptr(),
          name.len(),
          stack.kind,
-         closure.0.as_ptr(),
+         closure.as_ptr(),
       );
    }
-   let (words, _) = config.0.as_chunks::<{ size_of::<usize>() }>();
+   let (words, _) = config.bytes().as_chunks::<{ size_of::<usize>() }>();
    let slot = words.iter().position(|word| *word == stack.theirs.to_ne_bytes());
    let Some(slot) = slot else {
       // ponytail: leaks the entry's `Rc`, on a build `sigs` matched but whose
       // config moved the vtable out of reach; nothing registers then.
       return;
    };
-   let ours = ptr::from_ref(stack.ours) as usize;
-   config.0[slot * size_of::<usize>()..][..size_of::<usize>()].copy_from_slice(&ours.to_ne_bytes());
+   config.put(slot * size_of::<usize>(), ptr::from_ref(stack.ours));
    // SAFETY: from a view's render, with the live window and `&mut App`;
    // `register` moves the config in.
-   unsafe { (stack.register)(config.0.as_mut_ptr(), window, app) };
+   unsafe { (stack.register)(config.as_mut_ptr(), window, app) };
 }
 
 /// Locates mana's dismiss stack registration for [`register_dismiss`].
@@ -1295,21 +1216,10 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
       unsafe { ptr::with_exposed_provenance::<usize>(found.on_dismiss + offset).read_unaligned() }
    };
    let ours: &'static RcFnVtbl = Box::leak(Box::new(RcFnVtbl {
-      drop_in_place: noop_drop as *const c_void,
-      size:          read(8),
-      align:         read(16),
-      call_once:     dismiss_modal as *const c_void,
-      call_mut:      dismiss_modal as *const c_void,
-      call:          dismiss_modal as *const c_void,
-      extra:         ptr::null(),
+      drop_in_place: gpui::noop_drop as *const c_void,
+      ..RcFnVtbl::sized(dismiss_modal as *const c_void, read(8), read(16))
    }));
-   // arm64 takes `build`'s config in `x8`.
-   let build = if crate::X86_CODE {
-      Some(found.build)
-   } else {
-      phoenix_hook::image::sret_caller(found.build)
-   };
-   let Some(build) = build else {
+   let Ok(build) = sret_wrap(found.build) else {
       log::warn!(
          "desktop modal: no memory for a dismiss stack thunk, Escape closes what modals are drawn \
           over"
@@ -1330,8 +1240,6 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
    let _ = DISMISS_STACK.set(stack);
    log::info!("desktop modal: modals join mana's dismiss stack (kind {:#x})", found.kind);
 }
-
-const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
 /// GPUI dispatches a press front to back in the capture phase, then back to
 /// front in the bubble phase, so the card (painted over the scrim) bubbles
@@ -2036,14 +1944,6 @@ pub fn install_redraw(ix: &crate::located::LazyIndex<'_>) {
 // Installation (`DllMain` / `crate::prepare`)
 // ---------------------------------------------------------------------------
 
-pub fn sret_wrap(addr: usize) -> Result<usize, &'static str> {
-   if crate::X86_CODE {
-      Ok(addr)
-   } else {
-      phoenix_hook::image::sret_caller(addr).ok_or("no memory for sret caller thunk")
-   }
-}
-
 fn set_dismiss(found: &Dismiss, interactivity: usize) {
    // SAFETY: resolved and shape-checked against Discord by `sigs`.
    let _ = DISMISS_SYM.set(unsafe {
@@ -2610,7 +2510,7 @@ fn push_overlay(sret: *mut RawVecAny, div: RawDiv) {
 /// over itself. Redraws once that passes, in case it closed.
 fn settings_drawn_recently() -> bool {
    let at = SETTINGS_AT.load(Ordering::Acquire);
-   if at == 0 || epoch_ms().saturating_sub(at) >= SETTINGS_RECENT_MS {
+   if at == 0 || gpui::now_ms().saturating_sub(at) >= SETTINGS_RECENT_MS {
       return false;
    }
    if !RECHECK.swap(true, Ordering::AcqRel) {
@@ -2665,7 +2565,7 @@ unsafe extern "C" fn settings_layer_detour(
    };
    // SAFETY: Discord's own render first, with its own arguments.
    let out = unsafe { orig(sret, layer, window, cx) };
-   SETTINGS_AT.store(epoch_ms().max(1), Ordering::Release);
+   SETTINGS_AT.store(gpui::now_ms().max(1), Ordering::Release);
    let modal = MODAL_OPEN.load(Ordering::Acquire);
    if !modal {
       IN_SETTINGS.store(false, Ordering::Release);

@@ -393,17 +393,7 @@ fn sidebar_group(
          kind: group.kind,
          separator: group.separator,
          icons: group.icons,
-         clicks: callbacks.map(|callback| {
-            RcFnVtbl {
-               drop_in_place: ptr::null(),
-               size,
-               align,
-               call_once: callback,
-               call_mut: callback,
-               call: callback,
-               extra: ptr::null(),
-            }
-         }),
+         clicks: callbacks.map(|callback| RcFnVtbl::sized(callback, size, align)),
       })
    })
 }
@@ -447,7 +437,7 @@ fn install_entry(
    let (Some(_), Some(_), Some(row)) = (
       found(ix.hookable(rows.push)),
       found(ix.hookable(changed)),
-      found(crate::modal::sret_wrap(rows.row).map_err(str::to_owned)),
+      found(crate::sret_wrap(rows.row).map_err(str::to_owned)),
    ) else {
       return false;
    };
@@ -459,15 +449,7 @@ fn install_entry(
       click_vtable: rows.click_vtable,
       click_offset: rows.click_offset,
       icon: rows.gear,
-      click: RcFnVtbl {
-         drop_in_place: ptr::null(),
-         size,
-         align,
-         call_once: entry_clicked as *const c_void,
-         call_mut: entry_clicked as *const c_void,
-         call: entry_clicked as *const c_void,
-         extra: ptr::null(),
-      },
+      click: RcFnVtbl::sized(entry_clicked as *const c_void, size, align),
       group,
    });
    // SAFETY: runs from `prepare` before Discord's threads; the detour has the
@@ -520,8 +502,7 @@ fn hook_title(
    })) else {
       return false;
    };
-   let Some(translate) = found(crate::modal::sret_wrap(title.translate).map_err(str::to_owned))
-   else {
+   let Some(translate) = found(crate::sret_wrap(title.translate).map_err(str::to_owned)) else {
       return false;
    };
    // SAFETY: the translate the locator decoded, called with its return slot
@@ -529,12 +510,15 @@ fn hook_title(
    let translate = unsafe { std::mem::transmute::<usize, TranslateFn>(translate) };
    let name = if let Isa::X86_64 { .. } = Isa::HOST {
       // SAFETY: runs from `prepare` before Discord's threads; the detour has
-      // the page-name function's ABI.
-      unsafe { image.hook_call(title.call, &[], title_call_detour as *const () as usize) }
-         .map_err(|err| log::warn!("desktop settings: title call hook failed: {err}"))
-         .ok()
-         // SAFETY: the call's target is the page-name function.
-         .map(|name| unsafe { std::mem::transmute::<usize, NameFn>(name) })
+      // the page-name function's ABI, and the call's target is that function.
+      unsafe {
+         crate::hook_call::<NameFn>(
+            image,
+            title.call,
+            title_call_detour as *const () as usize,
+            "desktop settings: title call hook failed",
+         )
+      }
    } else {
       hook_header(image, ix, &title)
    };
