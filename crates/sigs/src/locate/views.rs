@@ -16,13 +16,22 @@
 
 use std::collections::HashMap;
 
+use iced_x86::{
+   Decoder,
+   DecoderOptions,
+   Mnemonic,
+   OpKind,
+};
+
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Native,
       Op,
       Reg,
+      Step,
       Value,
       flow::{
          self,
@@ -59,8 +68,8 @@ pub struct ViewEntry {
 pub struct Views {
    /// The cached view helper taking the render closure.
    pub cached:      usize,
-   /// How many calls it has. A closure passed by `push`, which [`Op`] leaves
-   /// unread, is in neither `entries` nor `unnamed`.
+   /// How many calls it has. A closure pushed from memory is in neither
+   /// `entries` nor `unnamed`.
    pub calls:       usize,
    /// The placeholder taking `type_name::<T>()` as `(ptr, len)` past the
    /// return slot.
@@ -208,10 +217,25 @@ fn sites<'ix>(ix: &'ix Index<'ix>, cached: usize) -> Vec<Site<'ix>> {
             {
                stores.insert(at + offset, regs[usize::from(value)]);
             }
+            if matches!(step.native, Native::X86(Mnemonic::Push))
+               && let Val::Stack(top) = regs[sp]
+            {
+               let value = pushed(ix, step).map_or(Val::Unknown, |reg| regs[usize::from(reg)]);
+               stores.insert(top - 8, value);
+            }
          });
          found.map(|(slot, call)| Site { func, slot, call })
       })
       .collect()
+}
+
+/// The register an x86 `push` stores, which [`Op`] leaves unread.
+fn pushed(ix: &Index<'_>, step: &Step) -> Option<Reg> {
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
+   let reg = insn.op0_register();
+   (insn.op0_kind() == OpKind::Register && reg.is_gpr64())
+      .then(|| Reg::try_from(reg.number()).ok())?
 }
 
 pub fn views(ix: &Index<'_>) -> Found<Views> {
