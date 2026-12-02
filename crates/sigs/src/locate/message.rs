@@ -439,22 +439,31 @@ fn serializer(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize)> {
    Some((func.start, moved.checked_add(field)?))
 }
 
-/// `__rust_dealloc`, the call `String` drops end in, `mov w2, #1; b dealloc`.
+/// `__rust_dealloc`, the call `String` drops end in, `mov w2, #1; b dealloc`,
+/// some through a `b dealloc` thunk.
 fn dealloc(ix: &Index<'_>) -> Found<usize> {
    let insn = |at: usize| ix.image.read_u32(at).map(|word| arm64::decode(word, at));
-   let mut ranked = Vec::<(usize, usize)>::new();
-   for (site, target) in ix.all_calls() {
-      let frees = matches!(insn(site), Some(Insn::B { .. }))
-         && matches!(
-            site.checked_sub(4).and_then(insn),
-            Some(Insn::MovZ { rd: 2, imm: 1, .. })
-         );
-      match ranked.last_mut() {
-         _ if !frees => {},
-         Some((last, count)) if *last == target => *count += 1,
-         _ => ranked.push((target, 1)),
-      }
-   }
+   let mut targets = ix
+      .all_calls()
+      .filter(|&(site, _)| {
+         matches!(insn(site), Some(Insn::B { .. }))
+            && matches!(
+               site.checked_sub(4).and_then(insn),
+               Some(Insn::MovZ { rd: 2, imm: 1, .. })
+            )
+      })
+      .map(|(_, target)| {
+         match insn(target) {
+            Some(Insn::B { target: tail }) => tail,
+            _ => target,
+         }
+      })
+      .collect::<Vec<_>>();
+   targets.sort_unstable();
+   let mut ranked = targets
+      .chunk_by(|left, right| left == right)
+      .map(|run| (run[0], run.len()))
+      .collect::<Vec<_>>();
    ranked.sort_unstable_by_key(|&(_, count)| Reverse(count));
    // 613 against 60 for the runner-up on 2233.
    match ranked[..] {
