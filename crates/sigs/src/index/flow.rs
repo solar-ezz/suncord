@@ -118,9 +118,27 @@ fn meet(into: &mut Regs, other: &Regs) {
 
 /// Calls `visit(index, step, regs)` for each step with the registers before
 /// it, `sp` starting at `Val::Stack(0)`.
-pub fn walk(isa: Isa, steps: &[Step], mut visit: impl FnMut(usize, &Step, &Regs)) {
+pub fn walk(isa: Isa, steps: &[Step], visit: impl FnMut(usize, &Step, &Regs)) {
+   walk_seeded(isa, steps, &[], visit);
+}
+
+/// [`walk`] with each `(reg, val)` of `seed` holding `val` on entry, for a
+/// value only the caller knows, such as an argument. A seed for a register
+/// past [`Regs`] is ignored.
+pub fn walk_seeded(
+   isa: Isa,
+   steps: &[Step],
+   seed: &[(Reg, Val)],
+   mut visit: impl FnMut(usize, &Step, &Regs),
+) {
    let sp = usize::from(isa.sp());
+   let fp = frame_pointer(isa);
    let mut regs = [Val::Unknown; 32];
+   for &(reg, val) in seed {
+      if let Some(slot) = regs.get_mut(usize::from(reg)) {
+         *slot = val;
+      }
+   }
    regs[sp] = Val::Stack(0);
    let mut incoming = HashMap::<usize, Regs>::new();
    let mut ended = false;
@@ -130,6 +148,16 @@ pub fn walk(isa: Isa, steps: &[Step], mut visit: impl FnMut(usize, &Step, &Regs)
             regs = joined;
          } else {
             meet(&mut regs, &joined);
+         }
+      } else if ended {
+         // No branch seen so far reaches this step (a back edge may), so only
+         // the stack and frame pointers, which the prologue fixes for the
+         // body, carry over.
+         let (stack, frame) = (regs[sp], regs[fp]);
+         regs = [Val::Unknown; 32];
+         regs[sp] = stack;
+         if matches!(frame, Val::Stack(_)) {
+            regs[fp] = frame;
          }
       }
       ended = false;
@@ -226,10 +254,39 @@ pub fn follow(
          copies &= !isa.caller_saved();
       }
       spills.retain(|&(base, _)| step.writes & 1 << base == 0);
+      // A store over a spilled slot replaces the value there.
+      if let Some((base, from, len)) = stored(step.op) {
+         spills.retain(|&(slot_base, slot)| {
+            slot_base != base || slot.saturating_add(8) <= from || from.saturating_add(len) <= slot
+         });
+      }
       spills.extend(spill);
       if let Some(dst) = alias {
          copies |= 1 << dst;
       }
+   }
+}
+
+/// The register a frame pointer lives in: `rbp`, `x29` or `r7`.
+const fn frame_pointer(isa: Isa) -> usize {
+   match isa {
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { .. } => 5,
+      Isa::Aarch64 => 29,
+      Isa::Thumb2 => 7,
+   }
+}
+
+/// The base, offset and length a store writes.
+fn stored(op: Op) -> Option<(Reg, isize, isize)> {
+   match op {
+      Op::Store {
+         base, offset, size, ..
+      } => Some((base, offset, isize::from(size))),
+      Op::StorePair {
+         base, offset, size, ..
+      } => Some((base, offset, isize::from(size) * 2)),
+      _ => None,
    }
 }
 

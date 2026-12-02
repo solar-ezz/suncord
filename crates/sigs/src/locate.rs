@@ -32,6 +32,8 @@ pub mod forward;
 #[cfg(desktop_locators)]
 pub mod gateway;
 #[cfg(desktop_locators)]
+pub mod go_live;
+#[cfg(desktop_locators)]
 pub mod header;
 #[cfg(desktop_locators)]
 pub mod http;
@@ -596,6 +598,88 @@ pub const LOCATORS: &[Locator] = &[
       name:     "message context menu",
       families: DESKTOP,
       run:      |ix| menu::message_context_menu(ix).map(|menu| format!("{menu:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live sender",
+      families: DESKTOP,
+      run:      |ix| {
+         on_windows(ix, |ix| {
+            let found = go_live::sender(ix)?;
+            Ok(format!(
+               "{} kind +{:#x} profile +{:#x}",
+               hookable(ix, found.apply)?,
+               found.kind,
+               found.profile
+            ))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live quality",
+      families: DESKTOP,
+      run:      |ix| {
+         on_windows(ix, |ix| {
+            let found = go_live::quality(ix)?;
+            Ok(format!(
+               "{} width +{:#x} height +{:#x} fps +{:#x}",
+               hookable(ix, found.build)?,
+               found.width,
+               found.height,
+               found.fps
+            ))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live cadence",
+      families: DESKTOP,
+      run:      |ix| {
+         on_windows(ix, |ix| {
+            let found = go_live::cadence(ix)?;
+            Ok(format!(
+               "{} request fps +{:#x} fps +{:#x}",
+               hookable(ix, found.func)?,
+               found.request_fps,
+               found.fps
+            ))
+         })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live display capture",
+      families: DESKTOP,
+      run:      |ix| on_windows(ix, |ix| capture_text(ix, go_live::capture(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live window capture",
+      families: DESKTOP,
+      run:      |ix| on_windows(ix, |ix| capture_text(ix, go_live::window_capture(ix)?)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "go live codecs",
+      families: DESKTOP,
+      run:      |ix| {
+         on_windows(ix, |ix| {
+            let found = go_live::codecs(ix)?;
+            Ok(format!(
+               "{} list +{:#x}/+{:#x} cap +{:#x} entry {:#x} name +{:#x} kind +{:#x} encode +{:#x}",
+               hookable(ix, found.build)?,
+               found.list_ptr,
+               found.list_len,
+               found.list_cap,
+               found.stride,
+               found.name,
+               found.kind,
+               found.encode
+            ))
+         })
+      },
    },
    Locator {
       name:     "menu submenu",
@@ -1887,6 +1971,29 @@ fn ready_parse<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    let registry = ix.registry()?;
    let id = registry.id("READY").ok_or("the registry has no READY")?;
    ready::ready_parse(ix, registry.entry(id).handler)
+}
+
+/// Runs a Windows-only locator, reporting other builds as passing like the
+/// Linux-only ones do.
+#[cfg(desktop_locators)]
+fn on_windows<'ix>(
+   ix: &'ix Index<'ix>,
+   run: impl FnOnce(&'ix Index<'ix>) -> Found<String>,
+) -> Found<String> {
+   if go_live::windows(ix) { run(ix) } else { Ok("not a Windows build".to_owned()) }
+}
+
+#[cfg(desktop_locators)]
+fn capture_text(ix: &Index<'_>, found: go_live::Capture) -> Found<String> {
+   Ok(format!(
+      "start {} rate {:#x} session +{:#x} tag +{:#x} com +{:#x} ticks {}",
+      hookable(ix, found.start)?,
+      found.set_frame_rate,
+      found.session,
+      found.session_tag,
+      found.session_com,
+      found.interval_ticks
+   ))
 }
 
 /// `func` with the whole instructions an x86-64 entry hook displaces there.

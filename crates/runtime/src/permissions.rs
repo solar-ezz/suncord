@@ -31,7 +31,7 @@ use crate::banner;
 pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, discord, discord-read, discord-write, \
-       http, messages, hooks"
+       http, messages, go-live, hooks"
    )]
    Unknown(String),
 }
@@ -52,6 +52,9 @@ pub enum Permission {
    Http,
    /// Reading and rewriting message and composer text.
    Messages,
+   /// The user's own outgoing video: its Go Live share's encoder profile and send stats, and the
+   /// video codecs every voice connection offers to encode (camera video too).
+   GoLive,
    /// Host modules, the raw view tree and outgoing gateway frames. Implies the
    /// rest.
    Hooks,
@@ -67,6 +70,7 @@ impl Permission {
          Self::DiscordWrite => "Discord API writes",
          Self::Http => "Web requests",
          Self::Messages => "Messages",
+         Self::GoLive => "Go Live",
          Self::Hooks => "Hooks",
       }
    }
@@ -80,6 +84,7 @@ impl Permission {
          Self::DiscordWrite => "change anything as you",
          Self::Http => "any host",
          Self::Messages => "read and rewrite",
+         Self::GoLive => "your stream's quality and stats, and your video codecs",
          Self::Hooks => "full access",
       }
    }
@@ -94,6 +99,7 @@ impl fmt::Display for Permission {
          Self::DiscordWrite => "discord-write",
          Self::Http => "http",
          Self::Messages => "messages",
+         Self::GoLive => "go-live",
          Self::Hooks => "hooks",
       })
    }
@@ -110,6 +116,7 @@ impl FromStr for Permission {
          "discord-write" => Ok(Self::DiscordWrite),
          "http" => Ok(Self::Http),
          "messages" => Ok(Self::Messages),
+         "go-live" => Ok(Self::GoLive),
          "hooks" => Ok(Self::Hooks),
          _ => Err(PermissionError::Unknown(name.to_owned())),
       }
@@ -510,6 +517,18 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn go_live_is_its_own_grant() {
+      let Ok(Permissions::Declared(declared)) = "// @permissions go-live\n".parse() else {
+         panic!("go-live parses");
+      };
+      assert_eq!(declared, BTreeSet::from([Permission::GoLive]));
+      assert_eq!(Permission::GoLive.to_string(), "go-live");
+      assert!(!Permissions::Declared(declared).allows(Permission::DiscordRead));
+      let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
+      assert!(hooks.allows(Permission::GoLive));
+   }
 
    #[test]
    fn links_off_discord_need_http() {

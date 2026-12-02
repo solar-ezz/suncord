@@ -1065,6 +1065,90 @@ declare namespace Phoenix {
     readonly spotify?: Spotify;
     /// Discord's fonts swapped for installed ones on Desktop Phoenix.
     readonly fonts?: Fonts;
+    /// Your own Go Live share on Windows Desktop Phoenix, and the video codecs your voice
+    /// connections offer to encode. Present with `go-live` on Windows x86-64 when this Discord
+    /// build's Go Live sender was found.
+    readonly goLive?: GoLive;
+  }
+
+  /// A codec `GoLive.setProfile` can stop offering to encode. H.264 and VP8 always stay, since
+  /// Phoenix refuses to start video without H.264.
+  type GoLiveCodec = "AV1" | "H265" | "VP9";
+
+  /// What the next share asks the encoder for. Leaving a field out or setting it to 0 keeps
+  /// Phoenix's value. Bitrates are bits per second, with
+  /// `minBitrate <= initialBitrate <= maxBitrate`.
+  interface GoLiveProfile {
+    /// Set together with `height`, up to 7680x4320.
+    width?: number;
+    height?: number;
+    /// Up to 360, or 9999 with `experimentalFps`. A capture session above 60 needs Windows 11
+    /// 24H2 or later; elsewhere it captures at 60 and `status()` has no `captureFps`.
+    fps?: number;
+    /// Can only lower Phoenix's floor, so congestion control stays in charge.
+    minBitrate?: number;
+    initialBitrate?: number;
+    /// A max below Phoenix's minimum or initial (500,000 and 600,000 by default) lowers those
+    /// to it too, even when they're left out: `{ maxBitrate: 400_000 }` sends 400,000 for all
+    /// three.
+    maxBitrate?: number;
+    /// Opt-in for unverified rates above 360. Hardware may not keep up.
+    experimentalFps?: boolean;
+    /// Codecs every voice connection joined afterwards stops offering to encode, camera video
+    /// included, not only Go Live. They still decode them, and the server picks among the rest.
+    /// The last encodable video codec stays on, so denying the only one leaves it offered.
+    denyCodecs?: GoLiveCodec[];
+  }
+
+  /// A sender profile as the engine saw it, in pixels, FPS and bits per second.
+  interface GoLiveSettings {
+    width: number;
+    height: number;
+    fps: number;
+    minBitrate: number;
+    initialBitrate: number;
+    maxBitrate: number;
+  }
+
+  interface GoLiveStatus {
+    /// What Phoenix built for the last share.
+    supplied: GoLiveSettings;
+    /// What the engine got after the override.
+    sent: GoLiveSettings;
+    /// The rate Windows accepted for the last share's screen or window capture session, when it
+    /// was raised. It confirms the request, not what arrives: `stats()` has the measured rate.
+    /// Discord's game hook and Phoenix's DXGI fallback (as under exclusive fullscreen) capture
+    /// without a session and aren't held to 60, so they don't set it.
+    captureFps?: number;
+  }
+
+  /// Your share's video sender. Fields Phoenix doesn't report are left out.
+  interface GoLiveStats {
+    /// Phoenix encodes nothing until a viewer joins.
+    idle: boolean;
+    fps?: number;
+    /// Bits per second sent, and what the encoder aims for.
+    bitrate?: number;
+    targetBitrate?: number;
+    /// Like `"1920x1080"`.
+    resolution?: string;
+    /// Like `"AV1"` or `"H264"`.
+    codec?: string;
+  }
+
+  interface GoLive {
+    /// Applies from the next share; one already running keeps its settings until it restarts.
+    /// `null` clears it, as does unloading the plugin. Throws a `TypeError` for fields that
+    /// aren't whole numbers, a `RangeError` for values out of range, and an error while another
+    /// plugin holds the profile or when this Discord build lacks the hook a field needs (each
+    /// installs on its own, so an update can leave some off).
+    /// Congestion control still sets the live target at or below `maxBitrate`.
+    setProfile(profile: GoLiveProfile | null): void;
+    /// The last share's profile, or null before any share since launch.
+    status(): GoLiveStatus | null;
+    /// Your share's live stats, or null when you aren't sharing. Rejects with why until Phoenix's
+    /// client commands are ready, or when its stats list your share without a video sender.
+    stats(): Promise<GoLiveStats | null>;
   }
 
   /// Each method is absent when this build's code for it was not found. The change applies while
@@ -1145,8 +1229,10 @@ declare namespace Phoenix {
   /// - `discord` any `phoenix.discord` request or interceptor, made as the user.
   /// - `http` `fetch` to any host, and images and links Discord draws from any host.
   /// - `messages` `phoenix.messages`, which reads and rewrites message and composer text.
+  /// - `go-live` `phoenix.goLive`, your own screenshare's profile and stats, and the video
+  ///   codecs all your voice connections offer to encode.
   /// - `hooks` `bridge`, the raw view tree and `gateway.onSend`, plus everything above.
-  type Permission = "gateway" | "discord" | "http" | "messages" | "hooks";
+  type Permission = "gateway" | "discord" | "http" | "messages" | "go-live" | "hooks";
 
   type Platform = "android" | "ios" | "windows" | "linux" | "macos";
 

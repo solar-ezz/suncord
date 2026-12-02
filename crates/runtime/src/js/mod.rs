@@ -519,6 +519,9 @@ impl Engine {
                   .map_err(|err| SourceError::caught(&err, source))
             })
          });
+      if outcome.is_err() {
+         self.stop(name);
+      }
       let loaded = self.plugins.get_mut(name)?;
       match outcome {
          Ok(()) => {
@@ -534,9 +537,21 @@ impl Engine {
       }
    }
 
-   /// Drops every hook `name` registered, and turns off events nobody else
-   /// listens to.
+   /// Drops every hook `name` registered and its settings page, and turns off
+   /// events nobody else listens to.
    pub(super) fn unload(&self, name: &str) {
+      self.stop(name);
+      self.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            registry.defined.borrow_mut().remove(name);
+         }
+      });
+   }
+
+   /// [`Self::unload`] for a plugin that threw while starting: what it
+   /// registered before the throw stops, and its settings page stays so the
+   /// setting it failed on can be changed.
+   fn stop(&self, name: &str) {
       self.with(|ctx| {
          let Some(registry) = ctx.userdata::<Registry<'_>>() else {
             return;
@@ -551,7 +566,6 @@ impl Engine {
                log::error!("[{name}] onUnload: {err}");
             }
          }
-         registry.defined.borrow_mut().remove(name);
          registry.granted.borrow_mut().remove(name);
          registry
             .pending
@@ -587,6 +601,13 @@ impl Engine {
             }
          }
          hooks.retain(|_, list| !list.is_empty());
+      });
+      // `with` ran the reactions the cleanups queued, and an `onUnload` they registered would
+      // run on the next load's unload.
+      self.context.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            registry.unloads.borrow_mut().remove(name);
+         }
       });
    }
 
@@ -948,16 +969,22 @@ fn api<'js>(
    api.set("storage", storage(ctx, plugin)?)?;
    api.set("settings", settings_object(ctx, plugin)?)?;
    let name = plugin.to_owned();
+   let load = Arc::clone(permissions);
    api.set(
       "onUnload",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>, cleanup: Function<'js>| {
-         ctx.userdata::<Registry<'js>>()
-            .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?
-            .unloads
-            .borrow_mut()
-            .entry(name.clone())
-            .or_default()
-            .push(cleanup);
+         let registry = ctx
+            .userdata::<Registry<'js>>()
+            .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?;
+         // A function kept past its unload, or from an earlier load, registers nothing.
+         let current = registry
+            .granted
+            .borrow()
+            .get(&name)
+            .is_some_and(|now| Arc::ptr_eq(now, &load));
+         if current {
+            registry.unloads.borrow_mut().entry(name.clone()).or_default().push(cleanup);
+         }
          Ok::<_, rquickjs::Error>(())
       })?,
    )?;
