@@ -1255,6 +1255,16 @@ fn unset_refinement() -> Option<&'static [u8]> {
       .as_deref()
 }
 
+/// Whether [`hover_style`] can style a fresh `Div`.
+#[cfg(x86_desktop)]
+pub fn supports_hover_style() -> bool {
+   SYMBOLS
+      .get()
+      .and_then(|sym| sym.hover_style)
+      .is_some_and(|(_, init)| init.is_some() || unset_refinement().is_some())
+      && crate::modal::supports_div_id()
+}
+
 /// Sets a fresh `Div`'s native hover style through `f`, with an ID as in
 /// [`hover_background`]. Returns whether the style was set.
 #[cfg(x86_desktop)]
