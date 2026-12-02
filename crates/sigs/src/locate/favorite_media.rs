@@ -468,8 +468,7 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<usize> {
             let invert = rest.iter().position(|i| writes(i) || flow::is_call(i))?;
             let inverts = rest[invert].mnemonic() == Mnemonic::Xor
                && writes(&rest[invert])
-               && rest[invert].op1_kind() != OpKind::Register
-               && rest[invert].immediate(1) == 1;
+               && rest[invert].try_immediate(1).is_ok_and(|imm| imm == 1);
             if !inverts {
                return None;
             }
