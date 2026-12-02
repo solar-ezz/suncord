@@ -44,9 +44,6 @@ const REGION_NAME: &[u8] = b"scope";
 /// Constructors and `into_any_element` thunks run this short.
 const SHORT: usize = 0x100;
 
-/// How many functions around the scope's `into_any_element` the region's sits.
-const NEIGHBOURS: usize = 4;
-
 /// `SelectableText`, a `RenderOnce` moved into its `into_any_element`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextLayout {
@@ -120,7 +117,7 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
       return Err("the region's first call does not take the scope".to_owned());
    }
    let region_size = write_extent(ix, &region_new, arg(ix, 0)?).next_multiple_of(8);
-   let region_into_any = region_into_any(ix, scope_into_any, region_size)?;
+   let region_into_any = region_into_any(ix, &region_new, region_size)?;
    let location = ix
       .locations()
       .find(|location| {
@@ -597,29 +594,37 @@ fn region_new<'ix>(ix: &'ix Index<'ix>, scope_new: &Func<'ix>) -> Found<Func<'ix
    crate::one("selection region constructor", &named)
 }
 
-/// The region's `into_any_element`, beside the scope's: the one neighbour of
-/// a single call that reads a whole region from its second argument.
-fn region_into_any(ix: &Index<'_>, scope_into_any: usize, region_size: usize) -> Found<usize> {
+/// The region's `into_any_element`: the first call each caller of the region
+/// constructor makes after it, a single call that reads a whole region from
+/// its second argument.
+fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) -> Found<usize> {
    let source = arg(ix, 1)?;
-   let scope = ix.func(scope_into_any)?;
-   let mut near = std::iter::successors(Some(scope), Func::next)
-      .skip(1)
-      .take(NEIGHBOURS)
-      .collect::<Vec<Func<'_>>>();
-   let mut before = scope;
-   for _ in 0..NEIGHBOURS {
-      let Some(previous) = before.start.checked_sub(1).and_then(|at| ix.function(at)) else {
-         break;
-      };
-      near.push(previous);
-      before = previous;
-   }
-   let found = near
-      .into_iter()
-      .filter(|func| func.size() <= SHORT && func.calls().len() == 1)
-      .filter(|func| copies(ix, func, source) == region_size)
-      .map(|func| func.start)
+   let mut found = region_new
+      .callers()
+      .iter()
+      .filter_map(|parent| {
+         parent
+            .steps()
+            .iter()
+            .filter_map(|step| {
+               match step.op {
+                  Op::Call(target) => Some(target),
+                  _ => None,
+               }
+            })
+            .skip_while(|&target| target != region_new.start)
+            .nth(1)
+      })
+      .filter(|&start| {
+         ix.func(start).is_ok_and(|func| {
+            func.size() <= SHORT
+               && func.calls().len() == 1
+               && copies(ix, &func, source) == region_size
+         })
+      })
       .collect::<Vec<usize>>();
+   found.sort_unstable();
+   found.dedup();
    crate::one("selection region into_any_element", &found)
 }
 

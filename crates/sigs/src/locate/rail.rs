@@ -23,8 +23,8 @@ pub const HOME: &[u8] = b"rail-home";
 pub const FOLDER: &[u8] = b"rail-folder";
 /// The list's element id, which the server list's render names it with.
 pub const LIST: &[u8] = b"rail-list";
-/// How far around the list's other methods its `remeasure` is looked for.
-const NEAR: usize = 0x4000;
+/// The list state's source, whose `RefCell` borrow panics `remeasure` names.
+const LIST_SOURCE: &str = "virtual_list/state.rs";
 /// The places that draw an entry, all in the server list's own code with its
 /// `Rail`: the list's closure and two others that look an entry up first,
 /// which macOS builds fold into one.
@@ -83,9 +83,9 @@ pub fn item(ix: &Index<'_>) -> Found<usize> {
 /// method that forgets the heights it measured.
 ///
 /// The render calls a few of the list's methods with the field's address.
-/// Each opens with the `RefCell`'s borrow check. Among the functions around
-/// them, `remeasure` is the one that borrows the state mutably and fills a
-/// table's control bytes with `0xFF`, emptying the heights it keeps.
+/// Each opens with the `RefCell`'s borrow check. Among the functions in
+/// [`LIST_SOURCE`], `remeasure` is the one that borrows the state mutably and
+/// fills a table's control bytes with `0xFF`, emptying the heights it keeps.
 pub fn list(ix: &Index<'_>) -> Found<List> {
    let render = loader(ix, LIST)?;
    ix.func(render)?
@@ -122,24 +122,16 @@ pub fn list(ix: &Index<'_>) -> Found<List> {
    fields.sort_unstable();
    fields.dedup();
    let (field, borrow) = one("the server list's list field", &fields)?;
-   let low = methods.iter().map(|m| m.2).min().unwrap_or_default();
-   let high = methods.iter().map(|m| m.2).max().unwrap_or_default();
-
-   let mut found = Vec::new();
-   let mut at = low.saturating_sub(NEAR);
-   while at < high + NEAR {
-      let Some(func) = ix.function(at) else {
-         at += 1;
-         continue;
-      };
-      at = func.end;
-      if let Some((offset, true, state)) = borrows(ix, func.start)
-         && offset == borrow
-         && clears(ix, &func.steps(), state)
-      {
-         found.push(func.start);
-      }
-   }
+   let found = ix
+      .source(LIST_SOURCE)
+      .iter()
+      .filter(|func| {
+         borrows(ix, func.start).is_some_and(|(offset, mutable, state)| {
+            mutable && offset == borrow && clears(ix, &func.steps(), state)
+         })
+      })
+      .map(|func| func.start)
+      .collect::<Vec<usize>>();
    let remeasure = one("the server list's remeasure", &found)?;
    crate::locate::entry_hookable(ix, render)?;
    Ok(List {
