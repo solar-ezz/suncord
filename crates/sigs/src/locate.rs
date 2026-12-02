@@ -1693,7 +1693,7 @@ pub struct WaylandFrame {
 /// `Ping::ping(&self.ping)`, through a GOT slot on x86.
 #[cfg(desktop_locators)]
 pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
-   const HEAD: usize = 24;
+   const HEAD: usize = 80;
    const STATUS: isize = 0x10;
    const REQUEST_MOST: usize = 0x80;
    let this = ix.isa.arg(0).ok_or("no first argument register")?;
@@ -1712,10 +1712,28 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
    };
    let frame = ix
       .heads(HEAD, |head| {
-         marks_in_flight(head, this) && loads(head, 0).is_some() && loads(head, 8).is_some()
+         loads(head, 0).is_some()
+            && head.iter().any(|step| {
+               matches!(step.op, Op::Store {
+                  offset: STATUS,
+                  size: 1,
+                  ..
+               })
+            })
+      })
+      .filter(|func| {
+         let steps = seeded_steps(ix, func.head(HEAD), &[(this, 0)]);
+         let regs = regs_of(ix, &steps);
+         let loads_this = |offset: isize| {
+            steps.iter().zip(&regs).any(|(step, regs)| {
+               matches!(step.op, Op::Load { base, offset: at, size: 8, .. }
+                  if at == offset && arg_offset(regs[usize::from(base)]) == Some(0))
+            })
+         };
+         marks_in_flight(&steps, &regs).is_some() && loads_this(0) && loads_this(8)
       })
       .one("Wayland frame")?;
-   let force_render = force_render(ix, &frame.head(HEAD * 2), this)
+   let force_render = force_render(ix, &frame.head(HEAD), this)
       .ok_or("Wayland frame force_render did not decode")?;
    let requests = ix
       .heads(8, |head| {
@@ -1755,27 +1773,31 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
    })
 }
 
-/// Whether `head` loads `status` from `this + 0x10` and then stores 1 to its
-/// cell, as `frame` does to mark its window in flight.
+/// Where `steps` store 1 to the cell of `status`, loaded from `this + 0x10`,
+/// as `frame` does to mark its window in flight. Newer x86 builds check other
+/// window state first, so the mark sits behind a branch.
 #[cfg(desktop_locators)]
-fn marks_in_flight(head: &[Step], this: Reg) -> bool {
+fn marks_in_flight(steps: &[Step], regs: &[Regs]) -> Option<usize> {
    const STATUS: isize = 0x10;
-   head
-      .iter()
-      .enumerate()
-      .find_map(|(at, step)| {
-         match step.op {
-            Op::Load {
-               reg,
-               base,
-               offset: STATUS,
-               size: 8,
-            } if base == this => Some((at, reg)),
-            _ => None,
-         }
-      })
-      .is_some_and(|(at, status)| {
-         head[at + 1..].iter().any(|step| {
+   steps.iter().enumerate().find_map(|(at, step)| {
+      let Op::Load {
+         reg: status,
+         base,
+         offset: STATUS,
+         size: 8,
+      } = step.op
+      else {
+         return None;
+      };
+      if arg_offset(regs[at][usize::from(base)]) != Some(0) {
+         return None;
+      }
+      steps
+         .iter()
+         .enumerate()
+         .skip(at + 1)
+         .take_while(|(_, step)| step.writes & 1 << status == 0)
+         .find(|(_, step)| {
             let Op::Store {
                value,
                base,
@@ -1789,41 +1811,47 @@ fn marks_in_flight(head: &[Step], this: Reg) -> bool {
                && match value {
                   crate::index::Value::Imm(imm) => imm == 1,
                   crate::index::Value::Reg(value) => {
-                     head
+                     steps
                         .iter()
                         .any(|set| matches!(set.op, Op::Imm { reg, value: 1 } if reg == value))
                   },
                }
          })
-      })
+         .map(|(store, _)| store)
+   })
 }
 
 /// `force_render`'s offset in the window state: `frame`'s first byte load off
-/// it. The state's fields sit past 4 KiB, reached through `add r, state, #n`,
-/// so each register's offset from the state is followed in instruction order.
+/// it after the in-flight mark. The state's fields sit past 4 KiB, reached
+/// through `add r, state, #n`, so each register's offset from the state is
+/// followed in instruction order.
 #[cfg(desktop_locators)]
 fn force_render(ix: &Index<'_>, head: &[Step], this: Reg) -> Option<usize> {
    let steps = seeded_steps(ix, head.to_vec(), &[(this, 0)]);
    let regs = regs_of(ix, &steps);
-   steps.iter().zip(&regs).find_map(|(step, regs)| {
-      let Op::Load {
-         base,
-         offset,
-         size: 1,
-         ..
-      } = step.op
-      else {
-         return None;
-      };
-      let Val::Spilled { slot, bias } = regs[usize::from(base)] else {
-         return None;
-      };
-      (arg_offset(Val::Stack(slot)) == Some(0)).then(|| {
-         bias
-            .checked_add(offset)
-            .and_then(|at| usize::try_from(at).ok())
-      })
-   })?
+   let marked = marks_in_flight(&steps, &regs)?;
+   steps[marked..]
+      .iter()
+      .zip(&regs[marked..])
+      .find_map(|(step, regs)| {
+         let Op::Load {
+            base,
+            offset,
+            size: 1,
+            ..
+         } = step.op
+         else {
+            return None;
+         };
+         let Val::Spilled { slot, bias } = regs[usize::from(base)] else {
+            return None;
+         };
+         (arg_offset(Val::Stack(slot)) == Some(0)).then(|| {
+            bias
+               .checked_add(offset)
+               .and_then(|at| usize::try_from(at).ok())
+         })
+      })?
 }
 
 /// Whether `steps` reach their last with `&self.ping` (`self + 0x18`) in the
