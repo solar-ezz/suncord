@@ -270,9 +270,12 @@ pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<Sideb
    if last.checked_sub(first).is_none_or(|span| span > 4096) {
       return Err("sidebar category table bounds not found".into());
    }
-   let (after, kind) = (first..last).step_by(8).find_map(|addr| {
-      category_kind(ix, addr, b"USER_SETTINGS_EXPERIENCE_SECTION").map(|kind| (addr, kind))
-   }).ok_or("sidebar Experience category not found")?;
+   let (after, kind) = (first..last)
+      .step_by(8)
+      .find_map(|addr| {
+         category_kind(ix, addr, b"USER_SETTINGS_EXPERIENCE_SECTION").map(|kind| (addr, kind))
+      })
+      .ok_or("sidebar Experience category not found")?;
    let heading = steps[at + 1..]
       .iter()
       .take(8)
@@ -332,10 +335,21 @@ pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<Sideb
 }
 
 fn category_descriptor(steps: &[Step], ix: &Index<'_>, key: &[u8]) -> Found<(usize, usize, usize)> {
-   steps.iter().enumerate().find_map(|(at, step)| {
-      let Op::Addr { target, .. } = step.op else { return None };
-      category_kind(ix, target, key).map(|kind| (at, target, kind))
-   }).ok_or_else(|| format!("sidebar category {} not found", String::from_utf8_lossy(key)))
+   steps
+      .iter()
+      .enumerate()
+      .find_map(|(at, step)| {
+         let Op::Addr { target, .. } = step.op else {
+            return None;
+         };
+         category_kind(ix, target, key).map(|kind| (at, target, kind))
+      })
+      .ok_or_else(|| {
+         format!(
+            "sidebar category {} not found",
+            String::from_utf8_lossy(key)
+         )
+      })
 }
 
 fn category_kind(ix: &Index<'_>, addr: usize, key: &[u8]) -> Option<usize> {
@@ -755,7 +769,11 @@ fn delete_ids(ix: &Index<'_>, func: &Func<'_>) -> DeleteIds {
          _ => false,
       };
    });
-   if uses { DeleteIds::Args } else { DeleteIds::Array }
+   if uses {
+      DeleteIds::Args
+   } else {
+      DeleteIds::Array
+   }
 }
 
 /// `Store::delete_message` and its sibling, from the `MESSAGE_DELETE` handler.
