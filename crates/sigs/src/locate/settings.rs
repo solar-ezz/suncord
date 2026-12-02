@@ -181,7 +181,7 @@ pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
    let this = ix.isa.slot_arg(0).ok_or("no self register")?;
    let mut copies = vec![this];
    let page_offset = func
-      .steps()
+      .flat_steps()
       .iter()
       .take(HEAD)
       .find_map(|step| {

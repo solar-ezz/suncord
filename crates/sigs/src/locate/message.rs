@@ -250,27 +250,26 @@ pub fn message_body(ix: &Index<'_>, render_row: usize) -> Found<MessageBody> {
          .filter(|func| func.callers().is_empty())
          .one("message body builder")?
    };
-   let steps = func.steps();
-   let head = &steps[..steps.len().min(HEAD)];
-
-   let message_id = head
-      .iter()
-      .find_map(|step| {
-         match step.op {
-            Op::Load {
-               base,
-               offset,
-               size: 8,
-               ..
-            } if base == message && (0x100..0x800).contains(&offset) => {
-               usize::try_from(offset).ok()
-            },
-            _ => None,
-         }
-      })
-      .ok_or("message body id load not found")?;
-
    let flat = func.flat_steps();
+   let head = &flat[..flat.len().min(HEAD)];
+
+   let mut message_id = None;
+   flow::follow(ix.isa, head, message, |step, holds| {
+      if let Op::Load {
+         base,
+         offset,
+         size: 8,
+         ..
+      } = step.op
+         && message_id.is_none()
+         && holds(base)
+         && (0x100..0x800).contains(&offset)
+      {
+         message_id = usize::try_from(offset).ok();
+      }
+   });
+   let message_id = message_id.ok_or("message body id load not found")?;
+
    let mut row_colors = None;
    flow::follow(
       ix.isa,
