@@ -135,6 +135,8 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    drop(list);
 
    unload_server_tooltips(&registry, name);
+   #[cfg(windows)]
+   crate::channel_sidebar_rows::unload(name);
 
    for place in [Place::Members, Place::Headers, Place::Channels] {
       let mut decorations = registry.decorations(place).borrow_mut();
