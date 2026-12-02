@@ -81,6 +81,7 @@ impl<'img> Index<'img> {
    /// function starts, outline up to 12 instructions, and reach stubs past the
    /// 128 MB `bl` range through a one-instruction linker veneer.
    pub(crate) fn outlined(&self, target: usize, most: usize) -> Option<Vec<Step>> {
+      const LONGEST: usize = 48;
       if self.isa != Isa::Aarch64 {
          return None;
       }
@@ -88,7 +89,7 @@ impl<'img> Index<'img> {
          return self.outlined_elf(target, true);
       }
       let callee = self.function(target)?;
-      if callee.size() > most * 4 {
+      if callee.size() > LONGEST * 4 {
          return None;
       }
       let mut steps = op::decode(self.image, self.isa, target, callee.end);
@@ -99,6 +100,9 @@ impl<'img> Index<'img> {
          return None;
       }
       steps.truncate(end + 1);
+      if callee.size() > most * 4 && !borrows_frame(&steps) {
+         return None;
+      }
       // Mach-O images past 128 MB reach a stub through a lone `b` branch
       // island.
       if let [
@@ -894,4 +898,25 @@ impl<'ix> IntoIterator for Funcs<'ix> {
    fn into_iter(self) -> Self::IntoIter {
       self.list.into_iter()
    }
+}
+
+/// Whether `steps` address memory through a callee-saved register before
+/// writing it, which only code running in its caller's frame does. Longer
+/// Mach-O stubs move whole values this way.
+fn borrows_frame(steps: &[Step]) -> bool {
+   const CALLEE_SAVED: u32 = 0x1FF8_0000;
+   let mut written = 0_u32;
+   steps.iter().any(|step| {
+      let base = match step.op {
+         Op::Load { base, .. }
+         | Op::Store { base, .. }
+         | Op::LoadPair { base, .. }
+         | Op::StorePair { base, .. }
+         | Op::Offset { base, .. } => Some(base),
+         _ => None,
+      };
+      let borrowed = base.is_some_and(|base| CALLEE_SAVED & !written & 1 << base != 0);
+      written |= step.writes;
+      borrowed
+   })
 }
