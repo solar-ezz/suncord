@@ -455,7 +455,8 @@ fn dm_props(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
 }
 
 /// Whether `reg` is tested as an `Option` tag within 4 steps of `from`, or
-/// of its reload after a spill to the stack.
+/// of its reload after a spill to the stack while it lives (macOS keeps it in a
+/// callee-saved register and spills it long after).
 fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
    let within = |from: usize, reg: Reg| {
       for step in steps.iter().skip(from).take(4) {
@@ -469,7 +470,11 @@ fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
       }
       false
    };
-   let spill = steps.iter().skip(from).take(8).find_map(|step| {
+   let live = |step: &&Step| {
+      step.writes & 1 << reg == 0
+         && !(flow::calls(step) && Isa::Aarch64.caller_saved() & 1 << reg != 0)
+   };
+   let spill = steps.iter().skip(from).take_while(live).find_map(|step| {
       match (store(step), step.op) {
          (Some((value, 31, offset)), _) if value == reg => Some(offset),
          (
