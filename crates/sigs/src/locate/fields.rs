@@ -6,13 +6,7 @@ use std::collections::{
    HashSet,
 };
 
-use iced_x86::{
-   Decoder,
-   DecoderOptions,
-   Mnemonic,
-   OpKind,
-   Register,
-};
+use iced_x86::Mnemonic;
 use phoenix_hook::arm64::Insn;
 
 use crate::{
@@ -29,13 +23,17 @@ use crate::{
       flow::{
          Val,
          calls,
-         follow,
+         imm_of,
          walk,
       },
    },
    layout,
-   locate::clear_winner,
-   one,
+   locate::{
+      clear_winner,
+      selectable::holders,
+      x86_memory,
+   },
+   only,
 };
 
 const RICH_TEXT_STATE: &[u8] = b"mana_gpui::components::rich_text::state::RichTextState";
@@ -140,16 +138,14 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
    )?;
    let hosted = hosted_news(ix, single.entity_clone);
    let hosted_new = |size: usize, name: &str| {
-      let mut hits = hosted
+      let hits = hosted
          .iter()
          .filter(|&&(_, entity, extent)| {
             extent <= size && size - extent < 8 && entity + 0x20 <= size
          })
          .map(|&(func, entity, _)| (func, entity))
          .collect::<Vec<_>>();
-      hits.sort_unstable();
-      hits.dedup();
-      one(name, &hits)
+      only(hits, name)
    };
    let (text_input_new, text_input_entity) = hosted_new(text_input_size, "hosted TextInput::new")?;
    let (text_area_new, text_area_entity) = hosted_new(text_area_size, "hosted TextArea::new")?;
@@ -167,11 +163,7 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
                base,
                offset,
                size: 1,
-            } if base != ix.isa.sp()
-               && (value == Value::Imm(0) || ix.isa.zero().map(Value::Reg) == Some(value)) =>
-            {
-               usize::try_from(offset).ok()
-            },
+            } if base != ix.isa.sp() && ix.isa.is_zero(value) => usize::try_from(offset).ok(),
             _ => None,
          }
       })
@@ -282,7 +274,7 @@ fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
          by_inner.entry(inner).or_default()[usize::from(multiline)].get_or_insert(func.start);
       }
    }
-   let mut pairs = by_inner
+   let pairs = by_inner
       .into_iter()
       .filter_map(|(inner, pair)| {
          let [Some(single), Some(multi)] = pair else {
@@ -291,8 +283,7 @@ fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
          Some((single, multi, inner, slots(inner)?))
       })
       .collect::<Vec<_>>();
-   pairs.sort_unstable();
-   one("FieldState::new thunks", &pairs)
+   only(pairs, "FieldState::new thunks")
 }
 
 /// `(base, offset)` of each `0xFF` byte store, an `Option<SharedString>`'s
@@ -310,10 +301,7 @@ fn none_stores(ix: &Index<'_>, steps: &[Step]) -> Vec<(Reg, usize)> {
          offset,
          size: 1,
       } = step.op
-         && match value {
-            Value::Imm(imm) => imm == 0xFF,
-            Value::Reg(reg) => regs[usize::from(reg)] == Val::Imm(0xFF),
-         }
+         && imm_of(value, regs) == Some(0xFF)
       {
          let at = match fields[usize::from(base)] {
             Some((field_base, field)) => Some((field_base, field + offset)),
@@ -683,7 +671,7 @@ fn pick_set_value(
 /// `memcpy` call, through the GOT on Linux), and that size.
 fn into_any(ix: &Index<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
    let len = ix.isa.arg(2).ok_or("no third argument register")?;
-   let mut found = ix
+   let found = ix
       .text(type_name)
       .into_iter()
       .flat_map(|hit| ix.loaders(hit..hit + 1))
@@ -707,10 +695,8 @@ fn into_any(ix: &Index<'_>, type_name: &[u8]) -> Found<(usize, usize)> {
          (sizes.len() == 1).then(|| (func.start, sizes[0]))
       })
       .collect::<Vec<_>>();
-   found.sort_unstable();
-   found.dedup();
    let label = std::str::from_utf8(type_name).unwrap_or("into_any");
-   let (func, size) = one(label, &found)?;
+   let (func, size) = only(found, label)?;
    if size > layout::SCRATCH_CAP {
       return Err(format!(
          "{label} is {size:#x} bytes, the runtime reserves {:#x}",
@@ -778,7 +764,7 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
          let copies = steps
             .iter()
             .any(|step| matches!(step.op, Op::Imm { value, .. } if value == size as u64));
-         let mut slots = steps
+         let slots = steps
             .iter()
             .filter_map(|step| {
                match step.op {
@@ -791,12 +777,9 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
                }
             })
             .collect::<Vec<_>>();
-         slots.sort_unstable();
-         slots.dedup();
-         match slots[..] {
-            [slot] if copies => Some(slot),
-            _ => None,
-         }
+         only(slots, "placeholder builder slot")
+            .ok()
+            .filter(|_| copies)
       })
    };
    let mut votes = HashMap::<usize, usize>::new();
@@ -874,14 +857,7 @@ fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)
          let mut steps = func.steps();
          truncate_at_ret(&mut steps);
          let at = steps.iter().position(|step| step.at == site)?;
-         let mut held = Vec::with_capacity(steps.len());
-         follow(ix.isa, &steps, slot, |_, holds| {
-            held.push(
-               (0..32)
-                  .filter(|&reg| holds(reg))
-                  .fold(0_u32, |bits, reg| bits | 1 << reg),
-            );
-         });
+         let held = holders(ix.isa, &steps, slot);
          let into = steps[at.saturating_sub(SETUP)..at]
             .iter()
             .rev()
@@ -928,22 +904,6 @@ fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)
          Some((func.start, entity, extent))
       })
       .collect()
-}
-
-/// `(base, offset, size)` of an x86 instruction's memory destination.
-fn x86_memory(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, usize)> {
-   let code = ix.image.read(step.at, usize::from(step.len))?;
-   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
-   let base = insn.memory_base().full_register();
-   if insn.op0_kind() != OpKind::Memory || insn.memory_index() != Register::None || !base.is_gpr64()
-   {
-      return None;
-   }
-   Some((
-      Reg::try_from(base.number()).ok()?,
-      isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
-      insn.memory_size().size(),
-   ))
 }
 
 const fn callee(step: &Step) -> Option<usize> {

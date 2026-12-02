@@ -82,6 +82,15 @@ impl Isa {
       if matches!(self, Self::Aarch64) { Some(31) } else { None }
    }
 
+   /// Whether a store of `value` stores zero.
+   #[must_use]
+   pub fn is_zero(self, value: Value) -> bool {
+      match value {
+         Value::Imm(imm) => imm == 0,
+         Value::Reg(reg) => self.zero() == Some(reg),
+      }
+   }
+
    /// The stack pointer.
    #[must_use]
    pub const fn sp(self) -> Reg {

@@ -32,7 +32,7 @@ use crate::{
    },
    locate::{
       Frame,
-      header::regs_at,
+      regs_of,
    },
 };
 
@@ -104,8 +104,8 @@ struct Code {
 }
 
 impl Code {
-   fn new(isa: Isa, steps: Vec<Step>) -> Self {
-      let regs = regs_at(isa, &steps);
+   fn new(ix: &Index<'_>, steps: Vec<Step>) -> Self {
+      let regs = regs_of(ix, &steps);
       Self { steps, regs }
    }
 
@@ -128,7 +128,7 @@ pub fn member_row(ix: &Index<'_>) -> Found<MemberRow> {
    };
    let anchors = ix.text(MEMBER_ID);
    let func = one_loader(ix, &anchors, "member row")?;
-   let code = Code::new(isa, func.flat_steps());
+   let code = Code::new(ix, func.flat_steps());
    let template = code
       .steps
       .iter()
@@ -192,7 +192,7 @@ fn name_calls(ix: &Index<'_>, closure: usize, win64: bool) -> Found<MemberName> 
    let isa = ix.isa;
    let env_arg = isa.slot_arg(1).ok_or("no argument registers")?;
    let (frame_reg, frame) = x86_frame(win64);
-   let code = Code::new(isa, ix.func(closure)?.steps());
+   let code = Code::new(ix, ix.func(closure)?.steps());
    let (saved, held, frame, closure_slot) = code
       .steps
       .iter()
@@ -306,7 +306,7 @@ pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
    if !loads_status(&row) {
       return Err("DM row does not load dm-status".to_owned());
    }
-   let code = Code::new(isa, row.flat_steps());
+   let code = Code::new(ix, row.flat_steps());
    let box_steps = name_box.flat_steps();
    let anchor = code
       .steps
@@ -636,7 +636,7 @@ fn decode(ix: &Index<'_>, step: &Step) -> Option<Instruction> {
 }
 
 /// Whether `Image::hook_call` can redirect the x86 call `step`.
-fn hookable(ix: &Index<'_>, step: &Step) -> bool {
+pub(crate) fn hookable(ix: &Index<'_>, step: &Step) -> bool {
    match ix.image.read(step.at, 2) {
       Some([0xE8, _]) => step.len == 5,
       Some([0xFF, 0x15]) => step.len == 6,

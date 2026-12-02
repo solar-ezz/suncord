@@ -31,6 +31,14 @@ fn one<T: Copy>(what: &str, found: &[T]) -> Found<T> {
    }
 }
 
+/// The one distinct value in `found`, or how many there were.
+#[cfg(desktop_locators)]
+fn only<T: Copy + Ord>(mut found: Vec<T>, what: &str) -> Found<T> {
+   found.sort_unstable();
+   found.dedup();
+   one(what, &found)
+}
+
 /// `flag_override: Option<_>` in the store state, as the byte offsets of its
 /// tag and value.
 #[derive(

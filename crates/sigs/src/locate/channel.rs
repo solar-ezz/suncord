@@ -21,7 +21,11 @@ use crate::{
          Val,
       },
    },
-   locate::Frame,
+   locate::{
+      Frame,
+      rows,
+      selectable::holders,
+   },
    one,
 };
 
@@ -350,7 +354,7 @@ pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
 fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
    let button = ix.isa.slot_arg(0)?;
    let steps = ix.func(setter).ok()?.flat_steps();
-   let held = holders(ix, &steps, button);
+   let held = holders(ix.isa, &steps, button);
    let mut words = Vec::new();
    let mut vtables = Vec::new();
    flow::walk(ix.isa, &steps, |index, step, regs| {
@@ -399,7 +403,7 @@ fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
 /// The sizes `steps` copy from what `src` held on entry, through a call taking
 /// `(dst, src, len)` or x86's `rep movs`, each once.
 fn copies_from(ix: &Index<'_>, steps: &[Step], src: Reg) -> Vec<usize> {
-   let held = holders(ix, steps, src);
+   let held = holders(ix.isa, steps, src);
    let (Some(from), Some(len)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
       return Vec::new();
    };
@@ -423,20 +427,6 @@ fn copies_from(ix: &Index<'_>, steps: &[Step], src: Reg) -> Vec<usize> {
    sizes.sort_unstable();
    sizes.dedup();
    sizes
-}
-
-/// Which registers hold what `entry` held on entry, a bit each, before every
-/// step.
-fn holders(ix: &Index<'_>, steps: &[Step], entry: Reg) -> Vec<u32> {
-   let mut held = Vec::with_capacity(steps.len());
-   flow::follow(ix.isa, steps, entry, |_, holds| {
-      held.push(
-         (0..32)
-            .filter(|&reg| holds(reg))
-            .fold(0, |mask, reg| mask | 1 << reg),
-      );
-   });
-   held
 }
 
 /// The calls in `func`'s flattened steps, with their indices.
@@ -589,12 +579,7 @@ pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
       .ok_or("the channel id is not loaded from the frame")?;
    let (call_at, label) = label_call(ix, &steps, stored_at, (loaded_at, channel))?;
    let call = steps[call_at];
-   let hookable = match ix.image.read(call.at, 2) {
-      Some([0xE8, _]) => call.len == 5,
-      Some([0xFF, 0x15]) => call.len == 6,
-      _ => false,
-   };
-   if !hookable {
+   if !rows::hookable(ix, &call) {
       return Err(format!("the label call at {:#x} cannot be hooked", call.at));
    }
    Ok(ChannelRow {

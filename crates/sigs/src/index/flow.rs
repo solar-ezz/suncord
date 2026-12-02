@@ -67,6 +67,20 @@ impl Val {
 /// Each register's value, indexed by [`Reg`].
 pub type Regs = [Val; 32];
 
+/// The immediate a store of `value` writes, as far as `regs` tell.
+#[cfg(desktop_locators)]
+pub(crate) fn imm_of(value: Value, regs: &Regs) -> Option<u64> {
+   match value {
+      Value::Imm(imm) => Some(imm),
+      Value::Reg(reg) => {
+         match regs[usize::from(reg)] {
+            Val::Imm(imm) => Some(imm),
+            _ => None,
+         }
+      },
+   }
+}
+
 /// A direct call, or one [`Op`] leaves as [`Op::Other`] since its target
 /// is only in a register or memory.
 pub(crate) const fn calls(step: &Step) -> bool {

@@ -225,32 +225,44 @@ impl std::fmt::Display for Frame {
 /// the field as a store of zero would.
 #[cfg(desktop_locators)]
 pub(crate) fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
-   use crate::index::Native;
    use iced_x86::{
       Decoder,
       DecoderOptions,
       Mnemonic,
       OpKind,
-      Register,
    };
    if !matches!(step.native, Native::X86(Mnemonic::And)) {
       return None;
    }
+   let (base, offset, size) = x86_memory(ix, step)?;
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+   if insn.op1_kind() == OpKind::Register || insn.immediate(1) != 0 {
+      return None;
+   }
+   Some((base, offset, u8::try_from(size).ok()?))
+}
+
+/// `(base, offset, size)` of an x86 instruction's memory destination.
+#[cfg(desktop_locators)]
+pub(crate) fn x86_memory(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, usize)> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      OpKind,
+      Register,
+   };
    let code = ix.image.read(step.at, usize::from(step.len))?;
    let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
    let base = insn.memory_base().full_register();
-   let clears = insn.op0_kind() == OpKind::Memory
-      && insn.op1_kind() != OpKind::Register
-      && insn.immediate(1) == 0
-      && insn.memory_index() == Register::None
-      && base.is_gpr64();
-   if !clears {
+   if insn.op0_kind() != OpKind::Memory || insn.memory_index() != Register::None || !base.is_gpr64()
+   {
       return None;
    }
    Some((
       Reg::try_from(base.number()).ok()?,
       isize::try_from(insn.memory_displacement64().cast_signed()).ok()?,
-      u8::try_from(insn.memory_size().size()).ok()?,
+      insn.memory_size().size(),
    ))
 }
 
