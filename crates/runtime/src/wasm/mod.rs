@@ -888,6 +888,9 @@ impl Plugin {
       if let Lifecycle::Running { session, .. } = old {
          session.close();
       }
+      if let Some(platform) = crate::platform() {
+         platform.set_channel_sidebar_rows(&self.shared.name, &[]);
+      }
    }
 
    /// Marks a start under `token` failed, unless something overtook it.
