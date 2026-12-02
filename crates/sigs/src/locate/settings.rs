@@ -257,7 +257,9 @@ pub struct SidebarGroup {
 
 pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<SidebarGroup> {
    let sidebar = ix.func(rows.sidebar)?;
-   let steps = sidebar.steps();
+   // arm64 pushes the separator through an outlined stub that sets up the
+   // push's arguments.
+   let steps = sidebar.flat_steps();
    let (at, last) = category_descriptor(&steps, ix, b"USER_SETTINGS_UTILITY_SECTION")?;
    let (_, first) = category_descriptor(&steps, ix, b"USER_SETTINGS_USER_SECTION")?;
    if last.checked_sub(first).is_none_or(|span| span > 4096) {
