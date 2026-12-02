@@ -24,6 +24,7 @@ members  = [
   "no-haptics",
   "no-pending-count",
   "no-profile-themes",
+  "no-read-receipts",
   "no-reply-mention",
   "permissions-viewer",
   "quick-delete",
@@ -62,3 +63,4 @@ lto           = true
 opt-level     = "z"
 panic         = "abort"
 strip         = true
+
