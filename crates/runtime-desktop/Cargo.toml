@@ -18,7 +18,9 @@ serde              = { workspace = true }
 serde_json         = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+base64              = { workspace = true }
 brotli-decompressor = "5"
+png                 = "0.17"
 sha2                = { default-features = false, version = "0.11" }
 tar                 = { default-features = false, version = "0.4" }
 

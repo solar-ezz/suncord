@@ -79,6 +79,9 @@ pub struct Desktop<'js> {
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
    pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
+   /// `phoenix.ui.addSelectionButton` handlers by id and plugin.
+   #[cfg(windows)]
+   pub selection_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.
@@ -200,6 +203,18 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
          let held = plugin == name;
          if held {
             shortcuts::release(shortcut);
+         }
+         !held
+      });
+
+   #[cfg(windows)]
+   registry
+      .selection_buttons
+      .borrow_mut()
+      .retain(|(id, plugin, _)| {
+         let held = plugin == name;
+         if held {
+            crate::selection::remove(*id);
          }
          !held
       });

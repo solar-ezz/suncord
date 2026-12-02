@@ -1683,6 +1683,16 @@ declare namespace Phoenix {
       highlight?: boolean;
       options?: (string | { label: string; icon?: Icon; danger?: boolean })[];
     }): Promise<number>;
+    /// A small native button beside text selected in Desktop Phoenix, placed where a
+    /// drag ended. `icon` is an 8-bit RGBA PNG `data:` URI, drawn at its own size up
+    /// to 96px. `onPress` gets the selected text (up to 5000 bytes), copied with Ctrl+C
+    /// after the drag and then replaced with the clipboard's previous contents. No
+    /// button appears while Ctrl, Alt, Shift, or Win is held. Windows only; absent
+    /// elsewhere.
+    addSelectionButton?(options: {
+      icon: string;
+      onPress(selection: { text: string }): void;
+    }): Remover;
     /// Pushes a full-screen native Phoenix page onto the active navigator with a header,
     /// working Back button/gesture, scrollable syntax-highlighted code sections, and action buttons.
     openPage(options: { title: string; sections: PageSection[] }): PageHandle;
