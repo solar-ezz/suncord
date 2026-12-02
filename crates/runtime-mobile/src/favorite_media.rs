@@ -64,13 +64,19 @@ fn write(patches: &[CodePatch; 4], on: bool) -> bool {
    let Some(state) = phoenix_runtime::state() else {
       return false;
    };
-   patches.iter().all(|patch| {
+   let apply = |patch: &CodePatch| {
       let bytes = if on { patch.patched } else { patch.shipped };
       // SAFETY: each patch is one aligned arm64 instruction, which a thread
       // runs whole, old or new, and the locator orders them so every mix of
-      // old and new keeps the viewer's own behavior or the patched one.
+      // old and new keeps the viewer's own behavior or the patched one, when
+      // restored in reverse.
       unsafe { state.image.write_code(patch.site, &bytes[..patch.len]) }
          .inspect_err(|err| log::error!("favorite media: {err}"))
          .is_ok()
-   })
+   };
+   if on {
+      patches.iter().all(apply)
+   } else {
+      patches.iter().rev().all(apply)
+   }
 }
