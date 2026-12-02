@@ -216,9 +216,14 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<(usize, usize)> {
       ));
    }
    // Only x86 hooks the call itself; elsewhere hooking `covered` must reach
-   // nothing but the handle.
+   // nothing but the render, directly or through a helper (macOS) only it
+   // calls.
    let callers = ix.func(covered)?.callers();
-   if !matches!(ix.isa, Isa::X86_64 { .. }) && callers.len() != 1 {
+   let in_render = |caller: &Func<'_>| {
+      let outer = caller.callers().one("").map(|outer| outer.start);
+      caller.start == render.start || outer == Ok(render.start)
+   };
+   if !matches!(ix.isa, Isa::X86_64 { .. }) && !callers.iter().all(in_render) {
       return Err(format!(
          "the sidebar handle gate {covered:#x} has {} callers",
          callers.len()
