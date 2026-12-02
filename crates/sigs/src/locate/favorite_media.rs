@@ -34,6 +34,7 @@ use crate::{
       header,
       serde_layout,
    },
+   only,
 };
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -274,13 +275,6 @@ fn at_usize(value: u64) -> Found<usize> {
 
 fn at_offset(value: i64) -> Found<usize> {
    usize::try_from(value).map_err(|_| format!("{value:#x} is not a field offset"))
-}
-
-/// The one distinct value in `found`, or how many there were.
-fn only<T: Copy + Ord>(mut found: Vec<T>, what: &str) -> Found<T> {
-   found.sort_unstable();
-   found.dedup();
-   crate::one(what, &found)
 }
 
 /// The source `String` and the `f32` width, height and radius one of the
