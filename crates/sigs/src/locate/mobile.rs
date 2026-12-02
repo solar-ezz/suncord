@@ -135,6 +135,11 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
    if ix.isa != Isa::Aarch64 {
       return Err("the viewer star patches are arm64 code".to_owned());
    }
+   let word = |at: usize| {
+      ix.image
+         .read_u32(at)
+         .ok_or_else(|| format!("{at:#x} is unmapped"))
+   };
    let viewer = ix.literal(b"viewer-favorite").one("media viewer star")?;
    let steps = viewer.steps();
    let star = steps
@@ -150,10 +155,10 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
       .ok_or("media viewer star is not an address load")?;
    let (kind, merge, video, still) = star_gate(&steps, ix.isa.sp(), star)?;
    let (cmp, cset) = video_flag(ix, &steps[merge..], kind)?;
-   let word = |at: usize| {
-      ix.image
-         .read_u32(at)
-         .ok_or_else(|| format!("{at:#x} is unmapped"))
+   let video = match video {
+      VideoSkip::Taken(at) => CodePatch::at(ix, at, &NOP.to_le_bytes())?,
+      // `b.ne merge` with its condition set to `al` always takes it.
+      VideoSkip::Around(at) => CodePatch::at(ix, at, &((word(at)? & !0xF) | 0xE).to_le_bytes())?,
    };
    // `subs wzr, wK, #imm`: imm12 sits at bits 10..22.
    let cmp_one = (word(cmp)? & !(0xFFF << 10)) | (1 << 10);
@@ -163,14 +168,23 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
    Ok([
       CodePatch::at(ix, cmp, &cmp_one.to_le_bytes())?,
       CodePatch::at(ix, cset, &cset_hs.to_le_bytes())?,
-      CodePatch::at(ix, video, &NOP.to_le_bytes())?,
+      video,
       CodePatch::at(ix, still, &NOP.to_le_bytes())?,
    ])
 }
 
-/// The kind test of [`viewer_star`]'s gate around the star load at `star`, as
+/// How the video arm of [`viewer_star`]'s gate skips plain videos.
+#[derive(Clone, Copy)]
+enum VideoSkip {
+   /// `b.eq none; b merge`
+   Taken(usize),
+   /// `b.ne merge; b none`
+   Around(usize),
+}
+
+/// The kind test of [`viewer_star`]'s gate before the star load at `star`, as
 /// `(kind register, merge's index in steps, video skip, still skip)`.
-fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, usize, usize)> {
+fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, VideoSkip, usize)> {
    let index_of = |at: usize| steps.iter().position(|s| s.at == at);
    let gates = steps.windows(2).enumerate().filter_map(|(at, pair)| {
       let Op::Load {
@@ -198,15 +212,17 @@ fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, usize, 
       let cmp = rest
          .iter()
          .position(|s| matches!(s.op, Op::Cmp { reg, value: 1 } if reg == kind))?;
-      let (video, Op::Jump(merge)) = (rest.get(cmp + 1)?, rest.get(cmp + 2)?.op) else {
+      let (video, Op::Jump(jump)) = (rest.get(cmp + 1)?, rest.get(cmp + 2)?.op) else {
          return None;
       };
-      let Native::Arm64(Insn::BCond {
-         cond: 0,
-         target: none,
-      }) = video.native
-      else {
-         return None;
+      let (none, merge, skip) = match video.native {
+         Native::Arm64(Insn::BCond { cond: 0, target }) => {
+            (target, jump, VideoSkip::Taken(video.at))
+         },
+         Native::Arm64(Insn::BCond { cond: 1, target }) => {
+            (jump, target, VideoSkip::Around(video.at))
+         },
+         _ => return None,
       };
       // The image arm tests the animated byte just below the kind.
       let image = index_of(image)?;
@@ -227,11 +243,11 @@ fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, usize, 
          .any(|s| matches!(s.op, Op::Cmp { reg, value: 1 } if reg == animated));
       let merged = index_of(merge)?;
       (base == sp
-         && below + 8 == offset
+         && (below + 8..=below + 9).contains(&offset)
          && tests
          && merged == index_of(still.at)? + 1
-         && (merge..none).contains(&star))
-      .then_some((kind, merged, video.at, still.at))
+         && merge < star)
+         .then_some((kind, merged, skip, still.at))
    });
    one("media viewer star gate", &gates.collect::<Vec<_>>())
 }
