@@ -1637,8 +1637,8 @@ declare namespace Phoenix {
     hide(accessibilityId: string): Remover;
     /// Hides the count of pending friend requests (the DM list's Friends row, the inbox's Friends
     /// tab, the Friends page's Pending tab and their share of the Home button's count) or message
-    /// requests (the DM list's Message Requests row) until the returned function runs. The
-    /// requests themselves stay listed. Desktop only.
+    /// requests (the DM list's Message Requests row and their share of the Home button's count)
+    /// until the returned function runs. The requests themselves stay listed. Desktop only.
     hideCount?(count: "friendRequests" | "messageRequests"): Remover;
     /// Turns off Desktop Phoenix's solo DM call disconnect after 3 minutes (`"dmCall"`) or the
     /// guild AFK move and disconnect (`"guildAfk"`) until the returned function runs. Desktop

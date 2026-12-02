@@ -5,9 +5,13 @@
 //! the DM list's Friends row and the inbox's Friends tab, and taken out of the
 //! Home button's count and the badge built like it. The Friends page's Pending
 //! tab reads it from a tally of every relationship type, where it moves into a
-//! count that is only ever added to it, so the tab itself stays. The message
-//! requests count also decides whether the Message Requests row shows, so only
-//! the DM list's badge for it draws 0.
+//! count that is only ever added to it, so the tab itself stays.
+//!
+//! The message requests count also decides whether the Message Requests row
+//! shows, so its detour passes it through unchanged. It is taken out of the
+//! Home button's count, and only the DM list's badge for it draws 0. The badge
+//! built like the Home button's count never includes it, so nothing is taken
+//! out there.
 
 use std::{
    str::FromStr,
@@ -55,6 +59,7 @@ const BADGES: usize = 2;
 static BADGE: [OnceLock<BadgeFn>; BADGES] = [const { OnceLock::new() }; BADGES];
 const BADGE_DETOURS: [BadgeFn; BADGES] = [badge::<0>, badge::<1>];
 static FRIEND_REQUESTS: OnceLock<CountFn> = OnceLock::new();
+static MESSAGE_REQUESTS: OnceLock<CountFn> = OnceLock::new();
 static HOME_COUNT: OnceLock<CountFn> = OnceLock::new();
 static TALLY: [OnceLock<TallyFn>; TALLIES] = [const { OnceLock::new() }; TALLIES];
 const TALLY_DETOURS: [TallyFn; TALLIES] = [tally::<0>, tally::<1>];
@@ -132,6 +137,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       )
    } {
       let _ = FRIEND_REQUESTS.set(original);
+   }
+   // SAFETY: as above, for the count's ABI.
+   if let Some(original) = unsafe {
+      attach::<CountFn>(
+         image,
+         Ok(found.message_requests),
+         message_requests as *const () as usize,
+         Returns::Registers,
+      )
+   } {
+      let _ = MESSAGE_REQUESTS.set(original);
    }
    // SAFETY: as above, for the count's ABI.
    if let Some(original) = unsafe {
@@ -245,10 +261,19 @@ extern "C" fn friend_requests(store: *const u8) -> u32 {
    unsafe { original(store) }
 }
 
+/// The message requests count, passed through: the same count decides whether
+/// the Message Requests row shows, so it is only read to take out of the Home
+/// button's count.
+extern "C" fn message_requests(store: *const u8) -> u32 {
+   // SAFETY: the trampoline runs the original with Phoenix's argument.
+   unsafe { (*MESSAGE_REQUESTS.wait())(store) }
+}
+
 extern "C" fn home_count(store: *const u8) -> u32 {
    // SAFETY: the trampoline runs the original with Phoenix's argument.
    let count = unsafe { (*HOME_COUNT.wait())(store) };
-   without_friend_requests(store, count)
+   let count = without_friend_requests(store, count);
+   without_message_requests(store, count)
 }
 
 extern "C" fn tally<const N: usize>(out: *mut u64, store: *const u8) -> *mut u64 {
@@ -268,6 +293,17 @@ extern "C" fn tally<const N: usize>(out: *mut u64, store: *const u8) -> *mut u64
 fn without_friend_requests(store: *const u8, count: u32) -> u32 {
    match FRIEND_REQUESTS.get() {
       Some(requests) if HIDE_FRIEND_REQUESTS.load(Ordering::Acquire) => {
+         // SAFETY: Phoenix passed the store the count came from.
+         count.saturating_sub(unsafe { requests(store) })
+      },
+      _ => count,
+   }
+}
+
+/// `count` less the message requests while they are hidden.
+fn without_message_requests(store: *const u8, count: u32) -> u32 {
+   match MESSAGE_REQUESTS.get() {
+      Some(requests) if HIDE_MESSAGE_REQUESTS.load(Ordering::Acquire) => {
          // SAFETY: Phoenix passed the store the count came from.
          count.saturating_sub(unsafe { requests(store) })
       },

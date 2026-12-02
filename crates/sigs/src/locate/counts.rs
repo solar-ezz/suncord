@@ -33,10 +33,13 @@ pub struct PendingCounts {
    /// The DM list's row badge, `fn(out, id: &str, count: u32, _, _) -> out`,
    /// which draws [`FRIENDS_BADGE`] and [`MESSAGE_REQUESTS_BADGE`] only. Linux
    /// builds give each id its own copy of it.
-   pub badges:          Vec<usize>,
+   pub badges:           Vec<usize>,
    /// `u32 f(&RelationshipStore)`, the incoming friend and game friend
    /// requests the DM list's Friends row and the inbox's Friends tab show.
-   pub friend_requests: usize,
+   pub friend_requests:  usize,
+   /// `u32 f(&Store)`, the message requests the DM list's Message Requests
+   /// row and the Home button's count show.
+   pub message_requests: usize,
 }
 
 /// The DM list draws both badges through one builder, each call just after the
@@ -44,7 +47,7 @@ pub struct PendingCounts {
 /// argument was copied from.
 pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
    let (list, friends_call, badge) = badge_call(ix, FRIENDS_BADGE)?;
-   let (_, _, requests_badge) = badge_call(ix, MESSAGE_REQUESTS_BADGE)?;
+   let (_, requests_call, requests_badge) = badge_call(ix, MESSAGE_REQUESTS_BADGE)?;
    let badges = if badge == requests_badge {
       vec![badge]
    } else if same_shape(ix, badge, requests_badge) || same_arity(ix, badge, requests_badge) {
@@ -55,6 +58,7 @@ pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
       ));
    };
    let friend_requests = count_source(ix, &list, friends_call)?;
+   let message_requests = count_source(ix, &list, requests_call)?;
    if !counts_incoming(&ix.func(friend_requests)?) {
       return Err(format!(
          "friend requests count at {friend_requests:#x} compares no type with 3"
@@ -63,6 +67,7 @@ pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
    Ok(PendingCounts {
       badges,
       friend_requests,
+      message_requests,
    })
 }
 
@@ -107,11 +112,12 @@ fn reads_arg(ix: &Index<'_>, func: &Func<'_>, index: usize) -> bool {
    false
 }
 
-/// `(state, count) f(&Store, _)`, a badge built from the same counts as
-/// [`home_count`], returned in the first two return registers.
+/// `(state, count) f(&Store, _)`, a badge built from the friend requests count
+/// and returned in the first two return registers.
 ///
 /// State 2 is a count, state 1 an unread dot. The badge is the caller of the
-/// game friend requests count which returns a count beside its state.
+/// game friend requests count which returns a count beside its state. It shares
+/// [`home_count`]'s friend requests but not its message requests.
 pub fn home_badge(ix: &Index<'_>, friend_requests: usize) -> Found<usize> {
    game_requests(ix, friend_requests)?
       .callers()
