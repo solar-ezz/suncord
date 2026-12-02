@@ -14,7 +14,7 @@ struct FavoriteAnything;
 
 #[sunbird_sdk::plugin(
    grants: [],
-   description: "Adds the GIF favorite star to images, image links and videos (Windows, Linux, Android media viewer)",
+   description: "Adds the GIF favorite star to images, image links and videos (Windows, x86-64 Linux, Android media viewer)",
    version: "0.4.1",
    author: "TheUnrealZaka, Nouvborne",
 )]
