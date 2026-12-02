@@ -16,7 +16,6 @@ use crate::{
    index::{
       Func,
       Index,
-      Isa,
       Native,
       Op,
       Reg,
@@ -88,8 +87,9 @@ pub fn message_row(ix: &Index<'_>) -> Found<MessageRow> {
    let (id, (rc, value)) = row.ok_or("no message-content helper takes the row")?;
    let (func, any_element) = match common.one("MessageRow::render") {
       Ok(func) => (func.start, true),
-      // Build 2383 inlines the row's helper into the render, which only its
-      // dispatch table reaches.
+      // Build 2383 inlines the row's helper into the render, and newer macOS
+      // builds keep the helper in a table of renderers. Only a table reaches
+      // either.
       Err(err) => {
          let helper = inlined
             .filter(|helper| helper.callers().is_empty() && takes_row(ix, helper, rc))
@@ -107,17 +107,16 @@ pub fn message_row(ix: &Index<'_>) -> Found<MessageRow> {
    })
 }
 
-/// Whether `render` reads `row.rc` straight off its second argument, the
-/// row after the hidden return pointer, as `MessageRow::render` does.
+/// Whether `render` reads `row.rc` straight off the row, its first argument
+/// besides the hidden return pointer, as `MessageRow::render` does.
 fn takes_row(ix: &Index<'_>, render: &Func<'_>, rc: usize) -> bool {
    const HEAD: usize = 64;
-   let (Some(row), Ok(rc)) = (ix.isa.arg(1), isize::try_from(rc)) else {
+   let (Some(row), Ok(rc)) = (ix.isa.slot_arg(0), isize::try_from(rc)) else {
       return false;
    };
-   ix.isa != Isa::Aarch64
-      && render.steps().iter().take(HEAD).any(|step| {
-         matches!(step.op, Op::Load { base, offset, size: 8, .. } if base == row && offset == rc)
-      })
+   render.flat_steps().iter().take(HEAD).any(|step| {
+      matches!(step.op, Op::Load { base, offset, size: 8, .. } if base == row && offset == rc)
+   })
 }
 
 /// The stack pointer and the frame pointers the prologue sets from it, like
