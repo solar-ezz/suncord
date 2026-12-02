@@ -382,18 +382,18 @@ fn sidebar_group(
       }?;
       let _ = ORIG_HEADING.set(heading);
       let callbacks = [
-         general_clicked as *const c_void,
-         plugins_clicked as *const c_void,
-         catalog_clicked as *const c_void,
-         updater_clicked as *const c_void,
+         page_clicked::<0> as *const c_void,
+         page_clicked::<1> as *const c_void,
+         page_clicked::<2> as *const c_void,
+         page_clicked::<3> as *const c_void,
       ];
       Some(Group {
          heading,
          after: group.after,
-         kind:      group.kind,
+         kind: group.kind,
          separator: group.separator,
-         icons:     group.icons,
-         clicks:    callbacks.map(|callback| {
+         icons: group.icons,
+         clicks: callbacks.map(|callback| {
             RcFnVtbl {
                drop_in_place: ptr::null(),
                size,
@@ -575,7 +575,8 @@ fn hook_header(
 
 /// Sunbird's name, as Discord's own page names are built.
 fn sunbird_title(sret: *mut c_void, title: &Title) -> *mut c_void {
-   // No translation has these keys, so the title falls back to its English name.
+   // No translation has these keys, so the title falls back to its English
+   // name.
    const HASH: u64 = 0x5355_4E42_4952_4400;
    let tab = gpui::selected_tab();
    let key = tab.id();
@@ -784,7 +785,9 @@ unsafe extern "C" fn page_changed_detour(state: *mut c_void, cx: *mut c_void) ->
 }
 
 unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Heading) -> *mut u8 {
-   let Some(orig) = ORIG_HEADING.get() else { return out };
+   let Some(orig) = ORIG_HEADING.get() else {
+      return out;
+   };
    // SAFETY: forwards the host's live descriptor and return slot unchanged.
    let result = unsafe { orig(out, heading) };
    if let Some(group) = ROWS.get().and_then(|rows| rows.group.as_ref()) {
@@ -800,21 +803,24 @@ unsafe extern "C" fn heading_detour(out: *mut u8, heading: *const Heading) -> *m
 /// Inserts Sunbird after Experience. Without category support,
 /// the single-row fallback remains before Log Out.
 unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
-   let Some(orig) = ORIG_PUSH.get().copied() else { return };
+   let Some(orig) = ORIG_PUSH.get().copied() else {
+      return;
+   };
    if let Some(rows) = ROWS.get() {
       let insert = if rows.group.is_some() {
-         NEXT_CATEGORY.with(|pending| {
-            if pending.get() == entry {
-               pending.set(ptr::null_mut());
-               true
-            } else {
-               false
-            }
-         })
+         let next = NEXT_CATEGORY.get() == entry;
+         if next {
+            NEXT_CATEGORY.set(ptr::null_mut());
+         }
+         next
       } else {
          // SAFETY: every entry is the push's size, which holds the click slot.
-         (unsafe { entry.add(rows.click_offset).cast::<usize>().read_unaligned() })
-            == rows.click_vtable
+         (unsafe {
+            entry
+               .add(rows.click_offset)
+               .cast::<usize>()
+               .read_unaligned()
+         }) == rows.click_vtable
       };
       if insert {
          let _ = std::panic::catch_unwind(|| push_sunbird(orig, list, rows));
@@ -837,35 +843,24 @@ fn push_sunbird(push: PushFn, list: *mut c_void, rows: &Rows) {
          text_len: "Sunbird Settings".len(),
          hash:     0x5355_4E42_4752_4F55,
       };
-      // SAFETY: the native constructor fills an entry-sized slot from static label
-      // data.
+      // SAFETY: the native constructor fills an entry-sized slot from static
+      // label data.
       unsafe {
          (group.heading)(entry.as_mut_ptr().cast(), &raw const heading);
          push(list, entry.as_mut_ptr().cast());
       }
-      for (index, tab) in Tab::ALL.into_iter().enumerate() {
-         push_page(
-            push,
-            list,
-            rows,
-            tab,
-            group.icons[index],
-            &group.clicks[index],
-         );
+      for ((tab, icon), click) in Tab::ALL.into_iter().zip(group.icons).zip(&group.clicks) {
+         push_page(push, list, rows, tab, icon, click);
       }
-      push_separator(push, list, group);
+      let mut separator = [0u64; MAX_ENTRY / 8];
+      // SAFETY: the decoded separator variant has only its tag, and push moves
+      // the entry.
+      unsafe {
+         separator.as_mut_ptr().cast::<u32>().write(group.separator);
+         push(list, separator.as_mut_ptr().cast());
+      }
    } else {
       push_page(push, list, rows, Tab::General, rows.icon, &rows.click);
-   }
-}
-
-fn push_separator(push: PushFn, list: *mut c_void, group: &Group) {
-   let mut entry = [0u64; MAX_ENTRY / 8];
-   // SAFETY: the decoded separator variant has only its tag, and push moves the
-   // entry.
-   unsafe {
-      entry.as_mut_ptr().cast::<u32>().write(group.separator);
-      push(list, entry.as_mut_ptr().cast());
    }
 }
 
@@ -899,29 +894,16 @@ fn push_page(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, 
    }
 }
 
-fn open_page(tab: Tab) {
-   gpui::select_tab(tab);
+unsafe extern "C" fn page_clicked<const PAGE: usize>(
+   _self: *const u64,
+   _event: *const c_void,
+   _window: *mut c_void,
+   _app: *mut c_void,
+) {
+   gpui::select_tab(Tab::ALL[PAGE]);
    OPEN.store(true, Ordering::Release);
    crate::modal::force_redraw();
 }
-
-macro_rules! page_click {
-   ($name:ident, $tab:ident) => {
-      unsafe extern "C" fn $name(
-         _self: *const u64,
-         _event: *const c_void,
-         _window: *mut c_void,
-         _app: *mut c_void,
-      ) {
-         open_page(Tab::$tab);
-      }
-   };
-}
-
-page_click!(general_clicked, General);
-page_click!(plugins_clicked, Plugins);
-page_click!(catalog_clicked, Catalog);
-page_click!(updater_clicked, Updater);
 
 /// The Sunbird row's click, in the shape of [`gpui`]'s button callbacks.
 unsafe extern "C" fn entry_clicked(
