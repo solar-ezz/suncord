@@ -2,6 +2,7 @@
 members  = [
   "anonymise-file-names",
   "blur-nsfw",
+  "call-timer",
   "clear-urls",
   "collapse-channels",
   "dearrow",

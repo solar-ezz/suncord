@@ -74,6 +74,7 @@ names! {
       RelationshipUpdate = "RELATIONSHIP_UPDATE",
       RelationshipRemove = "RELATIONSHIP_REMOVE",
       TypingStart = "TYPING_START",
+      VoiceStateUpdate = "VOICE_STATE_UPDATE",
    }
 }
 

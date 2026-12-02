@@ -35,6 +35,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "call-timer"
+version = "0.3.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "clear-urls"
 version = "0.2.0"
 dependencies = [
