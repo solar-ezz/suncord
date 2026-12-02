@@ -60,8 +60,9 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
 /// The frame pointer Windows builds address the render's locals from, where
 /// ELF builds use the stack pointer.
 const RBP: Reg = 5;
-/// How many steps into the render the prologue saves the return slot.
-const PROLOGUE: usize = 80;
+/// How many steps into the render the prologue saves the return slot. Newer
+/// macOS builds save it 252 steps in, counting the stubs they outline.
+const PROLOGUE: usize = 320;
 /// A `call rel32` or `call [rip + slot]`, the calls `hook_call` redirects.
 const CALL_LENS: [u8; 2] = [5, 6];
 /// How many steps before the wrap call set up its arguments.
