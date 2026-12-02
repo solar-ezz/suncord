@@ -949,6 +949,16 @@ struct FieldEntities {
    search: Option<RawEntity>,
 }
 
+impl FieldEntities {
+   const fn slot(&mut self, which: FieldSlot) -> &mut Option<RawEntity> {
+      match which {
+         FieldSlot::Url => &mut self.url,
+         FieldSlot::Code => &mut self.code,
+         FieldSlot::Search => &mut self.search,
+      }
+   }
+}
+
 static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
    Mutex::new(FieldEntities {
       url:    None,
@@ -1459,7 +1469,7 @@ unsafe extern "C" fn modal_button_callback(
          ModalAction::PageButton(cb) => page_work(move || cb()),
          ModalAction::Switch(_) => {},
          ModalAction::CopyCode => {
-            if let Some(code) = read_code_field(app) {
+            if let Some(code) = read_field(app, FieldSlot::Code) {
                match phoenix_ui_desktop::copy(&code) {
                   Ok(()) => phoenix_ui_desktop::toast("Copied plugin source"),
                   Err(err) => phoenix_ui_desktop::toast(&format!("Copy failed: {err}")),
@@ -1467,7 +1477,7 @@ unsafe extern "C" fn modal_button_callback(
             }
          },
          ModalAction::SaveCode(plugin) => {
-            let Some(code) = read_code_field(app) else {
+            let Some(code) = read_field(app, FieldSlot::Code) else {
                set_editor_status(FieldStatus::Failed("Could not read text field".to_owned()));
                return;
             };
@@ -1486,7 +1496,7 @@ unsafe extern "C" fn modal_button_callback(
                   return;
                },
                FieldTarget::Prompt(prompt) => {
-                  let Some(raw) = read_url_field(app) else {
+                  let Some(raw) = read_field(app, FieldSlot::Url) else {
                      set_install_status(FieldStatus::Failed(
                         "Could not read the text field".to_owned(),
                      ));
@@ -1501,7 +1511,7 @@ unsafe extern "C" fn modal_button_callback(
                   return;
                },
             }
-            let Some(raw) = read_url_field(app) else {
+            let Some(raw) = read_field(app, FieldSlot::Url) else {
                set_install_status(FieldStatus::Failed("Could not read URL field".to_owned()));
                return;
             };
@@ -1812,7 +1822,7 @@ pub fn open_prompt(prompt: Prompt) {
 /// Stores the field's text as `field`'s value and closes the modal, or says
 /// why it can't.
 fn save_setting(app: *mut c_void, field: &SettingField) {
-   let Some(raw) = read_url_field(app) else {
+   let Some(raw) = read_field(app, FieldSlot::Url) else {
       set_install_status(FieldStatus::Failed(
          "Could not read the text field".to_owned(),
       ));
@@ -1868,7 +1878,7 @@ fn toggle_preview(app: *mut c_void) {
    let preview = if previewing {
       None
    } else {
-      let Some(code) = read_code_field(app) else {
+      let Some(code) = read_field(app, FieldSlot::Code) else {
          set_editor_status(FieldStatus::Failed("Could not read text field".to_owned()));
          return;
       };
@@ -2199,11 +2209,7 @@ unsafe fn ensure_field_entity(
    let mut guard = FIELD_ENTITIES
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
-   let slot = match which {
-      FieldSlot::Url => &mut guard.url,
-      FieldSlot::Code => &mut guard.code,
-      FieldSlot::Search => &mut guard.search,
-   };
+   let slot = guard.slot(which);
    if let Some(ent) = *slot {
       return Some(ent);
    }
@@ -2334,13 +2340,7 @@ unsafe fn new_field_entity(
          (tf.cx_new_single)(out.as_mut_ptr(), app, window);
       }
       let ent = out.assume_init();
-      let field = (tf.entity_map_get)(
-         app.cast::<u8>()
-            .add(tf.layout.app_entities)
-            .cast::<c_void>(),
-         ent.id_lo,
-         ent.id_hi,
-      );
+      let field = field_ptr(app, &ent);
       if !field.is_null()
          && field as usize != 1
          && let Placeholders::Field(slots) = tf.layout.placeholders
@@ -2360,21 +2360,10 @@ unsafe fn new_field_entity(
 
 unsafe fn read_field_text(app: *mut c_void, entity: &RawEntity) -> Option<String> {
    let tf = FIELD_SYM.get()?;
-   if app.is_null() {
-      return None;
-   }
    // SAFETY: called on the GPUI main thread with a live `app`, and `entity`
    // is an `Entity<FieldState>` still mapped in `app`'s entity map; null or
    // sentinel `field` results are rejected before `field` is used.
-   let field = unsafe {
-      (tf.entity_map_get)(
-         app.cast::<u8>()
-            .add(tf.layout.app_entities)
-            .cast::<c_void>(),
-         entity.id_lo,
-         entity.id_hi,
-      )
-   };
+   let field = unsafe { field_ptr(app, entity) };
    if field.is_null() || field as usize == 1 {
       return None;
    }
@@ -2425,20 +2414,13 @@ unsafe fn decode_shared_string(ss: &SharedString) -> String {
    String::new()
 }
 
-fn read_code_field(app: *mut c_void) -> Option<String> {
+fn read_field(app: *mut c_void, which: FieldSlot) -> Option<String> {
    let ent = FIELD_ENTITIES
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .code?;
-   // SAFETY: called from GPUI button callback with live `app`.
-   unsafe { read_field_text(app, &ent) }
-}
-
-fn read_url_field(app: *mut c_void) -> Option<String> {
-   let ent = FIELD_ENTITIES
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .url?;
+      .slot(which)
+      .as_ref()
+      .copied()?;
    // SAFETY: called from GPUI button callback with live `app`.
    unsafe { read_field_text(app, &ent) }
 }
@@ -3010,19 +2992,12 @@ fn build_page_body(
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
-   let muted = col_muted();
    let mut body = gpui::v_stack(14.0)?;
    gpui::style_div(&mut body, |s| s.length(s.at.size[0], W_FULL));
    for (sec_idx, section) in spec.sections.iter().enumerate() {
       match section {
          ModalSection::Buttons { title, buttons } => {
-            let mut block = gpui::v_stack(8.0)?;
-            if let Some(t) = title
-               && !t.is_empty()
-               && let Some(hdr) = plain_text_div(t, Some(muted), 12.0)
-            {
-               block = gpui::push_div(block, hdr);
-            }
+            let mut block = titled_block(8.0, None, title.as_deref())?;
             let mut row = gpui::h_row(8.0, false)?;
             gpui::style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
             for (btn_idx, b) in buttons.iter().enumerate() {
@@ -3045,13 +3020,7 @@ fn build_page_body(
             body = gpui::push_div(body, block);
          },
          ModalSection::Text { title, text } => {
-            let mut block = gpui::v_stack(6.0)?;
-            if let Some(t) = title
-               && !t.is_empty()
-               && let Some(hdr) = plain_text_div(t, Some(muted), 12.0)
-            {
-               block = gpui::push_div(block, hdr);
-            }
+            let mut block = titled_block(6.0, None, title.as_deref())?;
             for line in text.lines() {
                if let Some(d) = plain_text_div(line, None, 13.5) {
                   block = gpui::push_div(block, d);
@@ -3065,13 +3034,7 @@ fn build_page_body(
             monospace,
             highlight,
          } => {
-            let mut block = gpui::v_stack(6.0)?;
-            if let Some(t) = title
-               && !t.is_empty()
-               && let Some(hdr) = plain_text_div(t, Some(muted), 12.0)
-            {
-               block = gpui::push_div(block, hdr);
-            }
+            let mut block = titled_block(6.0, None, title.as_deref())?;
             let id = format!("sunbird-code-{sec_idx}");
             if let Some(code_box) = build_code_box(msym, &id, text, *monospace, *highlight) {
                if crate::selectable::ready() {
@@ -3111,15 +3074,7 @@ fn build_page_body(
             toggle,
             options,
          } => {
-            let mut block = gpui::v_stack(6.0)?;
-            if let Some(hdr) = plain_text_div(label, None, 14.0) {
-               block = gpui::push_div(block, hdr);
-            }
-            if let Some(desc) = description.as_deref().filter(|desc| !desc.is_empty())
-               && let Some(line) = plain_text_div(desc, Some(muted), 12.0)
-            {
-               block = gpui::push_div(block, line);
-            }
+            let mut block = titled_block(6.0, Some(label), description.as_deref())?;
             let labels: Vec<(&str, bool)> = options
                .iter()
                .map(|(label, chosen, _)| (label.as_str(), *chosen))
@@ -3399,6 +3354,21 @@ struct PageFieldSpec<'a> {
    on_change:   &'a Arc<dyn Fn(String) + Send + Sync>,
 }
 
+/// A column `gap` apart headed by `label` and a muted `description`, the
+/// description only when not empty.
+fn titled_block(gap: f32, label: Option<&str>, description: Option<&str>) -> Option<RawDiv> {
+   let mut block = gpui::v_stack(gap)?;
+   if let Some(hdr) = label.and_then(|label| plain_text_div(label, None, 14.0)) {
+      block = gpui::push_div(block, hdr);
+   }
+   if let Some(desc) = description.filter(|desc| !desc.is_empty())
+      && let Some(line) = plain_text_div(desc, Some(col_muted()), 12.0)
+   {
+      block = gpui::push_div(block, line);
+   }
+   Some(block)
+}
+
 /// A [`ModalSection::Field`]: its label, description, and text box.
 fn field_block(
    window: *mut c_void,
@@ -3407,15 +3377,7 @@ fn field_block(
    description: Option<&str>,
    field: &PageFieldSpec<'_>,
 ) -> Option<RawDiv> {
-   let mut block = gpui::v_stack(6.0)?;
-   if let Some(hdr) = plain_text_div(label, None, 14.0) {
-      block = gpui::push_div(block, hdr);
-   }
-   if let Some(desc) = description.filter(|desc| !desc.is_empty())
-      && let Some(line) = plain_text_div(desc, Some(col_muted()), 12.0)
-   {
-      block = gpui::push_div(block, line);
-   }
+   let mut block = titled_block(6.0, Some(label), description)?;
    // SAFETY: called while the overlay renders on the GPUI main thread, with
    // that frame's live `window` and `app`.
    if let Some(mut element) = unsafe { page_field(window, app, field) } {
@@ -3444,8 +3406,6 @@ unsafe fn page_field(
       on_change,
    } = *spec;
    let tf = FIELD_SYM.get()?;
-   let rows = multiline.then_some(SETTING_ROWS);
-
    ensure_page_field(app, window, id, multiline, placeholder)?;
 
    let (entity, refill) = {
@@ -3460,48 +3420,38 @@ unsafe fn page_field(
       (entity, refill)
    };
 
-   if refill {
-      // SAFETY: `app` is live and the field's entity is not leased mid-render.
-      let field = unsafe { field_ptr(app, &entity) };
-      // SAFETY: `field` is the live `FieldState` behind `entity`.
-      let written = unsafe { write_field_pending(tf, field, initial) };
-      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(field) = fields.get_mut(id) {
-         if written {
-            field.written = Some(initial.to_owned());
-         } else {
-            field.refill = true;
+   // SAFETY: `app` is live and the field's entity is not leased mid-render.
+   let state = unsafe { field_ptr(app, &entity) };
+   'sync: {
+      if refill {
+         // SAFETY: `state` is the live `FieldState` behind `entity`.
+         let written = unsafe { write_field_pending(tf, state, initial) };
+         let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         if let Some(field) = fields.get_mut(id) {
+            if written {
+               field.written = Some(initial.to_owned());
+            } else {
+               field.refill = true;
+            }
          }
+         drop(fields);
+         break 'sync;
       }
-      drop(fields);
-      // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI
-      // app, and `multiline` matches the field's section shape.
-      return Some(unsafe { field_element(tf, entity, rows, placeholder) });
-   }
 
-   // SAFETY: `app` is live and `entity` is mapped in its entity map.
-   let field = unsafe { field_ptr(app, &entity) };
-   // SAFETY: `field` is the live `FieldState` behind `entity`, if any.
-   if unsafe { field_has_pending(tf, field) } {
-      // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI
-      // app, and `multiline` matches the field's section shape.
-      return Some(unsafe { field_element(tf, entity, rows, placeholder) });
-   }
+      // SAFETY: `state` is the live `FieldState` behind `entity`, if any.
+      if unsafe { field_has_pending(tf, state) } {
+         break 'sync;
+      }
 
-   // SAFETY: as above.
-   let Some(text) = (unsafe { read_field_text(app, &entity) }) else {
-      log::warn!("page field {id}: native text read failed");
-      // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI
-      // app, and `multiline` matches the field's section shape.
-      return Some(unsafe { field_element(tf, entity, rows, placeholder) });
-   };
+      // SAFETY: as above.
+      let Some(text) = (unsafe { read_field_text(app, &entity) }) else {
+         log::warn!("page field {id}: native text read failed");
+         break 'sync;
+      };
 
-   let changed = {
       let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
       let Some(field) = fields.get_mut(id) else {
-         // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI
-         // app, and `multiline` matches the field's section shape.
-         return Some(unsafe { field_element(tf, entity, rows, placeholder) });
+         break 'sync;
       };
       let changed = if let Some(written) = field.written.take() {
          let changed = text != written;
@@ -3515,17 +3465,16 @@ unsafe fn page_field(
          changed
       };
       drop(fields);
-      changed
-   };
 
-   if changed {
-      let on_change = Arc::clone(on_change);
-      page_work(move || on_change(text));
+      if changed {
+         let on_change = Arc::clone(on_change);
+         page_work(move || on_change(text));
+      }
    }
 
    // SAFETY: `entity` is a live `Entity<FieldState>` mapped in this GPUI app,
    // and `multiline` matches the field's section shape.
-   Some(unsafe { field_element(tf, entity, rows, placeholder) })
+   Some(unsafe { field_element(tf, entity, multiline.then_some(SETTING_ROWS), placeholder) })
 }
 
 /// A hosted `TextArea` `rows` lines tall, or a `TextInput` without `rows`,
@@ -3593,6 +3542,12 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
+   let append = |div: &mut RawDiv, child: RawDiv| {
+      *div = gpui::push_div(std::mem::replace(div, RawDiv::zeroed()), child);
+   };
+   let footer_button = |id: &str, label: &str, variant: BtnVariant, action: ModalAction| {
+      make_modal_button(id, label, variant, BtnSize::Medium, action)
+   };
 
    let (title, subtitle, size_code, body_opt, footer_buttons): (
       String,
@@ -3603,17 +3558,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    ) = match modal_snapshot {
       Snapshot::Page(spec) => {
          let body = build_page_body(msym, &spec, instance_id, window, app);
-         let mut footer = Vec::new();
-         if let Some(close_btn) = make_modal_button(
+         let close = footer_button(
             "sunbird-modal-close",
             "Close",
             BtnVariant::Secondary,
-            BtnSize::Medium,
             ModalAction::Close,
-         ) {
-            footer.push(close_btn);
-         }
-         (spec.title, None, 3, body, footer)
+         );
+         (spec.title, None, 3, body, Vec::from_iter(close))
       },
       Snapshot::Choice(spec) => {
          // A dialog's options are its footer buttons, the first one rightmost
@@ -3636,15 +3587,12 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                      } else {
                         BtnVariant::Secondary
                      };
-                     if let Some(btn) = make_modal_button(
+                     footer.extend(footer_button(
                         &format!("sunbird-choice-{index}"),
                         &button.label,
                         variant,
-                        BtnSize::Medium,
                         ModalAction::PageButton(button.on_press),
-                     ) {
-                        footer.push(btn);
-                     }
+                     ));
                   }
                },
                other => sections.push(other),
@@ -3664,7 +3612,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             if let Some((msg, color)) = ed.status.line()
                && let Some(st) = plain_text_div(msg, Some(color), 13.0)
             {
-               *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), st);
+               append(b, st);
             }
             if let Some(excerpt) = &ed.excerpt
                && let Some(lines) = numbered_code_box(
@@ -3675,11 +3623,11 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                   excerpt.caret,
                )
             {
-               *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), lines);
+               append(b, lines);
             }
             if let Some(code) = &ed.preview {
                if let Some(view) = numbered_code_box(msym, "sunbird-edit-preview", 1, code, None) {
-                  *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), view);
+                  append(b, view);
                }
             } else if let Some(tf) = FIELD_SYM.get()
                && let Some(ent) =
@@ -3702,7 +3650,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                      s.length(s.at.font_size, gpui_px(12.5));
                   });
                   if gpui::push_any(&mut wrap, &mut ta_any) {
-                     *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), wrap);
+                     append(b, wrap);
                   }
                }
             } else if let Some(msg) = plain_text_div(
@@ -3710,56 +3658,46 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                Some(col_error()),
                13.5,
             ) {
-               *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), msg);
+               append(b, msg);
             }
          }
-         let mut footer = Vec::new();
-         if let Some(btn) = make_modal_button(
-            "sunbird-edit-cancel",
-            "Cancel",
-            BtnVariant::Secondary,
-            BtnSize::Medium,
-            ModalAction::Close,
-         ) {
-            footer.push(btn);
-         }
-         if let Some(btn) = make_modal_button(
-            "sunbird-edit-copy",
-            "Copy Source",
-            BtnVariant::Secondary,
-            BtnSize::Medium,
-            ModalAction::CopyCode,
-         ) {
-            footer.push(btn);
-         }
-         if let Some(btn) = make_modal_button(
-            "sunbird-edit-preview",
-            if ed.preview.is_some() {
-               "Edit"
-            } else {
-               "Preview"
-            },
-            BtnVariant::Secondary,
-            BtnSize::Medium,
-            ModalAction::TogglePreview,
-         ) {
-            footer.push(btn);
-         }
-         if let Some(btn) = make_modal_button(
-            "sunbird-edit-save",
-            "Save & Reload",
-            BtnVariant::Primary,
-            BtnSize::Medium,
-            ModalAction::SaveCode(ed.plugin.clone()),
-         ) {
-            footer.push(btn);
-         }
+         let preview = if ed.preview.is_some() {
+            "Edit"
+         } else {
+            "Preview"
+         };
+         let footer = [
+            footer_button(
+               "sunbird-edit-cancel",
+               "Cancel",
+               BtnVariant::Secondary,
+               ModalAction::Close,
+            ),
+            footer_button(
+               "sunbird-edit-copy",
+               "Copy Source",
+               BtnVariant::Secondary,
+               ModalAction::CopyCode,
+            ),
+            footer_button(
+               "sunbird-edit-preview",
+               preview,
+               BtnVariant::Secondary,
+               ModalAction::TogglePreview,
+            ),
+            footer_button(
+               "sunbird-edit-save",
+               "Save & Reload",
+               BtnVariant::Primary,
+               ModalAction::SaveCode(ed.plugin.clone()),
+            ),
+         ];
          (
             format!("Edit Plugin · {}", ed.plugin),
             None,
             3,
             body,
-            footer,
+            footer.into_iter().flatten().collect(),
          )
       },
       Snapshot::InstallUrl(inst) => {
@@ -3786,7 +3724,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                if let Some(mut wrap) = gpui::v_stack(4.0) {
                   gpui::style_div(&mut wrap, |s| s.length(s.at.size[0], W_FULL));
                   if gpui::push_any(&mut wrap, &mut ti_any) {
-                     *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), wrap);
+                     append(b, wrap);
                   }
                }
             } else if let Some(msg) = plain_text_div(
@@ -3794,38 +3732,32 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                Some(col_error()),
                13.5,
             ) {
-               *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), msg);
+               append(b, msg);
             }
             if let Some((msg, color)) = inst.status.line()
                && let Some(st) = plain_text_div(msg, Some(color), 13.0)
             {
-               *b = gpui::push_div(std::mem::replace(b, RawDiv::zeroed()), st);
+               append(b, st);
             }
          }
-         let mut footer = Vec::new();
-         if let Some(btn) = make_modal_button(
+         let mut footer = Vec::from_iter(footer_button(
             "sunbird-url-cancel",
             "Cancel",
             BtnVariant::Secondary,
-            BtnSize::Medium,
             ModalAction::Close,
-         ) {
-            footer.push(btn);
-         }
-         if !matches!(inst.status, FieldStatus::Working(_))
-            && let Some(btn) = make_modal_button(
+         ));
+         if !matches!(inst.status, FieldStatus::Working(_)) {
+            let submit = match inst.target {
+               FieldTarget::Install => "Install Plugin",
+               FieldTarget::Setting(_) => "Save",
+               FieldTarget::Prompt(_) => "Send",
+            };
+            footer.extend(footer_button(
                "sunbird-url-install",
-               match inst.target {
-                  FieldTarget::Install => "Install Plugin",
-                  FieldTarget::Setting(_) => "Save",
-                  FieldTarget::Prompt(_) => "Send",
-               },
+               submit,
                BtnVariant::Primary,
-               BtnSize::Medium,
                ModalAction::SubmitInstallUrl,
-            )
-         {
-            footer.push(btn);
+            ));
          }
          let (title, subtitle) = match &inst.target {
             FieldTarget::Setting(field) => (field.title.clone(), Some(field.plugin.clone())),

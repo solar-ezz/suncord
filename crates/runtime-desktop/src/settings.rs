@@ -25,7 +25,10 @@
 
 use std::{
    cell::Cell,
-   ffi::c_void,
+   ffi::{
+      CStr,
+      c_void,
+   },
    ptr,
    sync::{
       OnceLock,
@@ -49,6 +52,7 @@ use crate::gpui::{
    self,
    RawAnyElement,
    RcFnVtbl,
+   Scratch,
    SharedString,
    Tab,
 };
@@ -60,6 +64,10 @@ const PHOENIX_PAGE: u8 = 24;
 /// The largest sidebar entry and click closure Sunbird's row is built in.
 const MAX_ENTRY: usize = 0x200;
 const MAX_CLOSURE: usize = 0x40;
+
+/// The Sunbird category's key and label in the sidebar.
+const SECTION_KEY: &CStr = c"SUNBIRD_SETTINGS_SECTION";
+const SECTION_TEXT: &CStr = c"Sunbird Settings";
 
 /// `host::section` and the sidebar render share this shape.
 type RenderFn = unsafe extern "C" fn(
@@ -364,37 +372,35 @@ fn sidebar_group(
    size: usize,
    align: usize,
 ) -> Option<Group> {
-   found(crate::located::get(
+   let group = found(crate::located::get(
       "locate::settings_sidebar_group",
       || locate::settings_sidebar_group(ix, rows),
-   ))
-   .and_then(|group| {
-      found(ix.hookable(group.heading))?;
-      // SAFETY: preparation precedes Discord's threads; the detour matches the
-      // category constructor's return-slot ABI.
-      let heading = unsafe {
-         crate::hook_sret::<HeadingFn>(
-            image,
-            group.heading,
-            heading_detour as *const () as usize,
-            "desktop settings: category hook failed",
-         )
-      }?;
-      let _ = ORIG_HEADING.set(heading);
-      let callbacks = [
-         page_clicked::<0> as *const c_void,
-         page_clicked::<1> as *const c_void,
-         page_clicked::<2> as *const c_void,
-         page_clicked::<3> as *const c_void,
-      ];
-      Some(Group {
-         heading,
-         after: group.after,
-         kind: group.kind,
-         separator: group.separator,
-         icons: group.icons,
-         clicks: callbacks.map(|callback| RcFnVtbl::sized(callback, size, align)),
-      })
+   ))?;
+   found(ix.hookable(group.heading))?;
+   // SAFETY: preparation precedes Discord's threads; the detour matches the
+   // category constructor's return-slot ABI.
+   let heading = unsafe {
+      crate::hook_sret::<HeadingFn>(
+         image,
+         group.heading,
+         heading_detour as *const () as usize,
+         "desktop settings: category hook failed",
+      )
+   }?;
+   let _ = ORIG_HEADING.set(heading);
+   let callbacks = [
+      page_clicked::<0> as *const c_void,
+      page_clicked::<1> as *const c_void,
+      page_clicked::<2> as *const c_void,
+      page_clicked::<3> as *const c_void,
+   ];
+   Some(Group {
+      heading,
+      after: group.after,
+      kind: group.kind,
+      separator: group.separator,
+      icons: group.icons,
+      clicks: callbacks.map(|callback| RcFnVtbl::sized(callback, size, align)),
    })
 }
 
@@ -818,31 +824,29 @@ unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
 /// styling.
 fn push_sunbird(push: PushFn, list: *mut c_void, rows: &Rows) {
    if let Some(group) = &rows.group {
-      let mut entry = [0u64; MAX_ENTRY / 8];
+      let mut entry = Scratch::<MAX_ENTRY>::zeroed();
       let heading = Heading {
          kind:     group.kind,
-         key:      c"SUNBIRD_SETTINGS_SECTION".as_ptr().cast(),
-         key_len:  "SUNBIRD_SETTINGS_SECTION".len(),
-         text:     c"Sunbird Settings".as_ptr().cast(),
-         text_len: "Sunbird Settings".len(),
+         key:      SECTION_KEY.as_ptr().cast(),
+         key_len:  SECTION_KEY.count_bytes(),
+         text:     SECTION_TEXT.as_ptr().cast(),
+         text_len: SECTION_TEXT.count_bytes(),
          hash:     0x5355_4E42_4752_4F55,
       };
       // SAFETY: the native constructor fills an entry-sized slot from static
       // label data.
       unsafe {
-         (group.heading)(entry.as_mut_ptr().cast(), &raw const heading);
-         push(list, entry.as_mut_ptr().cast());
+         (group.heading)(entry.as_mut_ptr(), &raw const heading);
+         push(list, entry.as_mut_ptr());
       }
       for ((tab, icon), click) in Tab::ALL.into_iter().zip(group.icons).zip(&group.clicks) {
          push_page(push, list, rows, tab, icon, click);
       }
-      let mut separator = [0u64; MAX_ENTRY / 8];
-      // SAFETY: the decoded separator variant has only its tag, and push moves
-      // the entry.
-      unsafe {
-         separator.as_mut_ptr().cast::<u32>().write(group.separator);
-         push(list, separator.as_mut_ptr().cast());
-      }
+      // The decoded separator variant has only its tag.
+      let mut separator = Scratch::<MAX_ENTRY>::zeroed();
+      separator.put(0, group.separator);
+      // SAFETY: push moves the entry.
+      unsafe { push(list, separator.as_mut_ptr()) };
    } else {
       push_page(push, list, rows, Tab::General, rows.icon, &rows.click);
    }
@@ -850,8 +854,8 @@ fn push_sunbird(push: PushFn, list: *mut c_void, rows: &Rows) {
 
 fn push_page(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, click: &RcFnVtbl) {
    let id = tab.id();
-   let mut entry = [0u64; MAX_ENTRY / 8];
-   let closure = [0u64; MAX_CLOSURE / 8];
+   let mut entry = Scratch::<MAX_ENTRY>::zeroed();
+   let closure = Scratch::<MAX_CLOSURE>::zeroed();
    let label = SharedString::from_static(tab.title());
    let open = OPEN.load(Ordering::Acquire) && (rows.group.is_none() || gpui::selected_tab() == tab);
    // SAFETY: the constructor fills the entry (at most `MAX_ENTRY` bytes) and
@@ -859,22 +863,18 @@ fn push_page(push: PushFn, list: *mut c_void, rows: &Rows, tab: Tab, icon: u16, 
    // Log Out's layout. Sunbird's vtable keeps that layout and drops nothing,
    // so Discord frees the box as usual, and the push moves the entry in.
    unsafe {
-      let entry = entry.as_mut_ptr().cast::<u8>();
       (rows.row)(
-         entry,
+         entry.as_mut_ptr(),
          id.as_ptr(),
          id.len(),
          &raw const label,
          icon,
          open,
          false,
-         closure.as_ptr().cast(),
+         closure.as_ptr(),
       );
-      entry
-         .add(rows.click_offset)
-         .cast::<*const RcFnVtbl>()
-         .write_unaligned(click);
-      push(list, entry);
+      entry.put(rows.click_offset, ptr::from_ref(click));
+      push(list, entry.as_mut_ptr());
    }
 }
 
