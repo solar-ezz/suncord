@@ -99,6 +99,18 @@ impl<'img> Index<'img> {
          return None;
       }
       steps.truncate(end + 1);
+      // Mach-O images past 128 MB reach a stub through a lone `b` branch
+      // island.
+      if let [
+         Step {
+            op: Op::Jump(tail), ..
+         },
+      ] = steps[..]
+         && tail != target
+         && let Some(stub) = self.outlined(tail, most)
+      {
+         return Some(stub);
+      }
       Some(steps)
    }
 
