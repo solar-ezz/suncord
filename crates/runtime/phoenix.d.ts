@@ -1440,6 +1440,9 @@ declare namespace Phoenix {
     | { type: "buttons"; buttons: ProfileAction[] };
 
   interface UserPanel {
+    /// A URL drawn as a small square before the title and subtitle, like a song's cover art.
+    /// A web image needs `http`, and one the plugin may not draw is left out.
+    image?: string;
     /// One line each unless broken with `\n`; text past the panel's width is cut, so wrap
     /// long text yourself.
     title: string;

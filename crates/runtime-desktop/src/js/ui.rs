@@ -1572,6 +1572,7 @@ pub struct UserPanelPress<'js> {
 /// A panel's text and its buttons' labels, icons and presses, as a plugin
 /// passed them.
 struct PanelSpec<'js> {
+   image:    Option<String>,
    title:    String,
    subtitle: String,
    progress: Option<crate::user_panel::Progress>,
@@ -1585,7 +1586,12 @@ struct ButtonSpec<'js> {
    on_press: Function<'js>,
 }
 
-fn read_panel<'js>(panel: &Object<'js>) -> rquickjs::Result<PanelSpec<'js>> {
+/// An image `plugin` may not draw is left out.
+fn read_panel<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   panel: &Object<'js>,
+) -> rquickjs::Result<PanelSpec<'js>> {
    let mut buttons = Vec::new();
    if let Some(list) = panel.get::<_, Option<Array<'js>>>("buttons")? {
       for button in list.iter::<Object<'js>>() {
@@ -1611,6 +1617,9 @@ fn read_panel<'js>(panel: &Object<'js>) -> rquickjs::Result<PanelSpec<'js>> {
       None => None,
    };
    Ok(PanelSpec {
+      image: panel
+         .get::<_, Option<String>>("image")?
+         .filter(|uri| phoenix_runtime::js::image_allowed(ctx, plugin, uri)),
       title: panel.get::<_, String>("title")?,
       subtitle: panel.get::<_, Option<String>>("subtitle")?.unwrap_or_default(),
       progress,
@@ -1643,6 +1652,7 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
    drop(presses);
    crate::user_panel::set(crate::user_panel::Panel {
       id,
+      image: spec.image,
       title: spec.title,
       subtitle: spec.subtitle,
       progress: spec.progress,
@@ -1708,7 +1718,7 @@ fn add_user_panel<'js>(
 ) -> rquickjs::Result<Function<'js>> {
    static NEXT_PANEL: AtomicU64 = AtomicU64::new(1);
 
-   let spec = read_panel(panel)?;
+   let spec = read_panel(ctx, plugin, panel)?;
    let id = NEXT_PANEL.fetch_add(1, Ordering::Relaxed);
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
@@ -1733,7 +1743,7 @@ fn add_user_panel<'js>(
                hide_panel(&registry, id);
                return Ok(());
             };
-            let spec = read_panel(panel)?;
+            let spec = read_panel(&ctx, &owner, panel)?;
             // Reading the panel runs its getters, which can remove it.
             if registry.user_panels.borrow().iter().any(|&(held, _)| held == id) {
                show_panel(&registry, &owner, id, spec);
