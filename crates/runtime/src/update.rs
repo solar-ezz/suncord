@@ -533,19 +533,20 @@ pub fn apply() {
       // A failed plugin used to go unreported whenever the loader update below
       // still had to run, since only `update.loader.is_none()` printed it.
       // The slot is released either way, and the failure keeps its line.
-      if failed.is_empty() && declined.is_empty() {
-         drop(slot);
-      } else if failed.is_empty() {
-         slot.finish(Some(format!(
-            "Kept the current {}, Update asks again",
-            declined.join(", ")
-         )));
-      } else {
+      let mut lines = Vec::new();
+      if !failed.is_empty() {
          let msg = format!("Plugin update failed: {}", failed.join("; "));
          log::error!("{msg}");
-         slot.finish(Some(msg.clone()));
          crate::toast(&msg);
+         lines.push(msg);
       }
+      if !declined.is_empty() {
+         lines.push(format!(
+            "Kept the current {}, Update asks again",
+            declined.join(", ")
+         ));
+      }
+      slot.finish((!lines.is_empty()).then(|| lines.join(". ")));
       if !updated_plugins.is_empty()
          && let Some(platform) = crate::platform()
       {
