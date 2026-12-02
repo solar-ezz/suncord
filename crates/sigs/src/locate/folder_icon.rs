@@ -72,8 +72,8 @@ pub struct LayerLayout {
 }
 
 pub const FIELDS: usize = 9;
-/// Returned by value, so a hook's buffer must be exactly this.
-pub const MASK_BYTES: usize = 0x1E0;
+/// Returned by value, so a hook needs a buffer of exactly one of these.
+pub const MASK_SIZES: [usize; 2] = [0x1B8, 0x1E0];
 pub const SOURCE_BYTES: usize = 0x20;
 /// A layer is 0x38 bytes on the builds read so far.
 pub const LAYER_BYTES: usize = 0x40;
@@ -98,9 +98,9 @@ impl FolderGrid {
             self.args
          ));
       }
-      if self.mask_size != MASK_BYTES {
+      if !MASK_SIZES.contains(&self.mask_size) {
          return Err(format!(
-            "the folder mask is {:#x} bytes, not {MASK_BYTES:#x}",
+            "the folder mask is {:#x} bytes, not one of {MASK_SIZES:#x?}",
             self.mask_size
          ));
       }

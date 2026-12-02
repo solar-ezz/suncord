@@ -30,7 +30,7 @@ use phoenix_sigs::{
       ID_BYTES,
       IdLayout,
       LAYER_BYTES,
-      MASK_BYTES,
+      MASK_SIZES,
       SOURCE_BYTES,
    },
 };
@@ -44,7 +44,7 @@ const TILE: u16 = 48;
 // Discord does. Linux x86-64 keeps a mask 8 past a 16-byte boundary, so none
 // is aligned past 8.
 #[repr(C, align(8))]
-struct Mask([u8; MASK_BYTES]);
+struct Mask<const N: usize>([u8; N]);
 
 #[repr(C, align(8))]
 struct Source([u8; SOURCE_BYTES]);
@@ -60,7 +60,8 @@ struct Id([u8; ID_BYTES]);
 
 // `FolderGrid::check` accepts a grid only for buffers of these sizes.
 const _: () = assert!(
-   size_of::<Mask>() == MASK_BYTES
+   size_of::<Mask<{ MASK_SIZES[0] }>>() == MASK_SIZES[0]
+      && size_of::<Mask<{ MASK_SIZES[1] }>>() == MASK_SIZES[1]
       && size_of::<Source>() == SOURCE_BYTES
       && size_of::<Layer>() == LAYER_BYTES
       && size_of::<Id>() == ID_BYTES
@@ -68,7 +69,7 @@ const _: () = assert!(
 
 /// Win64 passes the slide in the stack slot after the badge, so it sits
 /// there. Hooked plainly, since `crate::hook_sret` would take `cx` in `x7`.
-type GridFn = unsafe extern "C" fn(
+type GridFn<const N: usize> = unsafe extern "C" fn(
    *const u8,
    *const u8,
    *const usize,
@@ -78,8 +79,8 @@ type GridFn = unsafe extern "C" fn(
    usize,
    usize,
    *mut c_void,
-) -> Mask;
-type LayerFn = unsafe extern "C" fn(*mut Mask, *mut Layer) -> Mask;
+) -> Mask<N>;
+type LayerFn<const N: usize> = unsafe extern "C" fn(*mut Mask<N>, *mut Layer) -> Mask<N>;
 type SourceFn = unsafe extern "C" fn(*const u8, usize) -> Source;
 type FolderIdFn = unsafe extern "C" fn(*const u8, usize, u64) -> Id;
 
@@ -90,9 +91,11 @@ static ICONS: RwLock<Vec<(u64, u64, Arc<str>)>> = RwLock::new(Vec::new());
 static ANY: AtomicBool = AtomicBool::new(false);
 static HOOKED: OnceLock<Hooked> = OnceLock::new();
 
+/// `original` and `layer` are a [`GridFn`] and a [`LayerFn`] for the mask
+/// size whose [`grid`] is hooked.
 struct Hooked {
-   original:  GridFn,
-   layer:     LayerFn,
+   original:  usize,
+   layer:     usize,
    source:    SourceFn,
    folder_id: FolderIdFn,
    id:        IdLayout,
@@ -112,30 +115,35 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   let detour = match MASK_SIZES.iter().position(|&size| size == found.mask_size) {
+      Some(0) => grid::<{ MASK_SIZES[0] }> as *const () as usize,
+      Some(1) => grid::<{ MASK_SIZES[1] }> as *const () as usize,
+      _ => {
+         log::warn!(
+            "folder icons: no buffer for a {:#x} byte mask",
+            found.mask_size
+         );
+         return;
+      },
+   };
    // SAFETY: the locator found these with these signatures on this build,
    // and `check` matched the sizes they return by value.
-   let (layer, source, folder_id) = unsafe {
+   let (source, folder_id) = unsafe {
       (
-         std::mem::transmute::<usize, LayerFn>(found.layer),
          std::mem::transmute::<usize, SourceFn>(found.source),
          std::mem::transmute::<usize, FolderIdFn>(found.folder_id),
       )
    };
    // SAFETY: runs before Discord's threads, and `grid` has the grid's native
    // ABI.
-   let Some(original) = (unsafe {
-      crate::hook::<GridFn>(
-         image,
-         found.grid,
-         grid as *const () as usize,
-         "folder icons",
-      )
-   }) else {
+   let Some(original) =
+      (unsafe { crate::hook::<usize>(image, found.grid, detour, "folder icons") })
+   else {
       return;
    };
    let _ = HOOKED.set(Hooked {
       original,
-      layer,
+      layer: found.layer,
       source,
       folder_id,
       id,
@@ -224,7 +232,7 @@ fn layer(image: u16, slide: f32) -> Layer {
 
 /// Calls Discord's grid once either way, since nothing located could drop a
 /// second mask.
-unsafe extern "C" fn grid(
+unsafe extern "C" fn grid<const N: usize>(
    id: *const u8,
    color: *const u8,
    guilds: *const usize,
@@ -234,10 +242,17 @@ unsafe extern "C" fn grid(
    a5: usize,
    a6: usize,
    cx: *mut c_void,
-) -> Mask {
+) -> Mask<N> {
    // The jump is written just before `HOOKED` is set, all before Discord
    // runs.
    let hooked = HOOKED.wait();
+   // SAFETY: `install` hooked the instantiation for the located mask size.
+   let (original, push) = unsafe {
+      (
+         std::mem::transmute::<usize, GridFn<N>>(hooked.original),
+         std::mem::transmute::<usize, LayerFn<N>>(hooked.layer),
+      )
+   };
    let picked = if ANY.load(Ordering::Acquire) && !id.is_null() {
       panic::catch_unwind(AssertUnwindSafe(|| hooked.picked(id, slide)))
          .ok()
@@ -247,14 +262,14 @@ unsafe extern "C" fn grid(
    };
    let Some((url, mut layer)) = picked else {
       // SAFETY: the trampoline runs the grid with Discord's own arguments.
-      return unsafe { (hooked.original)(id, color, guilds, count, badge, slide, a5, a6, cx) };
+      return unsafe { original(id, color, guilds, count, badge, slide, a5, a6, cx) };
    };
    // SAFETY: as above, with no servers to draw.
-   let mut mask = unsafe { (hooked.original)(id, color, guilds, 0, badge, slide, a5, a6, cx) };
+   let mut mask = unsafe { original(id, color, guilds, 0, badge, slide, a5, a6, cx) };
    // SAFETY: `url` is live UTF-8 for the call, and the source copies it.
    layer.source = unsafe { (hooked.source)(url.as_ptr(), url.len()) };
    // SAFETY: `mask` is the grid's own, `layer` holds a source and the fields
    // the push reads at their located offsets, and the push moves both out of
    // these buffers, which are not touched again.
-   unsafe { (hooked.layer)(&raw mut mask, &raw mut layer) }
+   unsafe { push(&raw mut mask, &raw mut layer) }
 }
