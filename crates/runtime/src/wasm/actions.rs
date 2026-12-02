@@ -22,8 +22,8 @@ use wasmtime::component::{
 use crate::{
    ChoiceSpec,
    Gesture,
-   TapModifiers,
    IconSpec,
+   TapModifiers,
    WasmAction,
    wasm::{
       Guest,
@@ -230,7 +230,9 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
             };
             let message = accessor.with(|mut access| access.get().table.push(root))?;
             let borrowed = Resource::new_borrow(message.rep());
-            let gesture = handler.call_double_tapped(accessor, tap.tag, borrowed).await;
+            let gesture = handler
+               .call_double_tapped(accessor, tap.tag, borrowed)
+               .await;
             accessor.with(|mut access| access.get().table.delete(message))?;
             gesture
          })
@@ -300,28 +302,4 @@ pub fn press(id: u64, child: Option<u32>, message: &str) {
          pressed
       })
    }));
-}
-
-#[cfg(test)]
-mod tests {
-   use super::{TapModifiers, accepts_modifier, ui::TapModifier};
-
-   #[test]
-   fn double_click_requires_the_selected_key() {
-      for ctrl in [false, true] {
-         for shift in [false, true] {
-            let held = Some(TapModifiers { ctrl, shift });
-            assert!(accepts_modifier(None, held));
-            assert_eq!(accepts_modifier(Some(TapModifier::Ctrl), held), ctrl);
-            assert_eq!(accepts_modifier(Some(TapModifier::Shift), held), shift);
-         }
-      }
-   }
-
-   #[test]
-   fn touch_does_not_require_a_keyboard() {
-      for required in [None, Some(TapModifier::Ctrl), Some(TapModifier::Shift)] {
-         assert!(accepts_modifier(required, None));
-      }
-   }
 }

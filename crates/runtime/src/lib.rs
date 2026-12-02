@@ -63,7 +63,6 @@ pub use platform::{
    Decoration,
    Face,
    Gesture,
-   TapModifiers,
    Glyph,
    Here,
    Holding,
@@ -86,6 +85,7 @@ pub use platform::{
    Platform,
    Rendered,
    ShortcutSpec,
+   TapModifiers,
    Tweak,
    UiRefusal,
    WasmAction,
@@ -547,7 +547,8 @@ pub fn wasm_sticker_pick(sticker: u64, channel: Option<u64>) -> bool {
 }
 
 /// What the wasm plugins asking about double taps start on `message`, the
-/// message's JSON. `None` modifiers means a touch gesture. Blocks on each plugin in turn.
+/// message's JSON. `None` modifiers means a touch gesture. Blocks on each
+/// plugin in turn.
 #[must_use]
 pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
    wasm::actions::double_tapped(message, modifiers)

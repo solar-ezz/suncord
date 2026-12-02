@@ -101,7 +101,8 @@ mod windows {
 
    impl DesktopOs for Windows {
       fn tap_modifiers() -> phoenix_runtime::TapModifiers {
-         // SAFETY: valid virtual keys, queried on the thread processing the click.
+         // SAFETY: valid virtual keys, queried on the thread processing the
+         // click.
          let (ctrl, shift) = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
          phoenix_runtime::TapModifiers { ctrl, shift }
       }
@@ -735,7 +736,8 @@ mod macos {
 
    impl DesktopOs for Macos {
       fn tap_modifiers() -> phoenix_runtime::TapModifiers {
-         // SAFETY: 1 is kCGEventSourceStateCombinedSessionState, with no pointer arguments.
+         // SAFETY: 1 is kCGEventSourceStateCombinedSessionState, with no
+         // pointer arguments.
          let flags = unsafe { CGEventSourceFlagsState(1) };
          phoenix_runtime::TapModifiers {
             // Control-click opens the native context menu on macOS.

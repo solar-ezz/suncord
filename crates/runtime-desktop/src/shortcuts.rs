@@ -272,7 +272,8 @@ pub mod linux {
          };
          let key = matches!(kind, KEY_PRESS | KEY_RELEASE)
             && filter(code.wrapping_sub(EVDEV), kind == KEY_PRESS, state);
-         // X11 button, motion and crossing events carry the same modifier field.
+         // X11 button, motion and crossing events carry the same modifier
+         // field.
          if matches!(kind, 4..=8) {
             MODIFIERS.store(state, Ordering::Relaxed);
          }
