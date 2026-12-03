@@ -89,6 +89,10 @@ pub use platform::{
    Platform,
    Rendered,
    ShortcutSpec,
+   SidebarAnchor,
+   SidebarKind,
+   SidebarPerson,
+   SidebarRow,
    TapModifiers,
    Tweak,
    UiRefusal,
@@ -336,6 +340,7 @@ pub enum Control {
    },
    Number(f64),
    Button,
+   Notice { danger: bool },
 }
 
 impl Control {
@@ -358,7 +363,12 @@ impl Control {
                .collect();
             Some(Chosen::List(next))
          },
-         Self::Switch(_) | Self::Text(_) | Self::Secret(_) | Self::Number(_) | Self::Button => None,
+         Self::Switch(_)
+         | Self::Text(_)
+         | Self::Secret(_)
+         | Self::Number(_)
+         | Self::Button
+         | Self::Notice { .. } => None,
       }
    }
 }

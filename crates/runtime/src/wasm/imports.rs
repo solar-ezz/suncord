@@ -56,6 +56,10 @@ use crate::{
    ProgressSpec,
    Setting,
    ShortcutSpec,
+   SidebarAnchor,
+   SidebarKind,
+   SidebarPerson,
+   SidebarRow,
    Tweak,
    UiRefusal,
    discord::{
@@ -465,7 +469,7 @@ impl settings::Host for Guest {
          Control::Text(text) | Control::Secret(text) => settings::Value::Text(text),
          Control::Select { chosen, .. } => settings::Value::Text(chosen),
          Control::Number(number) => settings::Value::Number(number),
-         Control::Multi { .. } | Control::Button => settings::Value::None,
+         Control::Multi { .. } | Control::Button | Control::Notice { .. } => settings::Value::None,
       }
    }
 }
@@ -1764,6 +1768,30 @@ fn button_of(component: &ui::Component) -> Option<ButtonSpec> {
    })
 }
 
+fn sidebar_row(row: ui::SidebarRow) -> SidebarRow {
+   let kind = match row.kind {
+      ui::SidebarKind::Text => SidebarKind::Text,
+      ui::SidebarKind::Voice => SidebarKind::Voice,
+      ui::SidebarKind::Stage => SidebarKind::Stage,
+      ui::SidebarKind::Announcement => SidebarKind::Announcement,
+      ui::SidebarKind::Forum => SidebarKind::Forum,
+      ui::SidebarKind::Media => SidebarKind::Media,
+      ui::SidebarKind::Category => SidebarKind::Category,
+   };
+   SidebarRow {
+      kind,
+      participants: row
+         .participants
+         .into_iter()
+         .map(|person| SidebarPerson {
+            user: person.user,
+            name: person.name,
+            avatar: person.avatar,
+         })
+         .collect(),
+   }
+}
+
 pub(crate) const fn refusal(refused: UiRefusal) -> ui::UiError {
    match refused {
       UiRefusal::NotOnThisPlatform => ui::UiError::NotOnThisPlatform,
@@ -2006,6 +2034,22 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::FolderIcon(id))
          .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn set_channel_sidebar_rows(&mut self, anchors: Vec<ui::SidebarAnchor>) {
+      let Some(platform) = crate::platform() else {
+         return;
+      };
+      let anchors = anchors
+         .into_iter()
+         .map(|anchor| SidebarAnchor {
+            channel:  anchor.channel,
+            fallback: anchor.fallback,
+            before:   anchor.before.into_iter().map(sidebar_row).collect(),
+            after:    anchor.after.into_iter().map(sidebar_row).collect(),
+         })
+         .collect::<Vec<_>>();
+      platform.set_channel_sidebar_rows(&self.plugin.name, &anchors);
    }
 
    fn open_page(

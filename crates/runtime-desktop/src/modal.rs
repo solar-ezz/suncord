@@ -180,6 +180,11 @@ pub enum ModalSection {
       title: Option<String>,
       text:  String,
    },
+   Notice {
+      title: String,
+      text: String,
+      danger: bool,
+   },
    Code {
       title:     Option<String>,
       text:      String,
@@ -3046,6 +3051,30 @@ fn build_page_body(
             for line in text.lines() {
                if let Some(d) = plain_text_div(line, None, 13.5) {
                   block = gpui::push_div(block, d);
+               }
+            }
+            body = gpui::push_div(body, block);
+         },
+         ModalSection::Notice { title, text, danger } => {
+            let mut block = gpui::v_stack(8.0)?;
+            let danger_color = crate::mana_theme::sunbird_palette().danger;
+            gpui::style_div(&mut block, |s| {
+               s.length(s.at.size[0], gpui::W_FULL);
+               s.lengths(&s.at.padding, gpui::gpui_px(12.0));
+               s.lengths(&s.at.corner_radii, gpui::gpui_px(8.0));
+               if *danger {
+                  s.solid_background(crate::mana_theme::color_to_hsla(danger_color, Some(0.10)));
+                  s.lengths(&s.at.border_widths, gpui::gpui_px(1.0));
+                  s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(danger_color, Some(0.42)));
+               }
+            });
+            let title_color = danger.then(|| crate::mana_theme::color_to_argb(danger_color));
+            if let Some(heading) = plain_text_div(title, title_color, 14.0) {
+               block = gpui::push_div(block, heading);
+            }
+            for line in text.lines() {
+               if let Some(paragraph) = plain_text_div(line, None, 13.5) {
+                  block = gpui::push_div(block, paragraph);
                }
             }
             body = gpui::push_div(body, block);

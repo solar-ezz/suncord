@@ -17,7 +17,10 @@ use crate::settings::{
    ICON_PLUGIN,
    Press,
    Slot,
-   theme::template_props,
+   theme::{
+      Color,
+      template_props,
+   },
    tree::{
       Animate,
       Tree,
@@ -38,6 +41,11 @@ pub fn is_radius(key: Prop) -> bool {
 }
 
 pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
+   section_with_title(title, rows, None)
+}
+
+/// `section`, tinting the header when `title_color` is set.
+fn section_with_title(title: &str, rows: Vec<Tree>, title_color: Option<i64>) -> Tree {
    let layouts = templates();
    let mut section = Tree::from_template(&layouts.section);
    let mut group = Tree::from_template(&layouts.group);
@@ -52,6 +60,9 @@ pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
    if !title.is_empty() {
       let mut header = Tree::from_template(&layouts.header);
       header.set(Prop::TEXT, Some(text(title)));
+      if let Some(color) = title_color {
+         header.set(Prop::COLOR, Some(Value::I64(color)));
+      }
       section.kids.push(header);
    }
    section.kids.push(group);
@@ -123,6 +134,34 @@ pub fn value_row(label: &str, value: &str) -> Tree {
          value_node.set(Prop::TEXT, Some(text(value)));
       }
       row.kids.truncate(2);
+   }
+   root
+}
+
+/// A read-only notice: `title` heads the section and `value` wraps below,
+/// with both in the error tint when `danger`. Tinting the title keeps a notice
+/// that has no description distinct from a normal section heading.
+pub fn notice_section(title: &str, value: &str, danger: bool) -> Tree {
+   let color = danger.then(|| Color::Error.argb());
+   section_with_title(title, vec![notice_row(value, danger)], color)
+}
+
+/// A notice's body, with the error tint when `danger`.
+fn notice_row(value: &str, danger: bool) -> Tree {
+   let mut root = value_row("", value);
+   if let Some(node) = root
+      .kids
+      .first_mut()
+      .and_then(|row| row.kids.get_mut(1))
+      .and_then(|wrap| wrap.kids.get_mut(0))
+      .and_then(|inner| inner.kids.get_mut(0))
+   {
+      // The shared `valueRow` caps its text at one line; a notice is a
+      // paragraph that must wrap to its full length.
+      node.set(Prop::named("maxLines"), None);
+      if danger {
+         node.set(Prop::COLOR, Some(Value::I64(Color::Error.argb())));
+      }
    }
    root
 }
