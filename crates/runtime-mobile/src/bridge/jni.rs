@@ -306,8 +306,9 @@ unsafe fn enqueue_method(env: *mut JNIEnv, guest_host: jobject) -> Option<(jmeth
    }
 }
 
-/// The static `d(GuestHost, [B, Function0, <type>, int)` on `class`, found by
-/// its reflected text since the fourth argument's class name is obfuscated.
+/// The one static `(GuestHost, [B, Function0, <type>, int)` on `class`, found
+/// by its reflected text since its name and fourth argument's class are
+/// obfuscated. None when several match.
 ///
 /// # Safety
 ///
@@ -332,6 +333,7 @@ unsafe fn static_enqueue(env: *mut JNIEnv, class: jclass) -> Option<jmethodID> {
       if methods.is_null() || clear_exception(env) {
          return None;
       }
+      let mut found = Vec::new();
       for index in 0..jni!(env, GetArrayLength, methods) {
          let method = jni!(env, GetObjectArrayElement, methods, index);
          let method_class = jni!(env, GetObjectClass, method);
@@ -342,28 +344,38 @@ unsafe fn static_enqueue(env: *mut JNIEnv, class: jclass) -> Option<jmethodID> {
             c"toString".as_ptr(),
             signature!(() -> STRING).as_ptr()
          );
-         let text = (!to_string.is_null())
-            .then(|| read_string(env, jni!(env, CallObjectMethodA, method, to_string, ptr::null())))
-            .flatten();
+         let text = if to_string.is_null() {
+            None
+         } else {
+            let string = jni!(env, CallObjectMethodA, method, to_string, ptr::null());
+            let read = read_string(env, string);
+            jni!(env, DeleteLocalRef, string);
+            read
+         };
          jni!(env, DeleteLocalRef, method_class);
          if text.as_deref().is_some_and(is_static_enqueue) {
-            return Some(jni!(env, FromReflectedMethod, method)).filter(|id| !id.is_null());
+            found.push(jni!(env, FromReflectedMethod, method));
          }
          jni!(env, DeleteLocalRef, method);
       }
-      None
+      jni!(env, DeleteLocalRef, methods);
+      match found[..] {
+         [method] if !method.is_null() => Some(method),
+         _ => None,
+      }
    }
 }
 
-/// Whether a reflected method reads `static void ...GuestHost.d(...GuestHost,
-/// byte[], kotlin.jvm.functions.Function0, <type>, int)`.
+/// Whether a reflected method reads `static void ...GuestHost.<name>(...GuestHost,
+/// byte[], kotlin.jvm.functions.Function0, <type>, int)`. The name is obfuscated
+/// too (`d` on 358202, `e` on 358203).
 fn is_static_enqueue(text: &str) -> bool {
    let Some((head, params)) = text.strip_suffix(')').and_then(|text| text.split_once('(')) else {
       return false;
    };
    let params = params.split(',').collect::<Vec<_>>();
    head.contains(" static void ")
-      && head.ends_with(".GuestHost.d")
+      && head.rsplit_once('.').is_some_and(|(owner, _)| owner.ends_with(".GuestHost"))
       && matches!(
          params[..],
          [host, "byte[]", "kotlin.jvm.functions.Function0", _, "int"] if host.ends_with(".GuestHost")
