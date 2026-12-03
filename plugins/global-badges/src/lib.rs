@@ -463,9 +463,7 @@ impl Plugin for GlobalBadges {
             if !(200..300).contains(&status) {
                return None;
             }
-            let Some(mut data) = Value::parse(&text) else {
-               return None;
-            };
+            let mut data = Value::parse(&text)?;
             if data.kind() != sunbird::plugin::json::Kind::Object {
                return None;
             }
@@ -502,9 +500,7 @@ impl Plugin for GlobalBadges {
             let mut data = if no_badges {
                Value::parse("{}")?
             } else {
-               let Some(data) = Value::parse(&text) else {
-                  return None;
-               };
+               let data = Value::parse(&text)?;
                if data.kind() != sunbird::plugin::json::Kind::Object {
                   return None;
                }

@@ -229,7 +229,7 @@ async fn http_fetch(id: &VideoId) -> Result<Branding, String> {
       });
    }
    let text = String::from_utf8(response.body).map_err(|err| err.to_string())?;
-   Ok(Branding::parse(&text).ok_or_else(|| "unparseable branding".to_owned())?)
+   Branding::parse(&text).ok_or_else(|| "unparseable branding".to_owned())
 }
 
 async fn apply(embeds: &[Embed]) -> bool {

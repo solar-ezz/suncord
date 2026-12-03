@@ -1053,9 +1053,7 @@ impl Plugin for MessageLogger {
                return None;
             }
             let text = body.text()?;
-            let Some(list) = sunbird::plugin::json::Value::parse(&text) else {
-               return None;
-            };
+            let list = sunbird::plugin::json::Value::parse(&text)?;
             if list.kind() != sunbird::plugin::json::Kind::Array {
                return None;
             }

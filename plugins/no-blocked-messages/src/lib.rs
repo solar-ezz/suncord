@@ -278,9 +278,7 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Value]) -> Optio
       if !(200..300).contains(&response.status) {
          return None;
       }
-      let Some(more) = Value::parse(&response.body) else {
-         return None;
-      };
+      let more = Value::parse(&response.body)?;
       if more.kind() != sunbird::plugin::json::Kind::Array {
          return None;
       }
@@ -403,9 +401,7 @@ impl Plugin for NoBlockedMessages {
             return None;
          }
          let text = body.text()?;
-         let Some(data) = Value::parse(&text) else {
-            return None;
-         };
+         let data = Value::parse(&text)?;
          if data.kind() == sunbird::plugin::json::Kind::Array {
             STATE.with_borrow_mut(|state| state.replace_from_list(&data.items()));
          }
@@ -431,9 +427,7 @@ impl Plugin for NoBlockedMessages {
          return None;
       }
       let text = body.text()?;
-      let Some(list) = Value::parse(&text) else {
-         return None;
-      };
+      let list = Value::parse(&text)?;
       if list.kind() != sunbird::plugin::json::Kind::Array {
          return None;
       }

@@ -719,9 +719,7 @@ impl Plugin for PlatformIndicators {
          return None;
       }
       let text = body.text()?;
-      let Some(data) = Json::parse(&text) else {
-         return None;
-      };
+      let data = Json::parse(&text)?;
       if data.kind() != sunbird::plugin::json::Kind::Object {
          return None;
       }
