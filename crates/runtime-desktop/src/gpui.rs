@@ -285,6 +285,56 @@ const CURSOR_POINTING_HAND: u8 = 5;
 /// GPUI never reads or frees.
 static PRESS_VTBL: RcFnVtbl = RcFnVtbl::zst(element_press as *const c_void);
 
+/// Opens the profile of the member whose id rides in the press listener's data
+/// pointer, like [`PRESS_VTBL`] but without an action to look up.
+#[cfg(windows)]
+static PROFILE_VTBL: RcFnVtbl = RcFnVtbl::zst(profile_press as *const c_void);
+
+/// Opens `user`'s profile through Discord's own route for it. A second launch
+/// of this executable hands the URL to the running client and exits, which is
+/// the same path the `discord:` protocol registration uses.
+#[cfg(windows)]
+fn open_profile(user: u64) -> bool {
+   let Ok(exe) = std::env::current_exe() else {
+      return false;
+   };
+   let url = format!("discord://-/users/{user}");
+   std::thread::Builder::new()
+      .name("sunbird-profile".to_owned())
+      .spawn(move || {
+         match std::process::Command::new(&exe)
+            .arg("--url")
+            .arg("--")
+            .arg(&url)
+            .status()
+         {
+            Ok(status) if !status.success() => log::warn!("profile: exit {status}"),
+            Ok(_) => {},
+            Err(err) => log::warn!("profile: {err}"),
+         }
+      })
+      .is_ok()
+}
+
+#[cfg(windows)]
+unsafe fn profile_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         let user = data as u64;
+         if user >= crate::members::MIN_SNOWFLAKE {
+            let _ = open_profile(user);
+         }
+      }
+   });
+}
+
 pub const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
@@ -1819,6 +1869,16 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
 /// source that parses as a URL is fetched by GPUI's HTTP client, anything else
 /// is read through Discord's asset loader.
 pub fn image_any(source: &str, width: f32, height: f32) -> Option<RawAnyElement> {
+   image_any_rounded(source, width, height, 0.0)
+}
+
+/// [`image_any`] with `radius` rounded corners, for avatars.
+pub fn image_any_rounded(
+   source: &str,
+   width: f32,
+   height: f32,
+   radius: f32,
+) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -1843,6 +1903,9 @@ pub fn image_any(source: &str, width: f32, height: f32) -> Option<RawAnyElement>
       s.length(s.at.size[0], gpui_px(width));
       s.length(s.at.size[1], gpui_px(height));
       s.float(s.at.flex_shrink, 0.0);
+      if radius > 0.0 {
+         s.lengths(&s.at.corner_radii, gpui_px(radius));
+      }
    }
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    // SAFETY: moves the `Img` into a 32-byte `AnyElement`.
@@ -1907,6 +1970,16 @@ fn inline_row(b: &Builder, pieces: &[Piece], font_px: f32) -> RawDiv {
 
 /// [`inline_row`] with its text at `weight`.
 fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Option<f32>) -> RawDiv {
+   inline_row_sized(b, pieces, font_px, weight, font_px + 3.0)
+}
+
+fn inline_row_sized(
+   b: &Builder,
+   pieces: &[Piece],
+   font_px: f32,
+   weight: Option<f32>,
+   icon_px: f32,
+) -> RawDiv {
    let mut row = b.h_row(4.0, false);
    for piece in pieces {
       let hsla = piece.color.map_or_else(accessory_muted, argb_to_hsla);
@@ -1920,7 +1993,7 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
                b,
                svg,
                icon.path(),
-               gpui_px(font_px + 3.0),
+               gpui_px(icon_px),
                icon.color.map_or(hsla, argb_to_hsla),
             );
             b.push_any(&mut icons, &mut icon);
@@ -2016,6 +2089,112 @@ pub fn wrap_with_rows(
    }
    for pieces in rows {
       outer = b.push_div(outer, inline_row_weighted(&b, pieces, font_px, weight));
+   }
+   b.write_any(outer, sret);
+   true
+}
+
+/// One injected sidebar row: the pieces to draw, the avatar a call member row
+/// draws ahead of them, whether it breaks a category, and its height in pixels.
+pub struct RowRender {
+   pub pieces:   Vec<Piece>,
+   pub avatar:   Option<String>,
+   /// The member a press on this row opens, `None` for inert rows.
+   pub user:     Option<u64>,
+   pub category: bool,
+   pub height:   f32,
+}
+
+/// Adds inert rows around a native channel element. The viewport height is set separately.
+#[cfg(windows)]
+pub fn wrap_with_channel_rows(
+   sret: *mut RawAnyElement,
+   anchor: u64,
+   rows: &[RowRender],
+   before: usize,
+   anchor_height: f32,
+) -> bool {
+   let Some(sym) = SYMBOLS.get() else { return false };
+   if sym.div_push_any.is_none() || sym.str_into_any.is_none() || rows.is_empty() {
+      return false;
+   }
+   let b = Builder { sym };
+   let mut slot = b.raw_div();
+   b.style_div(&mut slot, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.min_size[1], gpui_px(anchor_height));
+   });
+   // SAFETY: takes ownership of the initialized element from its return slot.
+   let mut original = unsafe { ptr::read(sret) };
+   if !b.push_any(&mut slot, &mut original) {
+      // SAFETY: a failed push left the original available to restore.
+      unsafe { ptr::write(sret, original) };
+      return false;
+   }
+   let mut outer = b.v_stack(0.0);
+   b.style_div(&mut outer, |s| {
+      let extra_height = rows.iter().map(|row| row.height).sum::<f32>();
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.min_size[1], gpui_px(anchor_height + extra_height));
+   });
+   let palette = crate::mana_theme::sunbird_palette();
+   let hover = crate::mana_theme::color_to_hsla(palette.row_hover, None);
+   let mut slot = Some(slot);
+   for (index, row_render) in rows.iter().enumerate() {
+      if index == before && let Some(original) = slot.take() {
+         outer = b.push_div(outer, original);
+      }
+      // Match the sidebar icon slot independently of the label font.
+      let participant = row_render.avatar.is_some() || row_render.user.is_some();
+      let mut row = if participant {
+         let mut row = b.h_row(8.0, false);
+         if let Some(avatar) = &row_render.avatar
+            && let Some(mut image) = image_any_rounded(avatar, 24.0, 24.0, 12.0)
+         {
+            b.push_any(&mut row, &mut image);
+         }
+         let name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         b.push_div(row, name)
+      } else {
+         inline_row_sized(&b, &row_render.pieces, if row_render.category { 14.0 } else { 16.0 }, Some(600.0), 20.0)
+      };
+      b.style_div(&mut row, |s| {
+         s.length(s.at.size[0], W_FULL);
+         s.length(s.at.size[1], gpui_px(row_render.height));
+         s.length(
+            s.at.padding[3],
+            gpui_px(if participant {
+               24.0
+            } else if row_render.category {
+               6.0
+            } else {
+               7.0
+            }),
+         );
+         s.lengths(&s.at.corner_radii, gpui_px(6.0));
+         s.lengths(&s.at.gap, gpui_px(8.0));
+      });
+      if !row_render.category {
+         hover_background(&mut row, &format!("sunbird-channel-row-{anchor}-{index}"), hover);
+      }
+      if let Some(user) = row_render.user {
+         b.style_div(&mut row, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+         crate::modal::listen_mouse_down(&mut row, user as *mut u8, &PROFILE_VTBL);
+      }
+      let mut inset = b.v_stack(0.0);
+      b.style_div(&mut inset, |s| {
+         const JUSTIFY_CENTER: u8 = 4;
+         s.length(s.at.size[0], W_FULL);
+         s.length(s.at.size[1], gpui_px(row_render.height));
+         s.float(s.at.flex_shrink, 0.0);
+         s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(8.0));
+         s.set(s.at.justify_content, JUSTIFY_CENTER);
+      });
+      inset = b.push_div(inset, row);
+      outer = b.push_div(outer, inset);
+   }
+   if let Some(original) = slot {
+      outer = b.push_div(outer, original);
    }
    b.write_any(outer, sret);
    true
@@ -2943,6 +3122,11 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
                phoenix_runtime::press(&plugin, &key);
             })],
          }
+      },
+      Control::Notice { danger } => ModalSection::Notice {
+         title: setting.title.clone(),
+         text: setting.description.clone().unwrap_or_default(),
+         danger: *danger,
       },
       Control::Text(value) => {
          ModalSection::Field {

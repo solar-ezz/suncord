@@ -848,11 +848,36 @@ declare namespace Phoenix {
     guild_id?: string;
   }
 
+  /// The parts of a gateway voice state that plugins read.
+  interface GatewayVoiceState {
+    user_id: string;
+    channel_id: string | null;
+    guild_id?: string;
+    session_id?: string;
+  }
+
   /// The parts of a `GUILD_CREATE` guild that plugins read.
   interface GatewayGuild {
     id: string;
     emojis?: Emoji[];
     channels?: Channel[];
+    voice_states?: GatewayVoiceState[];
+  }
+
+  /// The parts of a gateway `VOICE_STATE_UPDATE_BATCH` that plugins read.
+  interface GatewayVoiceStateBatch {
+    guild_id?: string;
+    guild_ids?: string[];
+    voice_states?: GatewayVoiceState[];
+    states?: GatewayVoiceState[];
+    guilds?: GatewayGuild[];
+  }
+
+  /// The parts of a gateway `PASSIVE_UPDATE_V2` that plugins read.
+  interface PassiveUpdateV2 {
+    guild_id?: string;
+    updated_voice_states?: GatewayVoiceState[];
+    removed_voice_states?: string[];
   }
 
   interface GuildEmojisUpdate {
@@ -879,6 +904,12 @@ declare namespace Phoenix {
     v: number;
     user: CurrentUser;
     session_id: string;
+    guilds?: { id: string; voice_states?: GatewayVoiceState[] }[];
+  }
+
+  /// Ready supplemental, which carries the guild voice states a prioritized READY left out.
+  interface ReadySupplemental {
+    guilds?: { id: string; voice_states?: GatewayVoiceState[] }[];
   }
 
   /// Payload types for gateway events, keyed like `phoenix.gateway`.
@@ -890,8 +921,12 @@ declare namespace Phoenix {
     messageUpdate: GatewayMessage;
     messageDelete: MessageDelete;
     messageDeleteBulk: MessageDeleteBulk;
+    readySupplemental: ReadySupplemental;
     guildCreate: GatewayGuild;
     guildEmojisUpdate: GuildEmojisUpdate;
+    voiceStateUpdate: GatewayVoiceState;
+    voiceStateUpdateBatch: GatewayVoiceStateBatch;
+    passiveUpdateV2: PassiveUpdateV2;
   }
 
   /// Outgoing Voice State Update payload (gateway op 4).
@@ -993,7 +1028,10 @@ declare namespace Phoenix {
         onChange?(value: string[]): void;
       })
     | (SpecBase & { type: "number"; default?: number; onChange?(value: number): void })
-    | (SpecBase & { type: "button"; onPress(): void });
+    | (SpecBase & { type: "button"; onPress(): void })
+    /// Read-only text in the plugin's settings. A danger notice is visually emphasized on desktop
+    /// and mobile.
+    | (SpecBase & { type: "notice"; variant?: "danger" });
 
   /// The value a setting reads as. Buttons have none.
   type SettingValue<S> = S extends { type: "switch" }
@@ -1009,7 +1047,7 @@ declare namespace Phoenix {
         : never;
 
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "notice" } ? never : K]: SettingValue<S[K]>;
   } & {
     -readonly [K in keyof S as S[K] extends { type: "select" } ? K : never]: SettingValue<S[K]>;
   };
@@ -1523,10 +1561,31 @@ declare namespace Phoenix {
     onPress?(): void;
   }
 
+  type ChannelSidebarRowKind = "text" | "voice" | "stage" | "announcement" | "forum" | "media" | "category";
+
+  /// One injected sidebar row. A masked voice or stage channel carries its call members so they
+  /// draw under its `No Access` row, like the call's own members.
+  interface ChannelSidebarRow {
+    kind: ChannelSidebarRowKind;
+    participants?: { userId: string; name: string }[];
+  }
+
   /// Plugin UI next to Phoenix's own. Plugin callbacks run off the UI threads, so drawn results
   /// land a moment after the screen they belong to. Everything goes away when the plugin is
   /// turned off.
   interface Ui {
+    /// Replaces this plugin's read-only `No Access` rows on supported Windows builds, and does
+    /// nothing elsewhere. Rows share the channel list's scroll position and are scoped to a
+    /// rendered channel. Pass an empty array to remove the rows. A plugin unload removes its rows
+    /// automatically.
+    setChannelSidebarRows(anchors: {
+      channelId: string;
+      /// Used in order if the primary channel is absent from the native list.
+      fallbackChannelIds?: string[];
+      before?: ChannelSidebarRow[];
+      /// Rows anchored to a voice or stage channel go before its header to keep the native group together.
+      after?: ChannelSidebarRow[];
+    }[]): void;
     /// In the chat header, left of search. On Desktop Phoenix, in the channel toolbar after the
     /// member list button (where Discord shows one), with `label` as its tooltip and `icon` mapped
     /// to Mana's icon of that name (`res://ic_mana_panel_open` is `PanelOpen`); `tint` is ignored.

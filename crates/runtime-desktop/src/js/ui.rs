@@ -2328,6 +2328,10 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          add_user_panel(&ctx, &panel_owner, &panel)
       })?,
    )?;
+   #[cfg(windows)]
+   crate::channel_sidebar_rows::install_api(ctx, &ui, plugin)?;
+   #[cfg(not(windows))]
+   ui.set("setChannelSidebarRows", Function::new(ctx.clone(), || {}))?;
 
    let view_owner = plugin.to_owned();
    ui.set(
