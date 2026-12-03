@@ -2,11 +2,14 @@
 
 use std::collections::BTreeSet;
 
+use phoenix_hook::arm64::Insn;
+
 use crate::{
    Found,
    index::{
       Func,
       Index,
+      Native,
       Op,
       Reg,
    },
@@ -74,71 +77,85 @@ fn has_imms(func: Func<'_>, imms: &[u64]) -> bool {
 /// Within three calls of the `"Stream in HD resolution"` banner (past
 /// Windows' `__chkstk` probe), either the function calling one feature check
 /// for both stream features (build 2383 makes one call with `high_quality +
-/// 0x0D`), or the feature check called with the high one.
+/// 0x0D`), or the feature check called with the high one. macOS reaches the
+/// store through two more calls of the entity read wrappers.
 fn locate_hd(ix: &Index<'_>) -> Found<HdGate> {
    let banner = ix
       .literal(b"Stream in HD resolution")
       .one("HD stream banner")?;
    let mut near: BTreeSet<usize> = banner.calls().into_iter().take(3).collect();
-   for _ in 0..2 {
+   let imms = STREAM_FEATURES.map(u64::from);
+   let arg = ix.isa.arg(1).ok_or("no second argument register")?;
+   for depth in 1..=4 {
       let inner: Vec<usize> = near
          .iter()
          .flat_map(|&at| ix.func(at).map_or_default(|func| func.calls()))
          .collect();
       near.extend(inner);
-   }
-   let imms = STREAM_FEATURES.map(u64::from);
-   let arg = ix.isa.arg(1).ok_or("no second argument register")?;
-   let checks: Vec<usize> = near
-      .iter()
-      .copied()
-      .filter(|&at| {
-         ix.func(at).is_ok_and(|func| {
-            let calls = func.calls();
-            calls
-               .iter()
-               .any(|call| calls.iter().filter(|&other| other == call).count() >= 2)
-               && has_imms(func, &imms)
-               || offsets_feature(func, arg)
+      if depth < 2 {
+         continue;
+      }
+      let checks: Vec<usize> = near
+         .iter()
+         .copied()
+         .filter(|&at| {
+            ix.func(at).is_ok_and(|func| {
+               let calls = func.calls();
+               calls
+                  .iter()
+                  .any(|call| calls.iter().filter(|&other| other == call).count() >= 2)
+                  && has_imms(func, &imms)
+                  || offsets_feature(func, arg)
+            })
          })
-      })
-      .collect();
-   if !checks.is_empty() {
-      return crate::one("stream HD check", &checks).map(HdGate::Check);
-   }
-   let features: BTreeSet<usize> = near
-      .iter()
-      .filter_map(|&at| {
-         let mut high = false;
-         for step in ix.func(at).ok()?.steps() {
-            match step.op {
-               Op::Imm { reg, value } if reg == arg => high = value == imms[1],
-               Op::Call(target) if high => return Some(target),
-               Op::Call(_) => high = false,
-               _ => {},
+         .collect();
+      if !checks.is_empty() {
+         return crate::one("stream HD check", &checks).map(HdGate::Check);
+      }
+      let features: Vec<usize> = near
+         .iter()
+         .filter_map(|&at| {
+            let mut high = false;
+            for step in ix.func(at).ok()?.steps() {
+               match step.op {
+                  Op::Imm { reg, value } if reg == arg => high = value == imms[1],
+                  Op::Call(target) if high => return Some(target),
+                  Op::Call(_) => high = false,
+                  _ => {},
+               }
             }
-         }
-         None
-      })
-      .collect();
-   crate::one(
-      "stream feature check",
-      &features.into_iter().collect::<Vec<_>>(),
-   )
-   .map(HdGate::Feature)
+            None
+         })
+         .collect::<BTreeSet<_>>()
+         .into_iter()
+         .collect();
+      if !features.is_empty() {
+         return crate::one("stream feature check", &features).map(HdGate::Feature);
+      }
+   }
+   Err("stream feature check matched 0 times".into())
 }
 
 /// Whether `func` calls with `arg` set to a register plus the mid stream
-/// feature, which near the banner only `can_use_hd_stream` does.
+/// feature (arm64's `csinc` off a register holding it), which near the banner
+/// only `can_use_hd_stream` does.
 fn offsets_feature(func: Func<'_>, arg: Reg) -> bool {
    let mut feature = false;
+   let mut mid = None;
    for step in func.steps() {
-      match step.op {
-         Op::Offset { reg, offset, .. } if reg == arg => {
+      match (step.op, step.native) {
+         (Op::Offset { reg, offset, .. }, _) if reg == arg => {
             feature = offset == isize::from(STREAM_FEATURES[0]);
          },
-         Op::Call(_) if feature => return true,
-         Op::Call(_) => feature = false,
+         (Op::Imm { reg, value }, _) if value == u64::from(STREAM_FEATURES[0]) => mid = Some(reg),
+         (_, Native::Arm64(Insn::Other(word)))
+            if word & 0x7FE0_0C00 == 0x1A80_0400 && (word & 0x1F) as Reg == arg =>
+         {
+            let (rn, rm) = (((word >> 5) & 0x1F) as Reg, ((word >> 16) & 0x1F) as Reg);
+            feature = rn == rm && mid == Some(rn);
+         },
+         (Op::Call(_), _) if feature => return true,
+         (Op::Call(_), _) => feature = false,
          _ => {},
       }
    }
