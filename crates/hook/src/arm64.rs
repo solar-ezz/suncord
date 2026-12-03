@@ -86,6 +86,14 @@ pub enum Insn {
       rd:   Reg,
       cond: u8,
    },
+   /// `csinc rd, rn, rm, cond`: `rd = cond ? rn : rm + 1`.
+   Csinc {
+      rd:   Reg,
+      rn:   Reg,
+      rm:   Reg,
+      cond: u8,
+      wide: bool,
+   },
    Bl {
       target: usize,
    },
@@ -292,6 +300,15 @@ pub fn decode(word: u32, pc: usize) -> Insn {
             cond: (((word >> 12) & 0xF) ^ 1) as u8,
          }
       },
+      _ if word & 0x7FE0_0C00 == 0x1A80_0400 => {
+         Insn::Csinc {
+            rd,
+            rn,
+            rm: ((word >> 16) & 0x1F) as Reg,
+            cond: ((word >> 12) & 0xF) as u8,
+            wide,
+         }
+      },
       _ if word & 0xFC00_0000 == 0x9400_0000 => {
          Insn::Bl {
             target: rel(pc, word & 0x03FF_FFFF, 26),
@@ -448,6 +465,21 @@ fn format_insn(word: u32, pc: usize) -> String {
       Insn::MovN { rd, imm, wide } => format!("movn {}, #{imm:#x}", x(rd, wide)),
       Insn::MovReg { rd, rm, wide } => format!("mov {}, {}", x(rd, wide), x(rm, wide)),
       Insn::Cset { rd, cond } => format!("cset {}, {}", x(rd, false), cond_name(cond)),
+      Insn::Csinc {
+         rd,
+         rn,
+         rm,
+         cond,
+         wide,
+      } => {
+         format!(
+            "csinc {}, {}, {}, {}",
+            x(rd, wide),
+            x(rn, wide),
+            x(rm, wide),
+            cond_name(cond)
+         )
+      },
       Insn::Bl { target } => format!("bl {target:#x}"),
       Insn::B { target } => format!("b {target:#x}"),
       Insn::BCond { cond, target } => format!("b.{} {target:#x}", cond_name(cond)),

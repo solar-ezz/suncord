@@ -151,6 +151,7 @@ pub fn walk(isa: Isa, steps: &[Step], mut visit: impl FnMut(usize, &Step, &Regs)
          Op::Load {
             reg, base, offset, ..
          } => set(reg, of(base).loaded(offset)),
+         Op::LoadIndexed { reg, .. } => set(reg, Val::Unknown),
          Op::LoadPair {
             regs: [first, second],
             base,

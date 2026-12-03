@@ -148,10 +148,7 @@ fn offsets_feature(func: Func<'_>, arg: Reg) -> bool {
             feature = offset == isize::from(STREAM_FEATURES[0]);
          },
          (Op::Imm { reg, value }, _) if value == u64::from(STREAM_FEATURES[0]) => mid = Some(reg),
-         (_, Native::Arm64(Insn::Other(word)))
-            if word & 0x7FE0_0C00 == 0x1A80_0400 && (word & 0x1F) as Reg == arg =>
-         {
-            let (rn, rm) = (((word >> 5) & 0x1F) as Reg, ((word >> 16) & 0x1F) as Reg);
+         (_, Native::Arm64(Insn::Csinc { rd, rn, rm, .. })) if rd == arg => {
             feature = rn == rm && mid == Some(rn);
          },
          (Op::Call(_), _) if feature => return true,

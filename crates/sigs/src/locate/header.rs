@@ -702,6 +702,7 @@ fn reads(ix: &Index<'_>, step: &Step) -> u32 {
          base,
          ..
       } => bit(base) | bit(first) | bit(second),
+      Op::LoadIndexed { base, index, .. } => bit(base) | bit(index),
       Op::Cmp { reg, .. } => bit(reg),
       Op::Call(_) | Op::Jump(_) | Op::Branch(_) | Op::Addr { .. } | Op::Imm { .. } | Op::Ret => 0,
       Op::Global { .. } | Op::Other => u32::MAX,

@@ -165,6 +165,16 @@ pub enum Op {
       offset: isize,
       size:   u8,
    },
+   /// `reg = [base + index * scale + offset]`, `size` bytes, where the field
+   /// offset or array index sits in a register.
+   LoadIndexed {
+      reg:    Reg,
+      base:   Reg,
+      index:  Reg,
+      scale:  u8,
+      offset: isize,
+      size:   u8,
+   },
    /// `[base + offset] = value`, `size` bytes.
    Store {
       value:  Value,
@@ -461,12 +471,26 @@ fn x86(
                         }
                      },
                      (Some(reg), None, Some(base)) => {
-                        Op::Load {
-                           reg,
-                           base,
-                           offset,
-                           size: size(mem_size),
-                        }
+                        gpr(instruction.memory_index()).map_or_else(
+                           || {
+                              Op::Load {
+                                 reg,
+                                 base,
+                                 offset,
+                                 size: size(mem_size),
+                              }
+                           },
+                           |index| {
+                              Op::LoadIndexed {
+                                 reg,
+                                 base,
+                                 index,
+                                 scale: instruction.memory_index_scale() as u8,
+                                 offset,
+                                 size: size(mem_size),
+                              }
+                           },
+                        )
                      },
                      _ => Op::Other,
                   }
@@ -886,8 +910,8 @@ const fn arm64_writes(word: u32) -> u32 {
 
 /// The forms [`arm64::decode`] leaves as [`Insn::Other`] that track stack and
 /// field values: general register pairs, unscaled and indexed single loads and
-/// stores, and `sub` of an immediate. Each comes with the base register an
-/// indexed form moves.
+/// stores, register-offset loads, and `sub` of an immediate. Each comes with
+/// the base register an indexed form moves.
 #[allow(
    clippy::cast_possible_truncation,
    clippy::cast_possible_wrap,
@@ -957,6 +981,20 @@ fn arm64_other(word: u32) -> (Op, Option<(Reg, isize)>) {
          }
       };
       return (op, (mode != 0).then_some((rn, imm)));
+   }
+   // `ldr rt, [rn, rm{, extend {#amount}}]`: size 111 0 00 opc 1 Rm option S
+   // 10 Rn Rt, S scaling the index by the access size.
+   if word & 0x3F20_0C00 == 0x3820_0800 && opc != 0 && !prefetch {
+      let size = 1u8 << scale;
+      let op = Op::LoadIndexed {
+         reg: rt,
+         base: rn,
+         index: ((word >> 16) & 0x1F) as Reg,
+         scale: if word & 0x1000 != 0 { size } else { 1 },
+         offset: 0,
+         size,
+      };
+      return (op, None);
    }
    // `sub rd, rn, #imm{, lsl #12}`.
    if word & 0x7F80_0000 == 0x5100_0000 {
