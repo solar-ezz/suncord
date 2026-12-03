@@ -481,11 +481,9 @@ fn compute(
 
 fn timeout(granted: &mut Granted) {
    granted.value &= (1 << VIEW_CHANNEL) | (1 << READ_MESSAGE_HISTORY);
-   for bit in granted.source.keys().copied().collect::<Vec<_>>() {
-      if granted.value & (1 << bit) == 0 {
-         granted.source.remove(&bit);
-      }
-   }
+   granted
+      .source
+      .retain(|bit, _| granted.value & (1 << bit) != 0);
 }
 
 struct Section {
