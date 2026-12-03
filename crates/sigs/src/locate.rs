@@ -1341,7 +1341,8 @@ pub const RETURN_FALSE: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD
 /// `push_access` asks it and drops every message alert while it is true. In
 /// a frame it runs `ldr r, [x0]; add x0, r, #state; bl read; ldrb f, [x0,
 /// #flag]; mov o, #1; bic w0, o, f; ret`. Linux outlines the `add` and a `b
-/// read` into a stub reached through a veneer.
+/// read` into a stub reached through a veneer, and macOS from build 2498
+/// outlines the `ldr` with them, where the read no longer calls it.
 pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    const OPEN: usize = 3;
    const MOST: usize = 0x40;
@@ -1351,17 +1352,45 @@ pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    {
       return Ok(first);
    }
-   // `ldr r, [x0]` in the frame's first instructions keeps the scan short.
-   let loads_this =
-      |step: &Step| matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == this);
-   ix.heads(OPEN, |head| head.iter().any(loads_this))
+   // `ldr r, [x0]`, or the call of the stub holding it, in the frame's
+   // first instructions keeps the scan short.
+   let opens = |step: &Step| {
+      matches!(step.op, Op::Call(_))
+         || matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == this)
+   };
+   ix.heads(OPEN, |head| head.iter().any(opens))
       .filter(|func| func.size() <= MOST && enforced_shape(ix, &func.steps(), this))
       .one("client_access::enforced")
 }
 
 /// Whether `steps` answer the inverse of a flag of the state `this` leads to.
 fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
-   steps.iter().enumerate().any(|(at, load)| {
+   // Most candidates have no `bic`, so they skip the stub decodes below.
+   if !steps
+      .iter()
+      .any(|step| matches!(step.native, Native::Arm64(Insn::Bic { .. })))
+   {
+      return false;
+   }
+   let loads_state = |step: &Step| {
+      matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == this)
+   };
+   let offsets = |step: &Step, state: Reg| {
+      matches!(step.op, Op::Offset { reg, base, .. } if reg == this && base == state)
+   };
+   // The stub holding `ldr r, [x0]; add x0, r, #state; b read`.
+   let outlined_load = |stub: usize| {
+      matches!(
+         ix.outlined(stub, 3).as_deref(),
+         Some([load, add, Step { op: Op::Jump(_), .. }])
+            if loads_state(load)
+               && matches!(load.op, Op::Load { reg: state, .. } if offsets(add, state))
+      )
+   };
+   steps.iter().enumerate().any(|(at, call)| {
+      matches!(call.op, Op::Call(stub) if outlined_load(stub))
+         && inverts_flag(&steps[at + 1..], this)
+   }) || steps.iter().enumerate().any(|(at, load)| {
       let Op::Load {
          reg: state,
          base,
@@ -1371,45 +1400,47 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
       else {
          return false;
       };
-      let offsets = |step: &Step| {
-         matches!(step.op, Op::Offset { reg, base, .. } if reg == this && base == state)
-      };
       let outlined = |stub: usize| {
          matches!(
             ix.outlined(stub, 2).as_deref(),
-            Some([add, Step { op: Op::Jump(_), .. }]) if offsets(add)
+            Some([add, Step { op: Op::Jump(_), .. }]) if offsets(add, state)
          )
       };
       let rest = match &steps[at + 1..] {
-         [add, Step { op: Op::Call(_), .. }, rest @ ..] if offsets(add) => rest,
+         [add, Step { op: Op::Call(_), .. }, rest @ ..] if offsets(add, state) => rest,
          [Step { op: Op::Call(stub), .. }, rest @ ..] if outlined(*stub) => rest,
          _ => return false,
       };
-      // The frame's `ldp` and the `ret` follow the `bic`.
-      let [flag, one, bic, tail @ ..] = rest else {
-         return false;
-      };
-      let (
-         Op::Load {
-            reg: flag,
-            base: from,
-            size: 1,
-            ..
-         },
-         Op::Imm { reg: one, value: 1 },
-      ) = (flag.op, one.op)
-      else {
-         return false;
-      };
-      base == this
-         && from == this
-         && matches!(
-            bic.native,
-            Native::Arm64(Insn::Bic { rd, rn, rm, wide: false })
-               if rd == this && rn == one && rm == flag
-         )
-         && tail.iter().take(2).any(|step| step.op == Op::Ret)
+      base == this && inverts_flag(rest, this)
    })
+}
+
+/// Whether `rest` opens with `ldrb f, [x0, #flag]; mov o, #1; bic w0, o, f`
+/// and returns.
+fn inverts_flag(rest: &[Step], this: Reg) -> bool {
+   // The frame's `ldp` and the `ret` follow the `bic`.
+   let [flag, one, bic, tail @ ..] = rest else {
+      return false;
+   };
+   let (
+      Op::Load {
+         reg: flag,
+         base: from,
+         size: 1,
+         ..
+      },
+      Op::Imm { reg: one, value: 1 },
+   ) = (flag.op, one.op)
+   else {
+      return false;
+   };
+   from == this
+      && matches!(
+         bic.native,
+         Native::Arm64(Insn::Bic { rd, rn, rm, wide: false })
+            if rd == this && rn == one && rm == flag
+      )
+      && tail.iter().take(2).any(|step| step.op == Op::Ret)
 }
 
 /// Where the runtime makes the `surfaces` notification provider decline.
