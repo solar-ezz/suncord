@@ -1,0 +1,153 @@
+package sunbird:plugin@0.1.0;
+
+/// Needs the `hooks` grant. The live view tree on phones, raw host module calls, outgoing gateway
+/// frames, and `phoenix.ui.patchView` on Desktop. Placement through `ui.mount` and
+/// `ui.decorate` stays in `ui`; this is the introspection and prop-level side.
+interface hooks {
+   use gateway.{gateway-error};
+   use ui.{rendered, ui-error};
+
+   enum node-match-kind { exact, prefix }
+
+   /// Matches a Phoenix node's accessibility id, like `message.content:123`.
+   record node-match {
+      kind: node-match-kind,
+      value: string,
+   }
+
+   record node-info {
+      id: s32,
+      /// Phoenix's `ViewKind`, when Remote Debug Shell is enabled.
+      kind: option<string>,
+      accessibility-id: option<string>,
+      parent: option<s32>,
+      children: list<s32>,
+      sheet: option<s32>,
+      enclosing-list: option<s32>,
+      on: list<string>,
+   }
+
+   /// Which node a prop patch targets when a matching node mounts.
+   enum prop-patch-target {
+      /// The matching node itself.
+      node,
+      /// Its enclosing sheet and the wrapper created around it.
+      sheet,
+      /// Its enclosing virtualized list.
+      enclosing-list,
+   }
+
+   /// Where a raw subtree goes inside its parent.
+   variant mount-before {
+      start,
+      end,
+      /// Before the sibling with this id.
+      before(s32),
+   }
+
+   /// One node of a raw subtree. `children` indexes the `nodes` list `mount` takes, and `press`
+   /// receives `press` in `ui-handler`.
+   record mount-node {
+      /// A Phoenix `ViewKind`, like `view`, `text`, `image`, `banner` or `sheet`.
+      kind: string,
+      /// A JSON object of Phoenix props.
+      props: string,
+      children: list<u32>,
+      press: option<u32>,
+   }
+
+   record view-event {
+      node: s32,
+      event: string,
+      /// The event's payload as JSON.
+      payload: string,
+      accessibility-id: option<string>,
+      message-id: option<string>,
+      channel-id: option<string>,
+      current-user-id: option<string>,
+      /// The message as Phoenix cached it, as JSON.
+      message: option<string>,
+   }
+
+   record view-patch {
+      before: option<rendered>,
+      after: option<rendered>,
+      hidden: bool,
+   }
+
+   /// What an outgoing gateway hook does with the frame's `d`.
+   variant send-verdict {
+      keep,
+      /// The new `d`, as JSON.
+      replace(string),
+      drop,
+   }
+
+   /// Dropping it stops the watcher.
+   resource subscription;
+   /// Dropping it stops the outgoing gateway hook.
+   resource send-hook;
+   /// `update` redraws the rows around the view.
+   resource view-patch-handle {
+      update: func(patch: view-patch);
+   }
+
+   /// Asks `hooks-handler.on-node` for each node created whose accessibility id matches `match`.
+   /// Phones only.
+   watch-nodes: func(tag: u32, match: node-match) -> result<subscription, ui-error>;
+   /// Asks `hooks-handler.on-view-event` for `event` on any node. With `intercept`, a handler
+   /// answers `true` to keep the event from Phoenix. Phones send every view event; Desktop sends
+   /// `rowDoubleTap`. A name the running build does not know never fires.
+   watch-events: func(tag: u32, event: string, intercept: bool) -> result<subscription, ui-error>;
+   /// Live node ids matching `match`. Phones only.
+   find: func(match: node-match) -> list<s32>;
+   /// The first live node at or under `root` matching `match`. Phones only.
+   find-down: func(root: s32, match: node-match, max-depth: u32) -> option<s32>;
+   /// A live node's snapshot. Phones only.
+   node: func(id: s32) -> option<node-info>;
+   /// The live root view's id, or `none` before Phoenix drew one. Phones only.
+   root: func() -> option<s32>;
+   /// Patches props on each node matching `match` as it mounts, inside the UI batch rewriter, so
+   /// no frame waits on the plugin. `props` is a JSON object; `add-on` appends event names to
+   /// `on`. Phones only.
+   patch-props: func(
+      match: node-match,
+      props: string,
+      add-on: list<string>,
+      target: prop-patch-target,
+      once: bool,
+      timeout-ms: option<u32>,
+   ) -> result<subscription, ui-error>;
+   /// Sends a raw `Op::Update` with `props`, a JSON object, to `id`. Phones only.
+   update: func(id: s32, props: string) -> result<_, ui-error>;
+   /// Injects a raw view event to Phoenix's own guest, like `press` or `rowLongPress`.
+   /// `payload` is a JSON object. Phones only.
+   dispatch: func(id: s32, event: string, payload: string) -> bool;
+   /// Mounts `root` from `nodes` onto `parent` (or the root view with `none`). Dropping the
+   /// result unmounts and deletes every node in the subtree. Phones only.
+   mount: func(
+      parent: option<s32>,
+      before: mount-before,
+      nodes: list<mount-node>,
+      root: u32,
+   ) -> result<subscription, ui-error>;
+   /// Draws `patch.before` above and `patch.after` below a view Discord renders, found by its
+   /// Rust type name, and hides it with `patch.hidden`. Desktop Phoenix on x86-64 only.
+   patch-view: func(name: string, patch: view-patch) -> result<view-patch-handle, ui-error>;
+   /// Invokes a native Phoenix host module method by its `hh.jb` numeric ids. `args` is a JSON
+   /// object whose keys are numeric `hh.jb` field ids or Phoenix prop names. Phones only.
+   invoke-host: func(module: u16, method: u16, args: string, body: option<string>) -> bool;
+   /// Runs `hooks-handler.on-send` for each outgoing gateway frame with opcode `op`, before it
+   /// reaches Discord. Desktop only. Identify (2) and Resume (6) carry the session credential and
+   /// are `refused`.
+   hook-send: func(tag: u32, op: s32) -> result<send-hook, gateway-error>;
+}
+
+interface hooks-handler {
+   use hooks.{node-info, send-verdict, view-event};
+
+   on-node: async func(tag: u32, node: node-info);
+   on-view-event: func(tag: u32, event: view-event) -> bool;
+   /// `payload` is the frame's `d` as JSON.
+   on-send: func(tag: u32, op: s32, payload: string) -> send-verdict;
+}

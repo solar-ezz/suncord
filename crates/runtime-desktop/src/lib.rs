@@ -102,11 +102,13 @@ use phoenix_runtime::{
    Picker,
    Platform,
    Plugin,
+   Rendered,
    ShortcutSpec,
    Started,
    ThemeInfo,
    Tweak,
    UiRefusal,
+   ViewPatchSpec,
    WasmAction,
    WasmDecorator,
    WasmTab,
@@ -657,6 +659,23 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
    }
 }
 
+fn view_spec(patch: &ViewPatchSpec) -> crate::views::Spec {
+   let pieces = |rendered: Option<&Rendered>| {
+      rendered.map_or_else(Vec::new, |rendered| {
+         rendered
+            .pieces
+            .iter()
+            .map(crate::accessories::RenderedAccessory::piece_of)
+            .collect()
+      })
+   };
+   crate::views::Spec {
+      before: pieces(patch.before.as_ref()),
+      after:  pieces(patch.after.as_ref()),
+      hidden: patch.hidden,
+   }
+}
+
 impl Platform for Desktop {
    fn send(&self, request: &Request) -> Result<Response, FetchError> {
       fetch::send(request)
@@ -926,6 +945,41 @@ impl Platform for Desktop {
          Picker::Emoji => emoji::unlock_wasm(on),
          Picker::Sticker => sticker::set_wasm(on),
       }
+   }
+
+   fn add_view_patch(
+      &self,
+      plugin: &str,
+      name: &str,
+      patch: &ViewPatchSpec,
+   ) -> Result<u64, UiRefusal> {
+      crate::views::add(plugin, name, view_spec(patch))
+         .map_err(|_| UiRefusal::NotFoundInThisBuild)
+   }
+
+   fn update_view_patch(&self, id: u64, patch: &ViewPatchSpec) {
+      crate::views::update(id, view_spec(patch));
+   }
+
+   fn remove_view_patch(&self, id: u64) {
+      // views::remove reads the plugin only when no id is given.
+      crate::views::remove(Some(id), "");
+   }
+
+   fn is_latest_tooltip(&self, id: u64) -> bool {
+      crate::server_tooltip::is_latest(id)
+   }
+
+   fn quick_css(&self) -> String {
+      crate::mana_theme::quick_css()
+   }
+
+   fn themes_supported(&self) -> bool {
+      crate::gpui_theme::is_supported()
+   }
+
+   fn fonts_supported(&self) -> bool {
+      crate::gpui_font::is_supported()
    }
 
    fn here(&self) -> Here {

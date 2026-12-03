@@ -2111,6 +2111,15 @@ fn on_event<'js>(
 /// Runs the `rowDoubleTap` handlers for a double click on `message_id`, and
 /// returns the message menu item one pressed with `ev.press`.
 pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
+   if phoenix_runtime::wasm::hooks::event_watch("rowDoubleTap").0 {
+      let _ = phoenix_runtime::wasm::hooks::view_event(&phoenix_runtime::ViewEventInfo {
+         node:       0,
+         event:      "rowDoubleTap".to_owned(),
+         payload:    "{}".to_owned(),
+         message_id: Some(message_id.to_string()),
+         ..phoenix_runtime::ViewEventInfo::default()
+      });
+   }
    engine.with(|ctx| {
       let handlers = ctx
          .userdata::<Desktop<'_>>()?

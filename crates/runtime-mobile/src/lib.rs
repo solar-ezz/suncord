@@ -38,6 +38,7 @@ use std::{
       Path,
       PathBuf,
    },
+   str::FromStr,
 };
 
 use phoenix_hook::image::Image;
@@ -52,9 +53,15 @@ use phoenix_runtime::{
    Error,
    Here,
    Holding,
+   MountBefore,
+   MountNodeSpec,
    MountSlot,
+   NodeInfo,
+   NodeMatch,
    Notice,
    PageSpec,
+   PatchTarget,
+   PropPatchSpec,
    Platform,
    Plugin,
    Started,
@@ -499,6 +506,150 @@ impl Platform for Mobile {
 
    fn close_page(&self, id: u64) {
       patches::tree::close(id);
+   }
+
+   fn find(&self, matched: &NodeMatch) -> Vec<i32> {
+      patches::nodes::find_nodes(&matched.clone().into())
+   }
+
+   fn find_down(&self, root: i32, matched: &NodeMatch, max_depth: usize) -> Option<i32> {
+      patches::nodes::find_down(root, &matched.clone().into(), max_depth)
+   }
+
+   fn node(&self, id: i32) -> Option<NodeInfo> {
+      patches::nodes::node_info(id).map(Into::into)
+   }
+
+   fn root(&self) -> Option<i32> {
+      patches::root_id()
+   }
+
+   fn patch_props(&self, plugin: &str, spec: &PropPatchSpec) -> Result<u64, UiRefusal> {
+      let props = crate::js::wire::json_to_props(
+         &serde_json::from_str(&spec.props).map_err(|_| UiRefusal::Failed)?,
+      )
+      .map_err(|_| UiRefusal::Failed)?;
+      let target = match spec.target {
+         PatchTarget::Node => patches::props::PatchTarget::Node,
+         PatchTarget::Sheet => patches::props::PatchTarget::Sheet,
+         PatchTarget::List => patches::props::PatchTarget::List,
+      };
+      Ok(patches::props::add_prop_patch(
+         plugin.to_owned(),
+         spec.matcher.clone().into(),
+         target,
+         props,
+         spec.add_on.clone(),
+         spec.once,
+         spec.timeout_ms
+            .map(|ms| std::time::Duration::from_millis(u64::from(ms))),
+      ))
+   }
+
+   fn remove_prop_patch(&self, id: u64) {
+      patches::props::remove_prop_patch(id);
+   }
+
+   fn update_node(&self, id: i32, props: &str) -> Result<(), UiRefusal> {
+      let props = crate::js::wire::json_to_props(
+         &serde_json::from_str(props).map_err(|_| UiRefusal::Failed)?,
+      )
+      .map_err(|_| UiRefusal::Failed)?;
+      patches::nodes::update_node(id, props);
+      Ok(())
+   }
+
+   fn dispatch_view(&self, id: i32, event: &str, payload: &str) -> bool {
+      let Ok(event) = phoenix_ui_mobile::Prop::from_str(event) else {
+         return false;
+      };
+      let Some(payload) = serde_json::from_str(payload).ok() else {
+         return false;
+      };
+      let Ok(payload) = crate::js::wire::json_to_wire(&payload) else {
+         return false;
+      };
+      patches::events::dispatch_event(id, event.key(), &payload)
+   }
+
+   fn mount_raw(
+      &self,
+      id: u64,
+      parent: Option<i32>,
+      before: MountBefore,
+      node: &MountNodeSpec,
+   ) -> Result<(), UiRefusal> {
+      fn spec(node: &MountNodeSpec) -> Result<patches::mount::MountNode, UiRefusal> {
+         let mut props = crate::js::wire::json_to_props(
+            &serde_json::from_str(&node.props).map_err(|_| UiRefusal::Failed)?,
+         )
+         .map_err(|_| UiRefusal::Failed)?;
+         if node.press.is_some() {
+            let mut on = props
+               .iter()
+               .find(|(key, _)| *key == phoenix_ui_mobile::Prop::ON)
+               .and_then(|(_, value)| match value {
+                  phoenix_wire::Value::Arr(items) => Some(items.clone()),
+                  _ => None,
+               })
+               .unwrap_or_default();
+            if !on.iter().any(|item| item.as_str() == Some("press")) {
+               on.push(phoenix_wire::Value::Str("press".to_owned()));
+               phoenix_ui_mobile::set_prop(
+                  &mut props,
+                  phoenix_ui_mobile::Prop::ON,
+                  Some(phoenix_wire::Value::Arr(on)),
+               );
+            }
+         }
+         Ok(patches::mount::MountNode {
+            kind: node.kind.clone().into(),
+            props,
+            kids: node
+               .children
+               .iter()
+               .map(spec)
+               .collect::<Result<_, _>>()?,
+            on_press: node.press,
+            on_dismiss: None,
+         })
+      }
+      let id = u32::try_from(id).map_err(|_| UiRefusal::Failed)?;
+      let before = match before {
+         MountBefore::Start => patches::mount::MountBefore::Start,
+         MountBefore::End => patches::mount::MountBefore::End,
+         MountBefore::Before(node) => patches::mount::MountBefore::Node(node),
+      };
+      patches::mount::mount(id, parent, before, spec(node)?);
+      Ok(())
+   }
+
+   fn unmount_raw(&self, id: u64) {
+      if let Ok(id) = u32::try_from(id) {
+         patches::mount::unmount(id);
+      }
+   }
+
+   fn invoke_host(
+      &self,
+      module: u16,
+      method: u16,
+      args: &str,
+      body: Option<&str>,
+   ) -> bool {
+      let Some(args) = serde_json::from_str(args).ok() else {
+         return false;
+      };
+      let Ok(args) = crate::js::wire::json_to_wire(&args) else {
+         return false;
+      };
+      let call = phoenix_wire::HostCall {
+         module,
+         method,
+         args,
+         body: body.map_or_else(Vec::new, |body| body.as_bytes().to_vec()),
+      };
+      crate::bridge::invoke(&call.encode())
    }
 
    fn choose(

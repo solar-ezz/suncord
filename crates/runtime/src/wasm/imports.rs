@@ -607,6 +607,16 @@ impl rewrite::Host for Guest {
       Ok(())
    }
 
+   fn dispatch(&mut self, event: String, json: String) -> Result<bool, gateway::GatewayError> {
+      let id = crate::gateway::event(&event).ok_or(gateway::GatewayError::NotInThisBuild)?;
+      serde_json::from_str::<Json>(&json).map_err(|_| gateway::GatewayError::BadJson)?;
+      let links = Links::scan(&json);
+      if self.plugin.permissions.foreign(&links, |_| false).is_some() {
+         return Err(gateway::GatewayError::Refused);
+      }
+      crate::gateway::dispatch(id, &json).ok_or(gateway::GatewayError::TooLate)
+   }
+
    fn enqueue_update(&mut self, message: Resource<Entity>) -> Result<(), gateway::GatewayError> {
       let json = self
          .table
@@ -957,6 +967,31 @@ impl Drop for SendHook {
 }
 
 impl messages::Host for Guest {
+   fn add_local(&mut self, message: messages::Local) -> Option<u64> {
+      let channel = message.channel.to_string();
+      let author = message.author.as_deref().unwrap_or("Phoenix");
+      let guild = message.guild.map(|guild| guild.to_string());
+      let embeds = message.embeds.unwrap_or_else(|| "[]".to_owned());
+      let embeds = serde_json::from_str::<Box<serde_json::value::RawValue>>(&embeds).ok()?;
+      let id = crate::local::add(&channel, &message.content, &crate::local::Options {
+         author,
+         guild_id: guild.as_deref(),
+         embeds: &embeds,
+      })?;
+      id.parse().ok()
+   }
+
+   fn update_local(&mut self, message: String) -> bool {
+      if serde_json::from_str::<Json>(&message).is_err() {
+         return false;
+      }
+      crate::local::update(message)
+   }
+
+   fn delete_local(&mut self, channel: u64, id: u64) -> bool {
+      crate::local::delete(&channel.to_string(), &id.to_string())
+   }
+
    fn hook_send(&mut self, tag: u32) -> wasmtime::Result<Resource<SendHook>> {
       let id = next_id();
       lock(&SENDS).push(Outgoing {

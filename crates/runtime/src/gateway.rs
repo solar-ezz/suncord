@@ -1,4 +1,5 @@
 use std::{
+   borrow::Cow,
    cell::Cell,
    ffi::c_void,
    panic::{
@@ -182,23 +183,51 @@ struct FrameOp {
 
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
-   if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
+   if IN_JS.get() {
       return SendAction::Pass;
    }
    let Ok(FrameOp { op }) = serde_json::from_str::<FrameOp>(frame_json) else {
       return SendAction::Pass;
    };
-   let matched = matching_send_hooks(op);
-   if matched.is_empty() {
+   let wasm = crate::wasm::hooks::watches_send(op);
+   if !wasm && SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 {
       return SendAction::Pass;
    }
-   let Some(state) = STATE.get() else {
+   let matched = matching_send_hooks(op);
+   if !wasm && matched.is_empty() {
       return SendAction::Pass;
+   }
+   let mut frame = Cow::Borrowed(frame_json);
+   let mut changed = false;
+   if wasm {
+      IN_JS.set(true);
+      let action = crate::wasm::hooks::send_action(op, &frame);
+      IN_JS.set(false);
+      match action {
+         SendAction::Pass => {},
+         SendAction::Drop => return SendAction::Drop,
+         SendAction::Replace(next) => {
+            frame = Cow::Owned(next);
+            changed = true;
+         },
+      }
+   }
+   let outcome = if matched.is_empty() {
+      None
+   } else {
+      STATE.get().map(|state| {
+         run_js(state, |engine| {
+            Ok(engine.intercept_gateway_send(&matched, op, frame.as_ref()))
+         })
+      })
    };
-   run_js(state, |engine| {
-      Ok(engine.intercept_gateway_send(&matched, op, frame_json))
-   })
-   .unwrap_or(SendAction::Pass)
+   match outcome {
+      Some(Some(SendAction::Pass) | None) | None if changed => {
+         SendAction::Replace(frame.into_owned())
+      },
+      Some(Some(action)) => action,
+      _ => SendAction::Pass,
+   }
 }
 
 thread_local! {

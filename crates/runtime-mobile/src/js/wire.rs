@@ -102,6 +102,91 @@ pub fn parse_props<'js>(
    Ok(out)
 }
 
+/// A parsed JSON value as Phoenix's tagged wire value. Object keys are numeric
+/// hh.jb ids or prop names.
+pub fn json_to_wire(value: &serde_json::Value) -> Result<phoenix_wire::Value, String> {
+   Ok(match value {
+      serde_json::Value::Null => phoenix_wire::Value::Null,
+      serde_json::Value::Bool(flag) => phoenix_wire::Value::Bool(*flag),
+      serde_json::Value::Number(number) => {
+         number.as_i64().map_or_else(
+            || {
+               number
+                  .as_f64()
+                  .map_or(phoenix_wire::Value::Null, phoenix_wire::Value::F64)
+            },
+            |int| {
+               i32::try_from(int).map_or(phoenix_wire::Value::I64(int), phoenix_wire::Value::I32)
+            },
+         )
+      },
+      serde_json::Value::String(text) => phoenix_wire::Value::Str(text.clone()),
+      serde_json::Value::Array(items) => {
+         phoenix_wire::Value::Arr(items.iter().map(json_to_wire).collect::<Result<_, _>>()?)
+      },
+      serde_json::Value::Object(fields) => {
+         let mut out = Vec::with_capacity(fields.len());
+         for (name, value) in fields {
+            let key = if let Ok(num) = name.parse::<u16>() {
+               phoenix_wire::Key::new(num)
+            } else {
+               phoenix_ui_mobile::Prop::from_str(name)
+                  .map(phoenix_ui_mobile::Prop::key)
+                  .map_err(|_| format!("unknown Phoenix field key {name:?}"))?
+            };
+            out.push((key, json_to_wire(value)?));
+         }
+         phoenix_wire::Value::Obj(out)
+      },
+   })
+}
+
+/// A JSON object of Phoenix props, with rects and float props read as the JS
+/// API reads them.
+pub fn json_to_props(value: &serde_json::Value) -> Result<phoenix_ui_mobile::Props, String> {
+   let serde_json::Value::Object(fields) = value else {
+      return Err("props must be a JSON object".to_owned());
+   };
+   let mut out = Vec::with_capacity(fields.len());
+   for (name, value) in fields {
+      let prop = phoenix_ui_mobile::Prop::from_str(name)
+         .map_err(|_| format!("unknown Phoenix prop {name:?}"))?;
+      let wire = if is_rect_prop(name)
+         && let Some(rect) = json_rect(value)
+      {
+         rect
+      } else if is_float_prop(name)
+         && let Some(num) = value.as_f64()
+      {
+         phoenix_wire::Value::F64(num)
+      } else {
+         json_to_wire(value)?
+      };
+      out.push((prop, wire));
+   }
+   Ok(out)
+}
+
+fn json_rect(value: &serde_json::Value) -> Option<phoenix_wire::Value> {
+   if let Some(num) = value.as_f64() {
+      #[expect(clippy::cast_possible_truncation, reason = "Phoenix rects hold f32")]
+      let num = num as f32;
+      return Some(phoenix_wire::Value::Rect([num; 4]));
+   }
+   let items = value.as_array()?;
+   if items.len() != 4 {
+      return None;
+   }
+   let mut out = [0.0f32; 4];
+   for (slot, item) in out.iter_mut().zip(items) {
+      #[expect(clippy::cast_possible_truncation, reason = "Phoenix rects hold f32")]
+      {
+         *slot = item.as_f64()? as f32;
+      }
+   }
+   Some(phoenix_wire::Value::Rect(out))
+}
+
 pub fn js_to_wire<'js>(
    ctx: &Ctx<'js>,
    value: &Value<'js>,

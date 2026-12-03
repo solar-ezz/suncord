@@ -18,6 +18,7 @@ mod bindings;
 pub mod decorations;
 pub mod endpoint;
 pub mod entities;
+pub mod hooks;
 pub mod imports;
 pub mod json;
 pub mod pages;
@@ -144,7 +145,7 @@ pub struct Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 21] = [
+const GRANTED: [(&str, Option<Permission>); 22] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -164,6 +165,7 @@ const GRANTED: [(&str, Option<Permission>); 21] = [
    ("discord-write", Some(Permission::DiscordWrite)),
    ("http", Some(Permission::Http)),
    ("messages", Some(Permission::Messages)),
+   ("hooks", Some(Permission::Hooks)),
    ("lifecycle", None),
    ("settings-handler", None),
 ];
@@ -210,6 +212,7 @@ pub struct Exports {
    discord:       Option<handlers::discord_handler::Guest>,
    discord_write: Option<handlers::discord_write_handler::Guest>,
    messages:      Option<handlers::messages_handler::Guest>,
+   hooks:         Option<handlers::hooks_handler::Guest>,
 }
 
 use bindings::exports::sunbird::plugin as handlers;
@@ -237,10 +240,10 @@ impl Exports {
          discord:       optional!(discord_handler),
          discord_write: optional!(discord_write_handler),
          messages:      optional!(messages_handler),
+         hooks:         optional!(hooks_handler),
       })
    }
 }
-
 
 /// Work the executor runs inside `run_concurrent`.
 type Job = Box<

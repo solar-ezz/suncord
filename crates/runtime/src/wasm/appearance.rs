@@ -62,6 +62,18 @@ impl Guest {
 }
 
 impl appearance::Host for Guest {
+   fn themes_supported(&mut self) -> bool {
+      crate::platform().is_some_and(crate::Platform::themes_supported)
+   }
+
+   fn quick_css(&mut self) -> String {
+      crate::platform().map_or_else(String::new, crate::Platform::quick_css)
+   }
+
+   fn fonts_supported(&mut self) -> bool {
+      crate::platform().is_some_and(crate::Platform::fonts_supported)
+   }
+
    fn themes(&mut self) -> Result<Vec<Theme>, appearance::LookError> {
       Ok(platform()?
          .themes()?

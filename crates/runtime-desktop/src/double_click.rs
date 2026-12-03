@@ -91,7 +91,9 @@ pub fn set_wasm_active(active: bool) {
 }
 
 fn active() -> bool {
-   ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire)
+   ACTIVE.load(Ordering::Acquire)
+      || WASM_ACTIVE.load(Ordering::Acquire)
+      || phoenix_runtime::wasm::hooks::event_watch("rowDoubleTap").0
 }
 
 /// The menu item a wasm plugin picks for a double click on `message`.

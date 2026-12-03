@@ -51,6 +51,7 @@ enum Grant {
    DiscordWrite,
    Http,
    Messages,
+   Hooks,
 }
 
 impl Grant {
@@ -62,10 +63,11 @@ impl Grant {
          "discord_write" => Ok(Self::DiscordWrite),
          "http" => Ok(Self::Http),
          "messages" => Ok(Self::Messages),
+         "hooks" => Ok(Self::Hooks),
          _ => {
             Err(syn::Error::new(
                ident.span(),
-               "not a grant: gateway, rewrite, discord_read, discord_write, http, messages",
+               "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, hooks",
             ))
          },
       }
@@ -79,6 +81,7 @@ impl Grant {
          Self::DiscordWrite => "with-discord-write",
          Self::Http => "with-http",
          Self::Messages => "with-messages",
+         Self::Hooks => "with-hooks",
       }
    }
 }
@@ -222,6 +225,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let discord = has(|grant| matches!(grant, Grant::DiscordRead | Grant::DiscordWrite));
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
+   let hooks = has(|grant| matches!(grant, Grant::Hooks));
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
@@ -562,6 +566,56 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                ) -> bool {
                   Tag::try_from(tag)
                      .is_ok_and(|tag| <#ty as Plugin>::sticker_picked(tag, sticker, place))
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "hooks-handler",
+         grant:   Some(("hooks", hooks)),
+         methods: &["view_node", "view_event", "send_frame"],
+         items:   quote! {
+            /// A node matching watch-nodes was created.
+            async fn view_node(_tag: Tag, _node: #imports::hooks::NodeInfo) {}
+
+            /// A view event reached watch-events. True keeps it from Phoenix when the watcher was
+            /// registered with intercept.
+            fn view_event(_tag: Tag, _event: #imports::hooks::ViewEvent) -> bool {
+               false
+            }
+
+            /// An outgoing gateway frame with the watched opcode. Payload is its d.
+            fn send_frame(
+               _tag: Tag,
+               _op: i32,
+               _payload: String,
+            ) -> #handlers::hooks_handler::SendVerdict {
+               #handlers::hooks_handler::SendVerdict::Keep
+            }
+         },
+         forward: quote! {
+            impl #handlers::hooks_handler::Guest for SunbirdExports {
+               async fn on_node(tag: u32, node: #imports::hooks::NodeInfo) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::view_node(tag, node).await;
+               }
+
+               fn on_view_event(tag: u32, event: #imports::hooks::ViewEvent) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::view_event(tag, event))
+               }
+
+               fn on_send(
+                  tag: u32,
+                  op: i32,
+                  payload: String,
+               ) -> #handlers::hooks_handler::SendVerdict {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return #handlers::hooks_handler::SendVerdict::Keep;
+                  };
+                  <#ty as Plugin>::send_frame(tag, op, payload)
                }
             }
          },

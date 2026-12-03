@@ -2,12 +2,30 @@ package sunbird:plugin@0.1.0;
 
 /// Needs the `messages` grant.
 interface messages {
+   use types.{snowflake};
+
    resource send-hook;
 
    /// Dropping it gives the picker back to Discord.
    resource pick-hook;
 
+   /// A message shown only on this device. `embeds` is a JSON array.
+   record local {
+      channel: snowflake,
+      content: string,
+      /// The sender's name, `Phoenix` when none.
+      author: option<string>,
+      guild: option<snowflake>,
+      embeds: option<string>,
+   }
+
    hook-send: func(tag: u32) -> send-hook;
+   /// Shows `message` in its channel as an ephemeral message and returns its id. Nothing reaches
+   /// Discord.
+   add-local: func(message: local) -> option<snowflake>;
+   /// Feeds `message`, a JSON message object, to Phoenix as an edit.
+   update-local: func(message: string) -> bool;
+   delete-local: func(channel: snowflake, id: snowflake) -> bool;
    /// Presses on custom emojis in the picker under the message box ask `on-emoji-pick`, and
    /// emojis that need Nitro unlock there. Desktop has no presses to ask about, and its picker
    /// inserts them like any other.

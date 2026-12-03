@@ -50,6 +50,10 @@ world with-messages {
    import messages;
 }
 
+world with-hooks {
+   import hooks;
+}
+
 /// Everything a plugin can import or export. A plugin's own world exports only the handlers it
 /// implements; the host takes each one but `lifecycle` as optional.
 world plugin {
@@ -58,6 +62,7 @@ world plugin {
    include with-discord-write;
    include with-http;
    include with-messages;
+   include with-hooks;
    export settings-handler;
    export ui-handler;
    export commands-handler;
@@ -66,4 +71,5 @@ world plugin {
    export discord-handler;
    export discord-write-handler;
    export messages-handler;
+   export hooks-handler;
 }

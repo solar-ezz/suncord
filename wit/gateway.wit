@@ -83,6 +83,9 @@ interface rewrite {
    set-raw-json: func(payload: borrow<payload>, json: string) -> result<_, gateway-error>;
    /// Feeds Discord's handler a payload no plugin sees, before its next event.
    enqueue: func(event: string, json: string) -> result<_, gateway-error>;
+   /// Feeds `json` to Discord's handler for `event` right now, skipping every plugin, and returns
+   /// whether the handler accepted it. Only during `rewrite-handler.on-event`, else `too-late`.
+   dispatch: func(event: string, json: string) -> result<bool, gateway-error>;
    /// Feeds Discord's handler a MESSAGE_UPDATE carrying `message` as it is now, edits included.
    enqueue-update: func(message: borrow<message>) -> result<_, gateway-error>;
 }

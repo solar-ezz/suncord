@@ -27,11 +27,18 @@ interface appearance {
    /// replaced them first.
    resource look;
 
+   /// Whether this build's renderer can be themed.
+   themes-supported: func() -> bool;
+   /// The *.theme.css files in the themes folder.
    themes: func() -> result<list<theme>, look-error>;
+   /// The persisted quick-CSS overlay, which Discord applies on start.
+   quick-css: func() -> string;
    /// Saved, so it comes back when Discord starts.
    apply-theme: func(file: string) -> result<look, look-error>;
    theme-css: func(css: string) -> result<look, look-error>;
    open-themes-folder: func() -> result<_, look-error>;
+   /// Whether this build's text system can be hooked.
+   fonts-supported: func() -> bool;
    /// Installed font families.
    fonts: func() -> result<list<string>, look-error>;
    /// An empty name keeps Discord's font for that slot.

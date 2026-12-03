@@ -31,6 +31,30 @@ impl NodeMatch {
    }
 }
 
+impl From<phoenix_runtime::NodeMatch> for NodeMatch {
+   fn from(matched: phoenix_runtime::NodeMatch) -> Self {
+      match matched {
+         phoenix_runtime::NodeMatch::Exact(value) => Self::Exact(value),
+         phoenix_runtime::NodeMatch::Prefix(value) => Self::Prefix(value),
+      }
+   }
+}
+
+impl From<NodeInfo> for phoenix_runtime::NodeInfo {
+   fn from(info: NodeInfo) -> Self {
+      Self {
+         id:               info.id,
+         kind:             info.kind,
+         accessibility_id: info.accessibility_id,
+         parent:           info.parent,
+         children:         info.children,
+         sheet:            info.sheet,
+         list:             info.list,
+         on:               info.on,
+      }
+   }
+}
+
 /// Snapshot of a live Phoenix node from [`Mirror`], exposed to plugins.
 #[derive(Clone, Debug)]
 pub struct NodeInfo {
@@ -85,25 +109,25 @@ pub fn node_info(id: i32) -> Option<NodeInfo> {
 
 impl Patches {
    pub fn notify_watchers(&self, named: &[i32]) {
-      // Notify raw node watchers (`phoenix.ui.onNode`) for matching newly
-      // created nodes.
-      if !self.node_watchers.is_empty() {
-         for id in named {
-            let Some(aid) = self.mirror.accessibility_id(*id) else {
-               continue;
-            };
-            let watchers = self
-               .node_watchers
-               .iter()
-               .filter(|watcher| watcher.matcher.matches(aid))
-               .map(|watcher| watcher.id)
-               .collect::<Vec<_>>();
-            if !watchers.is_empty() {
-               queue(Job::NodeCreated {
-                  watchers,
-                  info: self.build_node_info(*id),
-               });
-            }
+      // Notify raw node watchers for matching newly created nodes.
+      if self.node_watchers.is_empty() && !phoenix_runtime::wasm::hooks::watching_nodes() {
+         return;
+      }
+      for id in named {
+         let Some(aid) = self.mirror.accessibility_id(*id) else {
+            continue;
+         };
+         let watchers = self
+            .node_watchers
+            .iter()
+            .filter(|watcher| watcher.matcher.matches(aid))
+            .map(|watcher| watcher.id)
+            .collect::<Vec<_>>();
+         if !watchers.is_empty() || phoenix_runtime::wasm::hooks::watches_node(aid) {
+            queue(Job::NodeCreated {
+               watchers,
+               info: self.build_node_info(*id),
+            });
          }
       }
    }

@@ -152,6 +152,8 @@ interface ui {
    resource decorator {
       /// Asks again for `id`, or for every item without one.
       invalidate: func(id: option<snowflake>);
+      /// Whether server tooltip id is the latest one opened. Desktop only.
+      is-latest: func(id: snowflake) -> bool;
    }
 
    /// A row in a menu or a picker.

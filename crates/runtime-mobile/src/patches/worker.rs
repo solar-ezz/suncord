@@ -258,6 +258,7 @@ pub fn queue(job: Job) {
 
 /// Runs `job`'s plugin calls, then returns the ops it leaves for the screen.
 /// The engine and the patch state are never held together.
+#[expect(clippy::too_many_lines, reason = "one arm per patch job")]
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
@@ -341,7 +342,12 @@ pub fn run(job: Job) -> Vec<Op> {
             frame,
          )
       },
-      Job::NodeCreated { watchers, info } => node_created(&watchers, &info),
+      Job::NodeCreated { watchers, info } => {
+         if phoenix_runtime::wasm::hooks::watching_nodes() {
+            phoenix_runtime::wasm::hooks::node_created(&info.clone().into());
+         }
+         node_created(&watchers, &info)
+      },
       Job::ShowBanner(spec) => patches().show_banner(spec),
       Job::FlushBanners => patches().flush_banners(),
       Job::DismissBanner(id) => banners::dismiss(id),
@@ -356,7 +362,12 @@ pub fn run(job: Job) -> Vec<Op> {
       Job::MountCallback {
          mount,
          callback: id,
-      } => callback(|engine| mount_callback(engine, mount, id)),
+      } => {
+         if !phoenix_runtime::wasm::hooks::mount_pressed(mount, id) {
+            callback(|engine| mount_callback(engine, mount, id));
+         }
+         Vec::new()
+      },
    }
 }
 
@@ -539,7 +550,30 @@ fn view_event(
    if message.is_some_and(|message| double_tap::tapped(node, event, payload, message)) {
       return Vec::new();
    }
-   let consumed = phoenix_runtime::engine().is_some_and(|engine| {
+   let wasm = if phoenix_runtime::wasm::hooks::watching_events() {
+      let payload = serde_json::to_string(&phoenix_ui_mobile::inspect::WireJson(payload))
+         .unwrap_or_else(|_| "{}".to_owned());
+      phoenix_runtime::wasm::hooks::view_event(&phoenix_runtime::ViewEventInfo {
+         node,
+         event:            phoenix_ui_mobile::Prop::from(event)
+            .name()
+            .unwrap_or_default()
+            .to_owned(),
+         payload,
+         accessibility_id: aid.map(str::to_owned),
+         message_id:       message_id.map(str::to_owned),
+         channel_id:       context
+            .as_ref()
+            .and_then(|context| context.channel_id.clone()),
+         current_user_id:  context
+            .as_ref()
+            .and_then(|context| context.current_user_id.clone()),
+         message:          message.map(str::to_owned),
+      })
+   } else {
+      false
+   };
+   let handled = phoenix_runtime::engine().is_some_and(|engine| {
       view::view_event(
          &engine,
          node,
@@ -550,6 +584,7 @@ fn view_event(
          frame.is_some(),
       )
    });
+   let consumed = wasm || handled;
    if let Some(frame) = frame
       && !consumed
    {

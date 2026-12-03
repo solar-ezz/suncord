@@ -377,6 +377,99 @@ pub enum PageEvent {
    Dismissed,
 }
 
+/// Matches a Phoenix node's accessibility id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeMatch {
+   Exact(String),
+   Prefix(String),
+}
+
+impl NodeMatch {
+   #[must_use]
+   pub fn matches(&self, accessibility_id: &str) -> bool {
+      match self {
+         Self::Exact(expected) => accessibility_id == expected,
+         Self::Prefix(prefix) => accessibility_id.starts_with(prefix.as_str()),
+      }
+   }
+}
+
+/// A live Phoenix node, as the raw view tree reports it.
+#[derive(Clone, Debug, Default)]
+pub struct NodeInfo {
+   pub id:               i32,
+   pub kind:             Option<String>,
+   pub accessibility_id: Option<String>,
+   pub parent:           Option<i32>,
+   pub children:         Vec<i32>,
+   pub sheet:            Option<i32>,
+   pub list:             Option<i32>,
+   pub on:               Vec<String>,
+}
+
+/// Which node a declarative prop patch targets when a matching node mounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchTarget {
+   Node,
+   Sheet,
+   List,
+}
+
+/// A prop patch applied inside a platform's UI batch rewriter.
+#[derive(Clone, Debug)]
+pub struct PropPatchSpec {
+   pub matcher:    NodeMatch,
+   pub target:     PatchTarget,
+   /// Phoenix props as JSON.
+   pub props:      String,
+   /// Event names appended to the on prop.
+   pub add_on:     Vec<String>,
+   pub once:       bool,
+   pub timeout_ms: Option<u32>,
+}
+
+/// Where a raw mounted subtree goes inside its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountBefore {
+   Start,
+   End,
+   Before(i32),
+}
+
+/// One node of a raw subtree a plugin builds.
+#[derive(Clone, Debug)]
+pub struct MountNodeSpec {
+   pub kind:     String,
+   /// Phoenix props as JSON.
+   pub props:    String,
+   pub children: Vec<Self>,
+   /// The ui-handler tag a press on this node sends.
+   pub press:    Option<u32>,
+}
+
+/// One view event, as a raw view tree reports it.
+#[derive(Clone, Debug, Default)]
+pub struct ViewEventInfo {
+   pub node:             i32,
+   pub event:            String,
+   /// The payload as JSON.
+   pub payload:          String,
+   pub accessibility_id: Option<String>,
+   pub message_id:       Option<String>,
+   pub channel_id:       Option<String>,
+   pub current_user_id:  Option<String>,
+   /// The message as JSON.
+   pub message:          Option<String>,
+}
+
+/// Rows drawn around a view Discord renders.
+#[derive(Clone, Debug, Default)]
+pub struct ViewPatchSpec {
+   pub before: Option<Rendered>,
+   pub after:  Option<Rendered>,
+   pub hidden: bool,
+}
+
 /// A row in a menu or a picker.
 #[derive(Clone, Debug)]
 pub struct ChoiceSpec {
@@ -654,6 +747,95 @@ pub trait Platform: Sync {
    fn update_page(&self, _id: u64, _page: &PageSpec) {}
 
    fn close_page(&self, _id: u64) {}
+
+   /// Live node ids matching matcher.
+   fn find(&self, _matcher: &NodeMatch) -> Vec<i32> {
+      Vec::new()
+   }
+
+   /// The first live node at or under root matching matcher.
+   fn find_down(&self, _root: i32, _matcher: &NodeMatch, _max_depth: usize) -> Option<i32> {
+      None
+   }
+
+   /// A live node's snapshot.
+   fn node(&self, _id: i32) -> Option<NodeInfo> {
+      None
+   }
+
+   /// The live root view's id.
+   fn root(&self) -> Option<i32> {
+      None
+   }
+
+   /// Registers spec and returns the id that takes it down.
+   fn patch_props(&self, _plugin: &str, _spec: &PropPatchSpec) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_prop_patch(&self, _id: u64) {}
+
+   /// Sends a raw `Op::Update` with props, JSON, to id.
+   fn update_node(&self, _id: i32, _props: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Injects a raw view event to Phoenix's own guest.
+   fn dispatch_view(&self, _id: i32, _event: &str, _payload: &str) -> bool {
+      false
+   }
+
+   /// Mounts a raw subtree, JSON props included.
+   fn mount_raw(
+      &self,
+      _id: u64,
+      _parent: Option<i32>,
+      _before: MountBefore,
+      _node: &MountNodeSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn unmount_raw(&self, _id: u64) {}
+
+   /// Invokes a Phoenix host module method with args, a JSON object.
+   fn invoke_host(&self, _module: u16, _method: u16, _args: &str, _body: Option<&str>) -> bool {
+      false
+   }
+
+   /// Draws a patch around a view type.
+   fn add_view_patch(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _patch: &ViewPatchSpec,
+   ) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn update_view_patch(&self, _id: u64, _patch: &ViewPatchSpec) {}
+
+   fn remove_view_patch(&self, _id: u64) {}
+
+   /// Whether server tooltip id is the latest one opened.
+   fn is_latest_tooltip(&self, _id: u64) -> bool {
+      false
+   }
+
+   /// The persisted quick-CSS overlay.
+   fn quick_css(&self) -> String {
+      String::new()
+   }
+
+   /// Whether this build's renderer can be themed, without listing anything.
+   fn themes_supported(&self) -> bool {
+      false
+   }
+
+   /// Whether this build's text system can be hooked, without listing anything.
+   fn fonts_supported(&self) -> bool {
+      false
+   }
 
    fn here(&self) -> Here {
       Here::default()

@@ -153,8 +153,7 @@ impl Patches {
       {
          self.seen.long_pressed = self.row_place(node, index);
       }
-      if !self.event_hooks.is_empty()
-         && self.event_hooks.iter().any(|hook| hook.event == event)
+      if (!self.event_hooks.is_empty() || phoenix_runtime::wasm::hooks::watching_events())
          && self.hook_view(node, event, payload, &raw)
       {
          return true;
@@ -234,10 +233,17 @@ impl Patches {
    }
 
    fn hook_view(&self, node: i32, event: Key, payload: &Value, raw: &[u8]) -> bool {
+      let name = Prop::from(event).name().unwrap_or_default();
+      let js = self.event_hooks.iter().any(|hook| hook.event == event);
+      let (wasm, wasm_intercept) = phoenix_runtime::wasm::hooks::event_watch(name);
+      if !js && !wasm {
+         return false;
+      }
       let intercept = self
          .event_hooks
          .iter()
-         .any(|hook| hook.event == event && hook.intercept);
+         .any(|hook| hook.event == event && hook.intercept)
+         || wasm_intercept;
       let message_id = payload
          .field(Prop::INDEX.key())
          .and_then(Value::as_i32)
