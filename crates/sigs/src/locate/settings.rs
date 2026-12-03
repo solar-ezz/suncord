@@ -7,6 +7,7 @@ use crate::{
    Found,
    index::{
       Func,
+      Funcs,
       Index,
       Native,
       Op,
@@ -824,13 +825,14 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
          .collect::<Vec<_>>();
       (!deletes.is_empty()).then_some(deletes)
    };
-   let found = siblings
-      .iter()
-      .filter_map(|&start| {
-         let sibling = ix.func(start).ok()?;
-         Some((start, delete_beside(sibling)?))
-      })
-      .collect::<Vec<_>>();
+   let found_in = |siblings: &[usize]| {
+      let beside = |start| Some((start, delete_beside(ix.func(start).ok()?)?));
+      siblings.iter().filter_map(|&start| beside(start)).collect::<Vec<_>>()
+   };
+   let mut found = found_in(&siblings);
+   if found.is_empty() {
+      found = found_in(&wider_siblings(handler.start, &parents, &siblings));
+   }
    let (sibling, deletes) = match found.as_slice() {
       [(sibling, deletes)] => (*sibling, deletes),
       _ => {
@@ -870,6 +872,28 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
       deletes_ids: delete_ids(ix, &delete),
       deletes,
    })
+}
+
+/// Callers of at least 3 of the handler's shared callees, past `siblings`.
+/// Newer builds call the once-unique callee from elsewhere too.
+fn wider_siblings(
+   handler: usize,
+   parents: &HashMap<usize, Funcs<'_>>,
+   siblings: &[usize],
+) -> Vec<usize> {
+   let mut counts = HashMap::<usize, usize>::new();
+   for func in parents.values().flat_map(Funcs::iter) {
+      if func.start != handler {
+         *counts.entry(func.start).or_default() += 1;
+      }
+   }
+   let mut wider = counts
+      .into_iter()
+      .filter(|&(start, count)| count >= 3 && !siblings.contains(&start))
+      .map(|(start, _)| start)
+      .collect::<Vec<_>>();
+   wider.sort_unstable();
+   wider
 }
 
 /// [`optimistic_delete`] from the gateway registry's `MESSAGE_DELETE` entry.
