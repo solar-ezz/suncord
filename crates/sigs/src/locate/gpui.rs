@@ -29,9 +29,6 @@ const GLUE: usize = 32;
 /// How far into a merged literal blob a function's other keys sit.
 const BLOB: usize = 0x400;
 
-/// How many functions after `div_child_div` its `SharedString` sibling may sit.
-const NEIGHBOURS: usize = 6;
-
 /// Discord's own GPUI and Mana builders the settings page calls.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Gpui {
@@ -379,19 +376,32 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
          })
       })
    };
-   // `Div::child::<SharedString>` sits near `div_child_div` and pushes onto
-   // the same children list. Build 2383 puts an unwind funclet in between,
-   // whose `Div` drop also drops strings, so only a caller of that push counts.
-   let str_into_any = std::iter::successors(Some(child), Func::next)
-      .take(NEIGHBOURS + 1)
-      .filter(|func| div_push_any.is_some_and(|push| func.calls().contains(&push)))
-      .find_map(|func| {
-         func
-            .calls()
+   // `Div::child::<SharedString>` makes one call, a string-dropping
+   // `into_any_element`, before pushing onto the children list. Build 2383 on
+   // macOS no longer links it next to `div_child_div`.
+   let mut str_into_any = div_push_any
+      .into_iter()
+      .flat_map(|push| ix.call_sites(push))
+      .filter_map(|site| {
+         let before = ix
+            .function(site)?
+            .calls_at()
             .into_iter()
-            .filter(|&callee| Some(callee) != div_push_any && !child.calls().contains(&callee))
-            .find(|&callee| drops_string(callee))
-      });
+            .take_while(|&(at, _)| at < site)
+            .map(|(_, callee)| callee)
+            .collect::<Vec<usize>>();
+         match before[..] {
+            [callee] if drops_string(callee) => Some(callee),
+            _ => None,
+         }
+      })
+      .collect::<Vec<usize>>();
+   str_into_any.sort_unstable();
+   str_into_any.dedup();
+   let str_into_any = match str_into_any[..] {
+      [callee] => Some(callee),
+      _ => None,
+   };
 
    Ok(Gpui {
       caller_loc,
