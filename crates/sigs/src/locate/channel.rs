@@ -523,10 +523,18 @@ pub struct RenderArgs {
 /// mov [rax+8],rcx
 /// ```
 pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
-   if ix.isa != (Isa::X86_64 { win64: true }) {
-      return stack_row(ix);
-   }
-   let func = ix.literal(CHANNEL_ROW_ID).one("channel row")?;
+   // A second view keys its element by the same id but builds no name label.
+   crate::locate::one_decoded("channel row", ix.literal(CHANNEL_ROW_ID), |func| {
+      if ix.isa == (Isa::X86_64 { win64: true }) {
+         frame_row(ix, func)
+      } else {
+         stack_row(ix, func)
+      }
+   })
+}
+
+/// [`channel_row`] for Win64 frames addressed from `rbp`.
+fn frame_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
    let steps = func.steps();
    let names = ix.text(CHANNEL_NAME_ID);
    let loads = steps
@@ -613,8 +621,7 @@ const CHANNEL_BELOW_NAME: isize = 0x10;
 /// it loaded from a stack slot 16 bytes below it, then hands the label setter
 /// three stack slots, the name last. Slots are relative to the stack pointer
 /// at that call.
-fn stack_row(ix: &Index<'_>) -> Found<ChannelRow> {
-   let func = ix.literal(CHANNEL_ROW_ID).one("channel row")?;
+fn stack_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
    let steps = func.flat_steps();
    let names = ix.text(CHANNEL_NAME_ID);
    let window = ix.isa.slot_arg(1).ok_or("no window argument register")?;
