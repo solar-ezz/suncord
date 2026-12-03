@@ -1174,7 +1174,7 @@ async fn read_tier() {
             .and_then(|row| row.first())
             .and_then(cell_text)
             .inspect(|&text| remember_cached_user(text))
-            .and_then(|text| Account::parse(text));
+            .and_then(Account::parse);
          match account {
             Some(account) => apply_user(&account),
             None => fetch_me().await,

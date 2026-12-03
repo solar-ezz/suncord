@@ -212,7 +212,7 @@ fn big(value: &Value) -> u64 {
 }
 
 fn big_optional(value: Option<Value>) -> u64 {
-   value.as_ref().map(|value| big(value)).unwrap_or(0)
+   value.as_ref().map(big).unwrap_or(0)
 }
 
 fn unpad(key: &str) -> u64 {
@@ -314,7 +314,7 @@ fn compute(
    let member_role_ids: HashSet<u64> = member
       .get("roles")
       .filter(|roles| roles.kind() == sunbird::plugin::json::Kind::Array)
-      .map(|roles| roles.items().iter().map(|id| big(id)).collect())
+      .map(|roles| roles.items().iter().map(big).collect())
       .unwrap_or_default();
 
    let mut roles: Vec<Role> = member_role_ids

@@ -95,14 +95,12 @@ fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
       .and_then(|author| author.get("global_name"))
       .and_then(|name| name.text())
       .filter(|name| !name.is_empty())
-      .map(String::from)
       .or_else(|| {
          message
             .get("author")
             .and_then(|author| author.get("username"))
             .and_then(|name| name.text())
             .filter(|name| !name.is_empty())
-            .map(String::from)
       });
    let title = match author {
       Some(author) => format!("View Raw · {author}"),
