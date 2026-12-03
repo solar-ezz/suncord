@@ -154,9 +154,12 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
 /// listener past recognizing, from the `on_mouse_down` most often called
 /// right after `Div::interactivity`.
 pub fn dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Dismiss> {
-   overlay_render(ix)
-      .and_then(|render| backdrop_dismiss(ix, &render, div))
+   let backdrop =
+      |outlined| overlay_render(ix).and_then(|render| backdrop_dismiss(ix, &render, div, outlined));
+   backdrop(false)
       .or_else(|err| interactivity_dismiss(ix, div)?.ok_or(err))
+      // Newer arm64 builds outline the listener's button read into a stub.
+      .or_else(|err| backdrop(true).map_err(|_| err))
 }
 
 /// Votes by listener `Vec` over the `on_mouse_down` called right after each
@@ -205,7 +208,7 @@ fn interactivity_dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Option<Dismis
          })
          .and_then(|callee| ix.func(callee).ok())
          .filter(|func| func.steps().len() <= 24)
-         .and_then(|func| on_mouse_down(ix, &func, div.interactivity_size))
+         .and_then(|func| on_mouse_down(ix, &func, div.interactivity_size, false))
       else {
          continue;
       };
@@ -573,7 +576,12 @@ fn scale(ix: &Index<'_>, modal_new: usize, size: usize) -> Found<usize> {
 
 /// Follows the `backdrop` element in `Workspace::render_overlays` a few small
 /// helpers deep (`when(..)`, `|div| ..`) to its `on_mouse_down`.
-fn backdrop_dismiss(ix: &Index<'_>, overlay: &Func<'_>, div: &DivLayout) -> Found<Dismiss> {
+fn backdrop_dismiss(
+   ix: &Index<'_>,
+   overlay: &Func<'_>,
+   div: &DivLayout,
+   outlined: bool,
+) -> Found<Dismiss> {
    const REACH: usize = 0x400;
    const LEVELS: usize = 3;
    let steps = overlay.steps();
@@ -606,7 +614,7 @@ fn backdrop_dismiss(ix: &Index<'_>, overlay: &Func<'_>, div: &DivLayout) -> Foun
          if func.size() > REACH || !seen.insert(callee) {
             continue;
          }
-         if let Some(found) = on_mouse_down(ix, &func, div.interactivity_size) {
+         if let Some(found) = on_mouse_down(ix, &func, div.interactivity_size, outlined) {
             return Ok(found);
          }
          next.extend(func.calls());
@@ -620,7 +628,12 @@ fn backdrop_dismiss(ix: &Index<'_>, overlay: &Func<'_>, div: &DivLayout) -> Foun
 /// `self` and pushing a vtable whose `call(self, event, phase, hitbox, ..)`
 /// skips all but the bubble phase, reads the button, and clears
 /// `propagate_event` when `Hitbox::is_hovered`.
-fn on_mouse_down(ix: &Index<'_>, func: &Func<'_>, interactivity_size: usize) -> Option<Dismiss> {
+fn on_mouse_down(
+   ix: &Index<'_>,
+   func: &Func<'_>,
+   interactivity_size: usize,
+   outlined: bool,
+) -> Option<Dismiss> {
    let isa = ix.isa;
    let [first, event, phase, hitbox] = [0, 1, 2, 3].map(|index| isa.arg(index));
    let (first, event, phase, hitbox) = (first?, event?, phase?, hitbox?);
@@ -653,7 +666,8 @@ fn on_mouse_down(ix: &Index<'_>, func: &Func<'_>, interactivity_size: usize) -> 
       return None;
    }
 
-   let wrapper = ix.func(ix.image.read_usize(vtable + 0x28)?).ok()?.steps();
+   let wrapper = ix.func(ix.image.read_usize(vtable + 0x28)?).ok()?;
+   let wrapper = if outlined { wrapper.flat_steps() } else { wrapper.steps() };
    let tests_phase = |step: &Step| {
       match step.native {
          Native::X86(Mnemonic::Test) => {
