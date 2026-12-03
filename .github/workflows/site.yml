@@ -14,7 +14,7 @@ jobs:
       clippy: false
   # The desktop launchers and loaders. Ubuntu 22.04 links the Linux loaders
   # against an older glibc than Discord's AppImage needs, so they load anywhere
-  # Discord runs, and its arm64 runner builds the arm64 one natively. macos-15
+  # Discord runs, and its arm64 runner builds the arm64 one natively. macos-26
   # builds the arm64 macOS loader natively and cross-builds the Intel one.
   desktop:
     strategy:
@@ -36,7 +36,7 @@ jobs:
           - os: ubuntu-22.04-arm
             toolchain: stable
             files: target/release/libphoenix.so
-          - os: macos-15
+          - os: macos-26
             toolchain: stable
             files: |
               target/release/libphoenix.dylib
