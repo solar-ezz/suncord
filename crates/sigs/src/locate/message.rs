@@ -386,11 +386,12 @@ pub fn message_writer(ix: &Index<'_>) -> Found<MessageWriter> {
    };
    Ok(MessageWriter {
       serialize,
-      dealloc: dealloc(ix).or_else(|err| {
-         // Newer macOS builds' string drops don't single it out.
-         let gpui = super::gpui::gpui(ix).map_err(|_| err)?;
-         super::http::host_allocator(ix, gpui.alloc_or_oom).map(|(_, dealloc)| dealloc)
-      })?,
+      // The host allocator's first: counting every tail call took 150 ms on
+      // macOS 2498, whose string drops don't single the dealloc out anyway.
+      dealloc: super::gpui::gpui(ix)
+         .and_then(|gpui| super::http::host_allocator(ix, gpui.alloc_or_oom))
+         .map(|(_, dealloc)| dealloc)
+         .or_else(|_| dealloc(ix))?,
       message_id,
    })
 }
