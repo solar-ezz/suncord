@@ -4,7 +4,8 @@
 //! The channel row hands the name to mana-html's `ListItem` label setter,
 //! found by [`channel::channel_row`]. That call is pointed at a detour that
 //! runs the setter, then wraps the label it stored in a row with the
-//! decorations in front.
+//! decorations in front. arm64 hooks the setter's entry instead and finds the
+//! row's frame from the name it is handed.
 
 use std::{
    ffi::c_void,
@@ -87,10 +88,6 @@ pub fn redraw_soon() {
 
 /// Locates the channel row and hooks its label call, from `DllMain`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   if !crate::X86_CODE {
-      log::warn!("desktop channels: not located on arm64, skipping");
-      return;
-   }
    if !gpui::supports_accessories() {
       log::warn!("desktop channels: GPUI text/push primitives unavailable, skipping");
       return;
@@ -104,6 +101,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   CHANNEL_SLOT.store(row.channel, Ordering::Release);
+   LABEL_SLOT.store(row.label, Ordering::Release);
+   if let Some(args) = row.args {
+      let _ = ARGS.set(args);
+   } else {
+      log::warn!("desktop channels: no window in the row, animated icons stay still");
+   }
+   if !crate::X86_CODE {
+      #[cfg(arm64_desktop)]
+      arm64::hook(image, &row);
+      return;
+   }
    let Some(target) = image
       .read(row.site, 6)
       .and_then(|code| phoenix_hook::x86::call_target(image, code, row.site))
@@ -112,13 +121,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       log::warn!("desktop channels: no call at {:#x}, skipping", row.site);
       return;
    };
-   CHANNEL_SLOT.store(row.channel, Ordering::Release);
-   LABEL_SLOT.store(row.label, Ordering::Release);
-   if let Some(args) = row.args {
-      let _ = ARGS.set(args);
-   } else {
-      log::warn!("desktop channels: no window in the row, animated icons stay still");
-   }
    // SAFETY: `target` is the call's own label setter, stored before the call
    // can reach the detour.
    let _ = ORIG_LABEL.set(unsafe { std::mem::transmute::<usize, LabelFn>(target) });
@@ -143,12 +145,25 @@ unsafe extern "C" fn label_detour(
    };
    // SAFETY: forwards the setter's own arguments.
    let item = unsafe { orig(out, item, name) };
+   // SAFETY: `frame` is what the island handed over from the row's call.
+   unsafe { decorate(item, frame) };
+   item
+}
+
+/// Wraps the label of the `item` the setter returned with the decorations of
+/// the channel whose row renders from `frame`.
+///
+/// # Safety
+///
+/// `frame` is null or what the row's decoded slots are addressed from, during
+/// the row's label call.
+unsafe fn decorate(item: *mut c_void, frame: *const u8) {
    RENDERS.fetch_add(1, Ordering::Relaxed);
    if !CHANNELS.active() || item.is_null() || frame.is_null() {
-      return item;
+      return;
    }
-   // SAFETY: `frame` is the row's `rbp`, which the decoded slot holding the
-   // channel id is addressed from.
+   // SAFETY: the decoded slot holding the channel id is addressed from
+   // `frame`.
    let channel_id = unsafe {
       frame
          .add(CHANNEL_SLOT.load(Ordering::Relaxed))
@@ -156,7 +171,7 @@ unsafe extern "C" fn label_detour(
          .read_unaligned()
    };
    if channel_id < MIN_SNOWFLAKE {
-      return item;
+      return;
    }
    if let Some((start, end)) = pieces_for(channel_id) {
       // SAFETY: the setter just stored the label's `AnyElement` at the
@@ -172,8 +187,8 @@ unsafe extern "C" fn label_detour(
       if gpui::take_animation_drawn()
          && let Some(args) = ARGS.get()
       {
-         // SAFETY: `frame` is the row render's `rbp`, whose decoded slots hold
-         // the `&mut Window` and `&mut App` it renders with, on this thread.
+         // SAFETY: the row render's decoded slots off `frame` hold the
+         // `&mut Window` and `&mut App` it renders with, on this thread.
          unsafe {
             let window = frame.add(args.window).cast::<*mut c_void>().read_unaligned();
             let app = frame.add(args.app).cast::<*mut c_void>().read_unaligned();
@@ -181,7 +196,6 @@ unsafe extern "C" fn label_detour(
          }
       }
    }
-   item
 }
 
 /// What the channel decorations drew for `channel_id`, before the name and at
@@ -196,4 +210,76 @@ fn pieces_for(channel_id: u64) -> Option<(Vec<gpui::Piece>, Vec<gpui::Piece>)> {
       if item.end { &mut end } else { &mut start }.push(item.piece());
    }
    (!start.is_empty() || !end.is_empty()).then_some((start, end))
+}
+
+#[cfg(arm64_desktop)]
+mod arm64 {
+   use std::{
+      ffi::c_void,
+      sync::{
+         OnceLock,
+         atomic::{
+            AtomicUsize,
+            Ordering,
+         },
+      },
+   };
+
+   use phoenix_hook::image::Image;
+   use phoenix_sigs::locate::channel::ChannelRow;
+
+   use crate::channels::{
+      LabelFn,
+      decorate,
+   };
+
+   static ORIG_SETTER: OnceLock<LabelFn> = OnceLock::new();
+   static ROW_RETURN: AtomicUsize = AtomicUsize::new(0);
+   static NAME_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+   /// Hooks the label setter's entry, acting only on the row's call.
+   pub fn hook(image: &Image<'static>, row: &ChannelRow) {
+      ROW_RETURN.store(row.site + 4, Ordering::Release);
+      NAME_SLOT.store(row.name, Ordering::Release);
+      let detour = setter_detour as *const () as usize;
+      // SAFETY: called from `prepare` before Discord threads run;
+      // `setter_detour` takes the setter's x86-style sret arguments and the
+      // return address.
+      match unsafe { image.hook_sret_entry(row.setter, detour, Some(3)) } {
+         Ok(orig) => {
+            // SAFETY: `orig` runs the setter through an sret thunk with
+            // `LabelFn`'s ABI.
+            let _ = ORIG_SETTER.set(unsafe { std::mem::transmute::<usize, LabelFn>(orig) });
+            log::info!(
+               "desktop channels: hooked the label setter {:#x} for the call @ {:#x}",
+               row.setter,
+               row.site
+            );
+         },
+         Err(err) => log::warn!("desktop channels: label setter hook failed: {err}"),
+      }
+   }
+
+   unsafe extern "C" fn setter_detour(
+      out: *mut c_void,
+      item: *mut c_void,
+      name: *mut c_void,
+      ret: usize,
+   ) -> *mut c_void {
+      let Some(orig) = ORIG_SETTER.get().copied() else {
+         return out;
+      };
+      // SAFETY: forwards the setter's own arguments.
+      let item = unsafe { orig(out, item, name) };
+      if ret == ROW_RETURN.load(Ordering::Relaxed) {
+         let frame = name
+            .cast::<u8>()
+            .cast_const()
+            .wrapping_sub(NAME_SLOT.load(Ordering::Relaxed));
+         // SAFETY: the row hands the setter a slot of its own frame, so
+         // `frame` is the row's stack pointer at its label call.
+         unsafe { decorate(item, frame) };
+      }
+      item
+   }
 }
