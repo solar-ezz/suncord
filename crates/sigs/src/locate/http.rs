@@ -765,7 +765,7 @@ pub fn host_allocator(ix: &Index<'_>, alloc_or_oom: usize) -> Found<(usize, usiz
 
 /// Whether `[start, end)` counts freed bytes down with an atomic: an x86
 /// `lock`ed instruction, or on arm64 one in the function or in the outline
-/// atomics helper Linux builds reach through a stub.
+/// atomics helper Linux builds reach through a stub and up to two more jumps.
 fn counts_down(ix: &Index<'_>, start: usize, end: usize) -> bool {
    let atomic = |step: &Step| {
       matches!(step.op, Op::Atomic { .. })
@@ -780,9 +780,23 @@ fn counts_down(ix: &Index<'_>, start: usize, end: usize) -> bool {
       atomic(step)
          || match step.op {
             Op::Call(target) | Op::Jump(target) if ix.isa == Isa::Aarch64 => {
-               op::decode_head(ix.image, ix.isa, target, target + 12 * 4, 12)
-                  .iter()
-                  .any(atomic)
+               let mut target = target;
+               for _ in 0..3 {
+                  let head = op::decode_head(ix.image, ix.isa, target, target + 12 * 4, 12);
+                  let exit = head
+                     .iter()
+                     .position(|step| matches!(step.op, Op::Ret | Op::Jump(_)))
+                     .map_or(head.len(), |at| at + 1);
+                  let head = &head[..exit];
+                  if head.iter().any(atomic) {
+                     return true;
+                  }
+                  match head.last().map(|step| step.op) {
+                     Some(Op::Jump(next)) => target = next,
+                     _ => return false,
+                  }
+               }
+               false
             },
             _ => false,
          }
