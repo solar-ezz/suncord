@@ -835,6 +835,11 @@ fn aarch64(code: &[u8], pc: usize, steps: &mut Vec<Step>) {
             writeback = moved;
             op
          },
+         Insn::LoadReg { .. } => {
+            words
+               .get(index)
+               .map_or(Op::Other, |&word| arm64_other(u32::from_le_bytes(word)).0)
+         },
          _ => Op::Other,
       };
       let writes = words
