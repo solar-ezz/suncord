@@ -485,6 +485,7 @@ fn clones_from(ix: &Index<'_>, steps: &[Step], pairs: &[u32]) -> bool {
                && mask & 1 << base != 0
                && steps[at + 1..steps.len().min(at + 1 + REACH)]
                   .iter()
+                  .take_while(|next| next.writes & 1 << reg == 0)
                   .any(|next| bumps(ix, next, reg))
          })
    };
@@ -544,6 +545,14 @@ struct FrameStore {
    at:    isize,
    size:  usize,
    field: Field,
+}
+
+/// A field of the scope, as the constructor fills it.
+#[derive(Clone, Copy)]
+struct ScopeField {
+   at:   usize,
+   size: usize,
+   kind: Field,
 }
 
 /// What a store into the scope writes.
@@ -666,7 +675,7 @@ fn scope_stores(
 fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<ScopeLayout> {
    let (frame, stores) = scope_stores(ix, scope_new)?;
    let mut end = 0;
-   let mut fields = Vec::<(usize, usize, Field)>::new();
+   let mut fields = Vec::<ScopeField>::new();
    for &ScopeStore { at, size, source } in &stores {
       if at != end {
          return Err(format!("selection scope stores leave a gap at {end:#x}"));
@@ -674,8 +683,8 @@ fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<ScopeLayout> {
       end = at + size;
       let from = match source {
          Source::Frame(from) => from,
-         Source::Field(field) => {
-            fields.push((at, size, field));
+         Source::Field(kind) => {
+            fields.push(ScopeField { at, size, kind });
             continue;
          },
       };
@@ -685,23 +694,28 @@ fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<ScopeLayout> {
             store.at >= from && store.at + store.size.cast_signed() <= from + size.cast_signed()
          })
          .map(|store| {
-            (
-               at + (store.at - from).cast_unsigned(),
-               store.size,
-               store.field,
-            )
+            ScopeField {
+               at:   at + (store.at - from).cast_unsigned(),
+               size: store.size,
+               kind: store.field,
+            }
          })
          .collect::<Vec<_>>();
       if inner.is_empty() {
-         fields.push((at, size, Field::Called));
+         fields.push(ScopeField {
+            at,
+            size,
+            kind: Field::Called,
+         });
+         continue;
       }
       fields.extend(inner);
    }
    let of = |kind: Field, size: usize| {
       fields
          .iter()
-         .filter(|&&(_, len, field)| field == kind && (size == 0 || len == size))
-         .map(|&(at, ..)| at)
+         .filter(|field| field.kind == kind && (size == 0 || field.size == size))
+         .map(|field| field.at)
          .collect::<Vec<_>>()
    };
    let fail = || {
@@ -709,26 +723,27 @@ fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<ScopeLayout> {
          "selection scope fields: {:x?}",
          fields
             .iter()
-            .map(|&(at, len, _)| (at, len))
+            .map(|field| (field.at, field.size))
             .collect::<Vec<_>>()
       )
    };
-   let [key] = of(Field::Key, 8)[..] else {
+   let [key] = of(Field::Key, 0)[..] else {
       return Err(fail());
    };
    let [handle, second] = of(Field::Other, 8)[..] else {
       return Err(fail());
    };
    let child = *of(Field::Called, 0).first().ok_or_else(fail)?;
-   let called = fields.iter().filter(|&&(.., field)| field == Field::Called);
+   let called = fields.iter().filter(|field| field.kind == Field::Called);
    let joined = called
       .clone()
       .zip(called.clone().skip(1))
-      .all(|(&(at, len, _), &(next, ..))| at + len == next);
+      .all(|(field, next)| field.at + field.size == next.at);
    // `region` writes a whole `AnyElement` at `child`.
-   let span = called.map(|&(_, len, _)| len).sum::<usize>();
+   let span = called.map(|field| field.size).sum::<usize>();
    if !joined
       || span != layout::ANY_ELEMENT
+      || of(Field::Key, 8) != [key]
       || second != handle + 8
       || of(Field::Other, 0).len() != 2
    {
