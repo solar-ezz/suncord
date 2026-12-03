@@ -29,18 +29,32 @@ const REACH: usize = 8;
 /// `composer_shortcodes.rs` location in that function, so it is found among
 /// the chat list's callees.
 pub fn quick_reaction_take(ix: &Index<'_>) -> Found<usize> {
-   let mut callees = ix
-      .source("chat/list.rs")
+   let takes = |mut callees: Vec<usize>| {
+      callees.sort_unstable();
+      callees.dedup();
+      callees
+         .into_iter()
+         .filter_map(|callee| take_site(ix, &ix.func(callee).ok()?))
+         .collect::<Vec<_>>()
+   };
+   let direct = takes(
+      ix.source("chat/list.rs")
+         .iter()
+         .flat_map(Func::calls)
+         .collect(),
+   );
+   if !direct.is_empty() {
+      return crate::one("quick reaction take", &direct);
+   }
+   // Newer builds call the builder two calls down from the chat state.
+   let deeper = ix
+      .source("chat/state.rs")
       .iter()
       .flat_map(Func::calls)
-      .collect::<Vec<_>>();
-   callees.sort_unstable();
-   callees.dedup();
-   let takes = callees
-      .into_iter()
-      .filter_map(|callee| take_site(ix, &ix.func(callee).ok()?))
-      .collect::<Vec<_>>();
-   crate::one("quick reaction take", &takes)
+      .filter_map(|callee| ix.func(callee).ok())
+      .flat_map(|func| func.calls())
+      .collect();
+   crate::one("quick reaction take", &takes(deeper))
 }
 
 /// The count the take's code bytes hold.
