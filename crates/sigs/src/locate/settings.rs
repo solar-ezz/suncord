@@ -674,8 +674,9 @@ fn named<'a>(
 /// The setters a sidebar row runs store and call unconditionally, so clicking
 /// the page already shown calls it too.
 pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize> {
-   // The read is instruction 20 on Win64, after the frame and two field loads.
-   const HEAD: usize = 40;
+   // The read is instruction 20 on Win64, after the frame and two field loads,
+   // and 46 on newer Linux x64 builds.
+   const HEAD: usize = 64;
    // Setters run one or two calls between the store and the handler's call.
    const REACH: usize = 16;
    const SETTERS: usize = 3;
