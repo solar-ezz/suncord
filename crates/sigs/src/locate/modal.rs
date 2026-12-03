@@ -48,7 +48,7 @@ const BUTTON_TYPE: &[u8] = b"mana_gpui::components::button::Button";
 pub struct Modal {
    pub overlay_render:      usize,
    /// How many arguments the overlay render takes, the window and its
-   /// context last: five, nine from build 2383.
+   /// context last: five, four from build 2383.
    pub overlay_args:        usize,
    pub vec_push_any:        usize,
    pub modal_new:           usize,
@@ -122,8 +122,7 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
       .filter_map(|setter| ix.func(setter).ok())
       .filter(|func| func.size() <= 0x180 && copies(ix.isa, &func.flat_steps(), size))
       .collect::<Vec<_>>();
-   let overlay = overlay_render(ix)?;
-   let overlay_args = stack_arity(ix, &overlay).unwrap_or(*OVERLAY_ARGS.start());
+   let (overlay, overlay_args) = overlay_render(ix)?;
    if !OVERLAY_ARGS.contains(&overlay_args) {
       return Err(format!(
          "Workspace::render_overlays takes {overlay_args} arguments"
@@ -155,7 +154,7 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
 /// right after `Div::interactivity`.
 pub fn dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Dismiss> {
    let backdrop =
-      |outlined| overlay_render(ix).and_then(|render| backdrop_dismiss(ix, &render, div, outlined));
+      |outlined| overlay_draw(ix).and_then(|draw| backdrop_dismiss(ix, &draw, div, outlined));
    backdrop(false)
       .or_else(|err| interactivity_dismiss(ix, div)?.ok_or(err))
       // Newer arm64 builds outline the listener's button read into a stub.
@@ -246,15 +245,43 @@ fn interactivity_dismiss(ix: &Index<'_>, div: &DivLayout) -> Found<Option<Dismis
 
 /// How many arguments `Workspace::render_overlays` has taken, and the most its
 /// detour forwards.
-const OVERLAY_ARGS: std::ops::RangeInclusive<usize> = 5..=12;
+const OVERLAY_ARGS: std::ops::RangeInclusive<usize> = 4..=12;
 
-/// `Workspace::render_overlays`, the one loader of `nav-overlay-popout-layer`.
-fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
+/// The overlay render that runs every frame, and how many arguments it takes.
+/// Before 2383 that is [`overlay_draw`], which drew every overlay. From 2383 a
+/// list render calls it per open overlay that is not a profile and returns the
+/// `Vec<AnyElement>`, and the main window reaches the list through a thunk that
+/// zeroes the scope argument, so the thunk takes one argument fewer.
+fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<(Func<'ix>, usize)> {
+   const THUNK: usize = 0x40;
+   let draw = overlay_draw(ix)?;
+   let arity = |func: &Func<'_>| stack_arity(ix, func).unwrap_or(5);
+   let dialogs = ix.text(b"overlay-dialog");
+   let lists = draw
+      .callers()
+      .filter(|caller| caller.loads().iter().any(|target| dialogs.contains(target)));
+   if lists.is_empty() {
+      return Ok((draw, arity(&draw)));
+   }
+   let list = lists.one("overlay list render")?;
+   let thunk = list
+      .callers()
+      .filter(|caller| caller.size() <= THUNK)
+      .one("main window overlay render")?;
+   let args = arity(&list)
+      .checked_sub(1)
+      .ok_or("overlay list render takes no arguments")?;
+   Ok((thunk, args))
+}
+
+/// The one loader of `nav-overlay-popout-layer`, which draws an overlay and its
+/// `backdrop`.
+fn overlay_draw<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
    let text = one(
       "nav-overlay-popout-layer",
       &ix.text(b"nav-overlay-popout-layer"),
    )?;
-   ix.loaders(text..text + 1).one("Workspace::render_overlays")
+   ix.loaders(text..text + 1).one("overlay draw")
 }
 
 /// `Modal::new` shares `mana-modal` with the large `Modal::render`. ELF
