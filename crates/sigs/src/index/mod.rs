@@ -459,6 +459,12 @@ impl<'img> Index<'img> {
    /// counts the loads of the closest literal start at or before it.
    #[must_use]
    pub fn literal(&self, needle: &[u8]) -> Funcs<'_> {
+      self.funcs(self.literal_sites(needle))
+   }
+
+   /// The sites of [`Index::literal`]'s loads.
+   #[must_use]
+   pub fn literal_sites(&self, needle: &[u8]) -> Vec<usize> {
       let mut sites = Vec::new();
       for hit in self.text(needle) {
          let loads = self.loads_of(hit.saturating_sub(LITERAL_REACH)..hit + 1);
@@ -472,7 +478,7 @@ impl<'img> Index<'img> {
                .map(|&(site, _)| site),
          );
       }
-      self.funcs(sites)
+      sites
    }
 
    /// Every `(ptr, len)` pair in data that points at UTF-8 bytes in the image,

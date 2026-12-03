@@ -9,7 +9,11 @@
 //! `Interactivity`. Its callers move the `Img` through style setters into
 //! `Img::into_any_element`, the call whose result leaves the frame.
 
-use std::collections::HashMap;
+use std::collections::{
+   BTreeMap,
+   BTreeSet,
+   HashMap,
+};
 
 use crate::{
    Found,
@@ -35,6 +39,10 @@ const MIN_ANY_SITES: usize = 1;
 
 /// The longest asset path Discord passes.
 const MAX_PATH: usize = 200;
+/// How far past a path load, and how many calls, to look for the builder
+/// taking it.
+const NEAR: usize = 0x40;
+const NEAR_CALLS: usize = 2;
 
 /// GPUI's `Img` element builders.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -167,33 +175,6 @@ fn img_new(ix: &Index<'_>, interactivity: usize) -> Found<(usize, Vec<usize>)> {
    let isa = ix.isa;
    let ptr = isa.slot_arg(0).ok_or("no first argument register")?;
    let len = isa.slot_arg(1).ok_or("no second argument register")?;
-   let asset_path = |target: usize, size: u64| {
-      let Ok(size) = usize::try_from(size) else {
-         return false;
-      };
-      (5..=MAX_PATH).contains(&size)
-         && ix.image.read(target, size).is_some_and(|path| {
-            (path.ends_with(b".svg") || path.ends_with(b".png"))
-               && path
-                  .iter()
-                  .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
-         })
-   };
-   let mut path_sites = HashMap::<usize, Vec<usize>>::new();
-   for needle in [&b".svg"[..], b".png"] {
-      for func in ix.literal(needle).iter() {
-         let steps = func.flat_steps();
-         flow::walk(isa, &steps, |_, step, regs| {
-            if let Op::Call(callee) = step.op
-               && let (Val::Addr(target), Val::Imm(size)) =
-                  (regs[usize::from(ptr)], regs[usize::from(len)])
-               && asset_path(target, size)
-            {
-               path_sites.entry(callee).or_default().push(func.start);
-            }
-         });
-      }
-   }
    let copies_interactivity = |callee: usize| {
       ix.func(callee).is_ok_and(|func| {
          func.steps().iter().any(|step| {
@@ -202,6 +183,43 @@ fn img_new(ix: &Index<'_>, interactivity: usize) -> Found<(usize, Vec<usize>)> {
          })
       })
    };
+   let sites = [&b".svg"[..], b".png"]
+      .into_iter()
+      .flat_map(|needle| ix.literal_sites(needle))
+      .collect::<Vec<_>>();
+   // Only the functions calling a builder handed a path near its load get the
+   // full walk: walking all 1491 that load a path took 80 ms on macOS 2498,
+   // where 45 callees take one and two copy the interactivity.
+   let candidates = handed_paths(ix, &sites, ptr, len)
+      .into_iter()
+      .filter(|&callee| copies_interactivity(callee))
+      .collect::<Vec<_>>();
+   let calling = candidates
+      .iter()
+      .filter_map(|&callee| ix.func(callee).ok())
+      .flat_map(|callee| callee.flat_call_sites())
+      .filter_map(|site| ix.function(site).map(|func| func.start))
+      .collect::<BTreeSet<_>>();
+   let walked = sites
+      .iter()
+      .filter_map(|&site| ix.function(site))
+      .filter(|func| calling.contains(&func.start))
+      .map(|func| (func.start, func))
+      .collect::<BTreeMap<_, _>>();
+   let mut path_sites = HashMap::<usize, Vec<usize>>::new();
+   for func in walked.values() {
+      let steps = func.flat_steps();
+      flow::walk(isa, &steps, |_, step, regs| {
+         if let Op::Call(callee) = step.op
+            && candidates.contains(&callee)
+            && let (Val::Addr(target), Val::Imm(size)) =
+               (regs[usize::from(ptr)], regs[usize::from(len)])
+            && asset_path(ix, target, size)
+         {
+            path_sites.entry(callee).or_default().push(func.start);
+         }
+      });
+   }
    path_sites
       .into_iter()
       .map(|(callee, mut callers)| {
@@ -209,7 +227,61 @@ fn img_new(ix: &Index<'_>, interactivity: usize) -> Found<(usize, Vec<usize>)> {
          callers.dedup();
          (callee, callers)
       })
-      .filter(|(callee, callers)| callers.len() >= MIN_PATH_SITES && copies_interactivity(*callee))
+      .filter(|(_, callers)| callers.len() >= MIN_PATH_SITES)
       .max_by_key(|(_, callers)| callers.len())
       .ok_or_else(|| "no element builder takes asset paths".to_owned())
+}
+
+/// The callees of the first calls after each load in `sites` that are handed
+/// an asset path. A call [`img_new`]'s walk counts holds the path from its
+/// load on, which a walk from the load alone sees too, with any length set
+/// since.
+fn handed_paths(ix: &Index<'_>, sites: &[usize], ptr: Reg, len: Reg) -> BTreeSet<usize> {
+   let mut handed = BTreeSet::new();
+   for &site in sites {
+      let Some(func) = ix.function(site) else {
+         continue;
+      };
+      let mut calls = 0;
+      flow::walk(ix.isa, &func.flat_steps_between(site, site + NEAR), |_, step, regs| {
+         let Op::Call(callee) = step.op else {
+            return;
+         };
+         calls += 1;
+         // The length may be set before the load, out of sight here.
+         let path = match (regs[usize::from(ptr)], regs[usize::from(len)]) {
+            (Val::Addr(target), Val::Imm(size)) => asset_path(ix, target, size),
+            (Val::Addr(target), _) => some_asset_path(ix, target),
+            _ => false,
+         };
+         if path && calls <= NEAR_CALLS {
+            handed.insert(callee);
+         }
+      });
+   }
+   handed
+}
+
+/// Whether the `size` bytes at `target` are an `.svg` or `.png` path.
+fn asset_path(ix: &Index<'_>, target: usize, size: u64) -> bool {
+   let Ok(size) = usize::try_from(size) else {
+      return false;
+   };
+   (5..=MAX_PATH).contains(&size)
+      && ix.image.read(target, size).is_some_and(|path| {
+         (path.ends_with(b".svg") || path.ends_with(b".png")) && path.iter().all(|&byte| path_byte(byte))
+      })
+}
+
+/// Whether [`asset_path`] holds for `target` at some size.
+fn some_asset_path(ix: &Index<'_>, target: usize) -> bool {
+   let Some(bytes) = ix.image.read(target, MAX_PATH) else {
+      return (5..=MAX_PATH as u64).any(|size| asset_path(ix, target, size));
+   };
+   let run = bytes.iter().position(|&byte| !path_byte(byte)).unwrap_or(bytes.len());
+   (5..=run).any(|size| bytes[..size].ends_with(b".svg") || bytes[..size].ends_with(b".png"))
+}
+
+fn path_byte(byte: u8) -> bool {
+   byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)
 }
