@@ -1030,7 +1030,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = counts::pending_counts(ix)?;
-         hookable(ix, counts::home_count(ix, found.friend_requests)?)
+         hookable(ix, counts::home_count(ix, found.friend_requests)?.func)
       },
    },
    #[cfg(desktop_locators)]
@@ -1039,7 +1039,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = counts::pending_counts(ix)?;
-         hookable(ix, counts::home_badge(ix, found.friend_requests)?)
+         hookable(ix, counts::home_badge(ix, found.friend_requests)?.func)
       },
    },
    #[cfg(desktop_locators)]

@@ -71,23 +71,93 @@ pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
    })
 }
 
+/// How a Home count or badge gets the friend requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FriendRequests {
+   /// Counted in its own code, so a hook on the friend requests count misses it.
+   Inlined,
+   /// Through [`PendingCounts::friend_requests`], whose hook already applies.
+   Called,
+}
+
+/// A Home count or badge and how it gets the friend requests.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Home {
+   pub func:            usize,
+   pub friend_requests: FriendRequests,
+}
+
 /// `u32 f(&RelationshipStore)`, the number on the Home button.
 ///
 /// It adds other counts to the friend requests `friend_requests` counts,
 /// inlined but for its one call, which counts the game friend requests. The
 /// Home button is the other caller of that which counts incoming requests and
-/// returns a plain count.
-pub fn home_count(ix: &Index<'_>, friend_requests: usize) -> Found<usize> {
-   game_requests(ix, friend_requests)?
-      .callers()
-      .filter(|func| {
-         func.start != friend_requests && !returns_badge(ix, func) && counts_incoming(func)
+/// returns a plain count. Newer builds call `friend_requests` itself instead.
+pub fn home_count(ix: &Index<'_>, friend_requests: usize) -> Found<Home> {
+   // Build 2383 adds a memoized `(out, cell, &Store, _)` caller, later builds
+   // an `(out, &Store)` one.
+   let plain = |func: &Func<'_>| {
+      !returns_badge(ix, func) && !reads_arg(ix, func, 1) && !reads_arg(ix, func, 2)
+   };
+   home(
+      ix,
+      friend_requests,
+      "Home count",
+      |func| counts_incoming(func) && plain(func),
+      plain,
+   )
+}
+
+/// The one Home count or badge among the callers of the game friend requests
+/// count that `inlined` accepts, or else among the callers of
+/// `friend_requests` that `called` accepts.
+fn home(
+   ix: &Index<'_>,
+   friend_requests: usize,
+   what: &str,
+   inlined: impl Fn(&Func<'_>) -> bool,
+   called: impl Fn(&Func<'_>) -> bool,
+) -> Found<Home> {
+   let home = |func: Func<'_>, how| {
+      Home {
+         func:            func.start,
+         friend_requests: how,
+      }
+   };
+   game_requests(ix, friend_requests)
+      .and_then(|game| {
+         game
+            .callers()
+            .filter(|func| func.start != friend_requests && inlined(func))
+            .one(what)
       })
-      // Build 2383 adds a memoized `(out, cell, &Store, _)` caller, later
-      // builds an `(out, &Store)` one.
-      .filter(|func| !reads_arg(ix, func, 1) && !reads_arg(ix, func, 2))
-      .one("Home count")
-      .map(|func| func.start)
+      .map(|func| home(func, FriendRequests::Inlined))
+      .or_else(|err| {
+         ix.func(friend_requests)?
+            .callers()
+            .filter(|func| {
+               store_calls(ix, func).is_ok_and(|calls| calls.contains(&friend_requests))
+                  && called(func)
+            })
+            .one(what)
+            .map(|func| home(func, FriendRequests::Called))
+            .map_err(|_| err)
+      })
+}
+
+/// What `func` calls while its first argument register still holds the store
+/// it was passed.
+fn store_calls(ix: &Index<'_>, func: &Func<'_>) -> Found<Vec<usize>> {
+   let store = ix.isa.arg(0).ok_or("no first argument register")?;
+   let mut calls = Vec::new();
+   flow::follow(ix.isa, &func.steps(), store, |step, holds| {
+      if let Op::Call(target) = step.op
+         && holds(store)
+      {
+         calls.push(target);
+      }
+   });
+   Ok(calls)
 }
 
 /// Whether `func` reads argument register `index` before writing it.
@@ -118,12 +188,14 @@ fn reads_arg(ix: &Index<'_>, func: &Func<'_>, index: usize) -> bool {
 /// State 2 is a count, state 1 an unread dot. The badge is the caller of the
 /// game friend requests count which returns a count beside its state. It shares
 /// [`home_count`]'s friend requests but not its message requests.
-pub fn home_badge(ix: &Index<'_>, friend_requests: usize) -> Found<usize> {
-   game_requests(ix, friend_requests)?
-      .callers()
-      .filter(|func| func.start != friend_requests && returns_badge(ix, func))
-      .one("Home badge")
-      .map(|func| func.start)
+pub fn home_badge(ix: &Index<'_>, friend_requests: usize) -> Found<Home> {
+   home(
+      ix,
+      friend_requests,
+      "Home badge",
+      |func| returns_badge(ix, func),
+      |func| returns_badge(ix, func) && !reads_arg(ix, func, 2),
+   )
 }
 
 /// How many tallies a build keeps. macOS keeps a second one with the first's
@@ -275,12 +347,14 @@ fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize) -> Found<usize> {
    Err(format!("the badge call at {site:#x} has no count source"))
 }
 
-/// The one call `friend_requests` makes, which counts the game friend requests.
+/// The one call `friend_requests` passes its store to, which counts the game
+/// friend requests. Newer builds also call a relationship predicate.
 fn game_requests<'ix>(ix: &'ix Index<'ix>, friend_requests: usize) -> Found<Func<'ix>> {
-   let calls = ix.func(friend_requests)?.calls();
+   let mut calls = store_calls(ix, &ix.func(friend_requests)?)?;
+   calls.dedup();
    let [game_requests] = calls[..] else {
       return Err(format!(
-         "friend requests count at {friend_requests:#x} makes {} calls, not 1",
+         "friend requests count at {friend_requests:#x} passes its store to {} calls, not 1",
          calls.len()
       ));
    };
