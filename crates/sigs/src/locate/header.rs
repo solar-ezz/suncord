@@ -283,8 +283,15 @@ fn name_site(
          let Ok(helper) = ix.func(helper) else {
             continue;
          };
-         let callers = helper.flat_callers();
-         if callers.is_empty() || callers.iter().any(|caller| caller.start != builder) {
+         // Sites outside any function do not count, as in `flat_callers`.
+         let mut called = false;
+         let only_builder = helper.flat_call_sites_all(|site| {
+            ix.function(site).is_none_or(|caller| {
+               called = true;
+               caller.start == builder
+            })
+         });
+         if !only_builder || !called {
             continue;
          }
          let Some((producer, users)) = source(at) else {

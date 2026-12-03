@@ -828,14 +828,33 @@ impl<'ix> Func<'ix> {
          .call_sites(self.start)
          .into_iter()
          .flat_map(|site| {
-            let stub = self.ix.function(site).filter(|caller| {
-               self.ix.outlined(caller.start, 12).is_some_and(|steps| {
-                  steps.last().map(|step| step.op) == Some(Op::Jump(self.start))
-               })
-            });
-            stub.map_or_else(|| vec![site], |stub| self.ix.call_sites(stub.start))
+            self
+               .stub_at(site)
+               .map_or_else(|| vec![site], |stub| self.ix.call_sites(stub.start))
          })
          .collect()
+   }
+
+   /// Whether `keep` holds for every site of [`Func::flat_call_sites`],
+   /// stopping at the first it fails. Callers asking this of a shared helper
+   /// would otherwise look for a stub around each of its thousands of sites.
+   pub fn flat_call_sites_all(&self, mut keep: impl FnMut(usize) -> bool) -> bool {
+      self.ix.call_sites(self.start).into_iter().all(|site| {
+         match self.stub_at(site) {
+            Some(stub) => self.ix.call_sites(stub.start).into_iter().all(&mut keep),
+            None => keep(site),
+         }
+      })
+   }
+
+   /// The arm64 outlined stub holding `site` when it ends in a jump here.
+   fn stub_at(&self, site: usize) -> Option<Self> {
+      self.ix.function(site).filter(|caller| {
+         self
+            .ix
+            .outlined(caller.start, 12)
+            .is_some_and(|steps| steps.last().map(|step| step.op) == Some(Op::Jump(self.start)))
+      })
    }
 
    /// The function after this one in the image.
