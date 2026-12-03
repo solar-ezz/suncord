@@ -93,16 +93,24 @@ pub fn modal(ix: &Index<'_>, div_into_any: usize, div: &DivLayout) -> Found<Moda
    let modal_new = modal_new(ix)?;
    let (modal_into_any, size) = into_any(ix, MODAL_TYPE)?;
    let (button_into_any, _) = into_any(ix, BUTTON_TYPE)?;
+   // Crates that build their own copy of a modal's setters call it once or
+   // twice, where dialogs call the shared one hundreds of times.
+   let most_called = |what: &str, found: &[(usize, usize, usize)]| {
+      let counts = found
+         .iter()
+         .enumerate()
+         .map(|(at, &(func, ..))| (ix.call_sites(func).len(), at));
+      clear_winner(what, counts, 4).map(|at| found[at])
+   };
    let footers = pushers(ix, button_into_any, size);
-   let (modal_footer_button, vec_push_any, footer) = one("Modal::footer_button", &footers)?;
+   let (modal_footer_button, vec_push_any, footer) = most_called("Modal::footer_button", &footers)?;
    let children = pushers(ix, div_into_any, size)
       .into_iter()
       .filter(|&(func, push, vec)| {
          func != modal_footer_button && push == vec_push_any && vec != footer
       })
-      .map(|(func, _, vec)| (func, vec))
       .collect::<Vec<_>>();
-   let (modal_child_div, children) = one("Modal::child<Div>", &children)?;
+   let (modal_child_div, _, children) = most_called("Modal::child<Div>", &children)?;
    let setters = ix
       .func(modal_new)?
       .callers()
