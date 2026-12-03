@@ -175,9 +175,12 @@ struct State {
    profiles:          BTreeMap<u64, Profile>,
 }
 
-/// The cache row a call member's name and avatar come from.
+/// The cache rows a call member's name and avatar come from.
 #[derive(Clone)]
 struct Profile {
+   /// The server whose nickname `name` may be, since a member's nickname
+   /// differs between servers.
+   guild:  u64,
    name:   String,
    avatar: Option<String>,
 }
@@ -603,7 +606,20 @@ fn sync_account(next: Option<u64>) -> bool {
    changed
 }
 
-async fn user_profile(user: u64) -> Option<Profile> {
+/// `user`'s nickname in `guild`, which Discord's own voice rows show first.
+async fn nickname(guild: u64, user: u64) -> Option<String> {
+   let rows = sql(
+      "SELECT json_extract(CAST(v AS TEXT), '$.nick') AS nick FROM members WHERE k = ? LIMIT 1"
+         .to_owned(),
+      vec![format!("{guild:020}:{user:020}")],
+   )
+   .await
+   .ok()?;
+   let nick = rows.rows.first()?.first().and_then(text)?;
+   (!nick.is_empty()).then(|| nick.to_owned())
+}
+
+async fn user_profile(guild: u64, user: u64) -> Option<Profile> {
    let rows = sql(
       "SELECT json_extract(CAST(v AS TEXT), '$.username') AS username, json_extract(CAST(v AS \
        TEXT), '$.global_name') AS global_name, json_extract(CAST(v AS TEXT), '$.avatar') AS \
@@ -622,8 +638,10 @@ async fn user_profile(user: u64) -> Option<Profile> {
    let global = at("global_name")
       .and_then(|index| row.get(index))
       .and_then(text);
-   let name = global
-      .filter(|name| !name.is_empty())
+   let nick = nickname(guild, user).await;
+   let name = nick
+      .as_deref()
+      .or(global.filter(|name| !name.is_empty()))
       .or_else(|| username.filter(|name| !name.is_empty()))?
       .to_owned();
    let avatar = at("avatar").and_then(|index| row.get(index)).and_then(text);
@@ -631,6 +649,7 @@ async fn user_profile(user: u64) -> Option<Profile> {
       .and_then(|index| row.get(index))
       .and_then(text);
    Some(Profile {
+      guild,
       name,
       avatar: Some(avatar_url(user, avatar, discriminator)),
    })
@@ -661,15 +680,19 @@ async fn resolve_profiles(channels: &[Channel]) -> bool {
                .call_channel
                .iter()
                .filter(|(_, call)| **call == channel.id)
-               .map(|(&user, _)| user)
+               .map(|(&user, _)| (user, channel.guild))
          })
-         .filter(|user| !state.profiles.contains_key(user))
-         .filter(|user| state.profile_attempts.get(user).copied().unwrap_or(0) < PROFILE_RETRIES)
+         .filter(|(user, guild)| {
+            state.profiles.get(user).is_none_or(|profile| profile.guild != *guild)
+         })
+         .filter(|(user, _)| {
+            state.profile_attempts.get(user).copied().unwrap_or(0) < PROFILE_RETRIES
+         })
          .collect::<BTreeSet<_>>()
    });
    let mut missing = false;
-   for user in users {
-      match user_profile(user).await {
+   for (user, guild) in users {
+      match user_profile(guild, user).await {
          Some(profile) => {
             STATE.with_borrow_mut(|state| {
                state.profiles.insert(user, profile);
