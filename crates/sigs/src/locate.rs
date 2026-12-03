@@ -1171,24 +1171,24 @@ pub const LOCATORS: &[Locator] = &[
       name:     "channel row",
       families: DESKTOP,
       run:      |ix| {
-         match channel::channel_row(ix) {
-            Ok(row) => {
-               Ok(format!(
-                  "{} (label call {:#x}, channel [{}+{:#x}], label +{:#x}, {})",
-                  hookable(ix, row.func)?,
-                  row.site,
-                  row.frame,
-                  row.channel,
-                  row.label,
-                  row.args.map_or_else(
-                     || "no window".to_owned(),
-                     |args| format!("window +{:#x}, app +{:#x}", args.window, args.app)
-                  )
-               ))
-            },
-            Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
-            Err(err) => Err(err),
-         }
+         let row = channel::channel_row(ix)?;
+         let (frame, entry) = if ix.isa == crate::index::Isa::Aarch64 {
+            let setter = hookable(ix, row.setter)?;
+            ("sp".to_owned(), format!(", setter {setter}, name [sp+{:#x}]", row.name))
+         } else {
+            (row.frame.to_string(), String::new())
+         };
+         Ok(format!(
+            "{} (label call {:#x}, channel [{frame}+{:#x}], label +{:#x}, {}{entry})",
+            hookable(ix, row.func)?,
+            row.site,
+            row.channel,
+            row.label,
+            row.args.map_or_else(
+               || "no window".to_owned(),
+               |args| format!("window +{:#x}, app +{:#x}", args.window, args.app)
+            )
+         ))
       },
    },
    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]

@@ -488,10 +488,14 @@ pub struct ChannelRow {
    pub func:    usize,
    /// The one call setting a `ListItem` label in the row.
    pub site:    usize,
+   pub setter:  usize,
    /// What the island hands the detour, which the slot is read from.
    pub frame:   Frame,
    /// `[frame+channel]` is the row's channel id.
    pub channel: usize,
+   /// `frame+name` is the name the setter is handed, from which arm64's
+   /// entry hook on the setter finds the frame.
+   pub name:    usize,
    /// The label's `AnyElement` in the list item the setter returns.
    pub label:   usize,
    /// Where the row keeps its `window` and `cx`, when its prologue spills
@@ -510,9 +514,6 @@ pub struct RenderArgs {
    pub app:    usize,
 }
 
-/// Why a build other than Windows reports no channel row.
-pub const WINDOWS_ONLY: &str = "Windows only";
-
 /// Finds [`ChannelRow`] from the row's `sidebar-channel` id.
 ///
 /// ```text
@@ -523,7 +524,7 @@ pub const WINDOWS_ONLY: &str = "Windows only";
 /// ```
 pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
    if ix.isa != (Isa::X86_64 { win64: true }) {
-      return Err(WINDOWS_ONLY.to_owned());
+      return stack_row(ix);
    }
    let func = ix.literal(CHANNEL_ROW_ID).one("channel row")?;
    let steps = func.steps();
@@ -582,19 +583,198 @@ pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
          }
       })
       .ok_or("the channel id is not loaded from the frame")?;
-   let (call_at, label) = label_call(ix, &steps, stored_at, (loaded_at, channel))?;
+   let (call_at, label, name) = label_call(ix, &steps, stored_at, (loaded_at, channel))?;
    let call = steps[call_at];
+   let Op::Call(setter) = call.op else {
+      return Err(format!("the label call at {:#x} is no direct call", call.at));
+   };
    if !rows::hookable(ix, &call) {
       return Err(format!("the label call at {:#x} cannot be hooked", call.at));
    }
    Ok(ChannelRow {
       func: func.start,
       site: call.at,
+      setter,
       frame: Frame::Reg(iced_x86::Register::RBP),
       channel,
+      name: usize::try_from(name).map_err(|_| "the name sits below the frame")?,
       label,
       args: render_args(ix, &steps, call_at),
    })
+}
+
+/// The channel id's offset in its `ElementId` below the name's pointer.
+const CHANNEL_BELOW_NAME: isize = 0x10;
+
+/// [`channel_row`] for frames addressed from the stack pointer, System V's
+/// and arm64's, whose outlined stubs store the id's fields straight to `sp`.
+///
+/// The row stores the `ch-name` literal into the name's id and the channel id
+/// it loaded from a stack slot 16 bytes below it, then hands the label setter
+/// three stack slots, the name last. Slots are relative to the stack pointer
+/// at that call.
+fn stack_row(ix: &Index<'_>) -> Found<ChannelRow> {
+   let func = ix.literal(CHANNEL_ROW_ID).one("channel row")?;
+   let steps = func.flat_steps();
+   let names = ix.text(CHANNEL_NAME_ID);
+   let window = ix.isa.slot_arg(1).ok_or("no window argument register")?;
+   let app = ix.isa.slot_arg(2).ok_or("no app argument register")?;
+   let FrameAccesses {
+      stores,
+      writes,
+      spills,
+      calls,
+   } = frame_accesses(ix, &steps, [window, app]);
+
+   let literal_stores = stores
+      .iter()
+      .filter(|(_, _, val)| matches!(val, Val::Addr(target) if names.contains(target)))
+      .map(|&(index, slot, _)| (index, slot))
+      .collect::<Vec<_>>();
+   let (name_at, name_field) = one("channel name id store", &literal_stores)?;
+   let channels = stores
+      .iter()
+      .filter(|&&(index, slot, _)| {
+         index.abs_diff(name_at) <= ID_WINDOW && slot == name_field - CHANNEL_BELOW_NAME
+      })
+      .filter_map(|&(index, _, val)| {
+         match val {
+            Val::Spilled { slot, bias: 0 } => Some((index, slot)),
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   let (stored_at, channel) = one("channel id store", &channels)?;
+
+   let setters = calls
+      .iter()
+      .filter_map(|&(index, callee, sp, passed)| {
+         Some((index, callee, sp, passed, label_slot(ix, callee)?))
+      })
+      .collect::<Vec<_>>();
+   let (call_at, setter, sp_at, passed, label) = one("channel row label setter call", &setters)?;
+   let call = steps[call_at];
+   if call_at < stored_at || ix.function(call.at).map(|it| it.start) != Some(func.start) {
+      return Err(format!(
+         "the label call at {:#x} is not the row's own after the name",
+         call.at
+      ));
+   }
+   let Val::Stack(sp_at) = sp_at else {
+      return Err(format!("the stack pointer is lost at the label call {:#x}", call.at));
+   };
+   let Some(Val::Stack(name)) = passed[2] else {
+      return Err(format!("the label call at {:#x} passes no name slot", call.at));
+   };
+   if !passed.iter().all(|arg| matches!(arg, Some(Val::Stack(_)))) {
+      return Err(format!("the label call at {:#x} passes no stack slots", call.at));
+   }
+   if matches!(ix.isa, Isa::X86_64 { .. }) && !rows::hookable(ix, &call) {
+      return Err(format!("the label call at {:#x} cannot be hooked", call.at));
+   }
+   let overlaps = |slot: isize, from: usize| {
+      writes.iter().any(|&(index, at, size)| {
+         (from..call_at).contains(&index)
+            && if size == 0 { at == slot } else { at < slot + 8 && slot < at + size }
+      })
+   };
+   if overlaps(channel, stored_at) {
+      return Err("the channel id slot changes before the label call".to_owned());
+   }
+   let from_sp = |slot: isize| usize::try_from(slot - sp_at).ok();
+   let spill = |reg: Reg| {
+      let (index, _, slot) = spills.iter().find(|&&(index, of, _)| of == reg && index < call_at)?;
+      (!overlaps(*slot, index + 1)).then_some(())?;
+      from_sp(*slot)
+   };
+   let args = spill(window).zip(spill(app)).map(|(window, app)| RenderArgs { window, app });
+   Ok(ChannelRow {
+      func: func.start,
+      site: call.at,
+      setter,
+      frame: Frame::Stack,
+      channel: from_sp(channel).ok_or("the channel id sits below the stack pointer")?,
+      name: from_sp(name).ok_or("the name sits below the stack pointer")?,
+      label,
+      args,
+   })
+}
+
+/// What one walk over a row addressing its frame from the stack pointer finds,
+/// each with its step's index and slots relative to the stack pointer on
+/// entry.
+struct FrameAccesses {
+   /// 8-byte register stores, with the value stored.
+   stores: Vec<(usize, isize, Val)>,
+   /// Every write and its bytes, 0 for taking a slot's address.
+   writes: Vec<(usize, isize, isize)>,
+   /// Stores of what an argument register held on entry, with the register.
+   spills: Vec<(usize, Reg, isize)>,
+   /// Direct calls with the stack pointer and the return slot, first and
+   /// second slot arguments.
+   calls:  Vec<(usize, usize, Val, [Option<Val>; 3])>,
+}
+
+fn frame_accesses(ix: &Index<'_>, steps: &[Step], args: [Reg; 2]) -> FrameAccesses {
+   let held = args.map(|reg| holders(ix.isa, steps, reg));
+   let sp = usize::from(ix.isa.sp());
+   let mut found = FrameAccesses {
+      stores: Vec::new(),
+      writes: Vec::new(),
+      spills: Vec::new(),
+      calls:  Vec::new(),
+   };
+   flow::walk(ix.isa, steps, |index, step, regs| {
+      let at = |base: Reg, offset: isize| {
+         match regs[usize::from(base)] {
+            Val::Stack(slot) => Some(slot + offset),
+            _ => None,
+         }
+      };
+      match step.op {
+         Op::Store {
+            value,
+            base,
+            offset,
+            size,
+         } => {
+            let Some(slot) = at(base, offset) else {
+               return;
+            };
+            found.writes.push((index, slot, isize::from(size)));
+            if let (Value::Reg(reg), 8) = (value, size) {
+               found.stores.push((index, slot, regs[usize::from(reg)]));
+               let spilled = args
+                  .iter()
+                  .zip(&held)
+                  .find(|(_, mask)| mask[index] & 1 << reg != 0);
+               found
+                  .spills
+                  .extend(spilled.map(|(&arg, _)| (index, arg, slot)));
+            }
+         },
+         Op::StorePair {
+            base, offset, size, ..
+         } => {
+            let write = at(base, offset).map(|slot| (index, slot, 2 * isize::from(size)));
+            found.writes.extend(write);
+         },
+         Op::Offset { base, offset, .. } => {
+            found.writes.extend(at(base, offset).map(|slot| (index, slot, 0)));
+         },
+         Op::Call(callee) => {
+            let arg = |reg: Option<Reg>| reg.map(|reg| regs[usize::from(reg)]);
+            let passed = [
+               Some(regs[usize::from(ix.isa.sret())]),
+               arg(ix.isa.slot_arg(0)),
+               arg(ix.isa.slot_arg(1)),
+            ];
+            found.calls.push((index, callee, regs[sp], passed));
+         },
+         _ => {},
+      }
+   });
+   found
 }
 
 /// Where the row's prologue spills its third and fourth arguments, both left
@@ -633,7 +813,7 @@ fn label_call(
    steps: &[Step],
    stored_at: usize,
    (loaded_at, slot): (usize, usize),
-) -> Found<(usize, usize)> {
+) -> Found<(usize, usize, isize)> {
    let setters = steps
       .iter()
       .enumerate()
@@ -677,7 +857,7 @@ fn label_call(
    {
       return Err(format!("the channel id slot changes at {:#x}", step.at));
    }
-   Ok((call_at, label))
+   Ok((call_at, label, args[2]))
 }
 
 /// The index of the instruction that last set `reg` before `at`, or `None`
@@ -749,12 +929,19 @@ fn label_slot(ix: &Index<'_>, setter: usize) -> Option<usize> {
    if func.size() > MAX_LABEL_SETTER {
       return None;
    }
-   let named = func.loads().into_iter().any(|addr| {
-      ix.location_at(addr)
+   // macOS builds can load the location in an outlined stub.
+   let named = func.flat_steps().iter().any(|step| {
+      let (Op::Addr { target, .. } | Op::Global { target, .. }) = step.op else {
+         return false;
+      };
+      ix.location_at(target)
          .is_some_and(|location| ix.str_of(location.file).ends_with(LIST_ITEM_SOURCE))
    });
    if !named {
       return None;
+   }
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return item_field(ix, &func);
    }
    let steps = func.steps();
    if !returns_sret(ix, &steps) {
@@ -823,4 +1010,27 @@ fn returns_sret(ix: &Index<'_>, steps: &[Step]) -> bool {
    setter_of(ix, steps, returned, kept).is_some_and(
       |saved| matches!(steps[saved].op, Op::Move { dst, src } if dst == kept && src == sret),
    )
+}
+
+/// The one field of the item a System V or arm64 label setter takes the
+/// address of, to drop the old label in place. The item stays in a
+/// callee-saved register, where Win64 spills it.
+fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
+   let steps = func.flat_steps();
+   let held = holders(ix.isa, &steps, ix.isa.slot_arg(0)?);
+   let mut fields = steps
+      .iter()
+      .zip(&held)
+      .filter_map(|(step, mask)| {
+         match step.op {
+            Op::Offset { base, offset, .. } if mask & 1 << base != 0 && offset > 0 => {
+               usize::try_from(offset).ok()
+            },
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   fields.sort_unstable();
+   fields.dedup();
+   one("list item label field", &fields).ok()
 }
