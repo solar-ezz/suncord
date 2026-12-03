@@ -22,6 +22,7 @@ import struct
 import zipfile
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 
 def read_uleb128(buf: bytes, off: int) -> tuple[int, int]:
@@ -366,7 +367,10 @@ def main() -> None:
     ]
     props_table = table_holding(inits, {"absolute", "accessibilityActions"})
     props_in = load_props_in(repo_root)
-    shifted = next((i for i, (a, b) in enumerate(zip(props_in, props_table)) if a != b), None)
+    shifted = next(
+        (i for i, (a, b) in enumerate(zip(props_in, props_table, strict=False)) if a != b),
+        None,
+    )
     if shifted is not None:
         print(f"props.in index {shifted} is {props_in[shifted]!r}, the APK has {props_table[shifted]!r}: regenerate props.in")
     elif len(props_table) != len(props_in):
@@ -385,7 +389,7 @@ def main() -> None:
     meth_re = re.compile(r"^([A-Z][A-Za-z0-9_]+)\.([A-Za-z0-9_]+) (\d+)$")
     ev_re = re.compile(r"^(@[A-Za-z0-9_]+) (\d+)$")
 
-    modules: dict[str, dict] = {}
+    modules: dict[str, dict[str, Any]] = {}
     methods_by_mod: dict[str, dict[str, int]] = defaultdict(dict)
     events: dict[str, int] = {}
 
@@ -416,6 +420,9 @@ def main() -> None:
 
     aids = extract_accessibility_ids(repo_root)
 
+    host_modules = dict(sorted(modules.items(), key=lambda kv: kv[1]["id"]))
+    host_events = dict(sorted(events.items(), key=lambda kv: kv[1]))
+
     schema = {
         "versionCode": args.version_code,
         "viewKinds": view_kinds,
@@ -423,8 +430,8 @@ def main() -> None:
         "props": props_table,
         "wireTypeHints": WIRE_TYPE_HINTS,
         "overlayProps": OVERLAY_PROPS,
-        "hostModules": dict(sorted(modules.items(), key=lambda kv: kv[1]["id"])),
-        "hostEvents": dict(sorted(events.items(), key=lambda kv: kv[1])),
+        "hostModules": host_modules,
+        "hostEvents": host_events,
         "manaIcons": mana_icons,
         "accessibilityIds": aids,
     }
