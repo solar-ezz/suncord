@@ -95,7 +95,10 @@ pub fn video_fallbacks(ix: &Index<'_>) -> Found<VideoFallbacks> {
          missing.site
       ));
    }
-   let mut users = sites
+   // ELF arm64 reaches `contains` through a linker veneer, whose callers hold
+   // the calls.
+   let flat = ix.func(contains)?.flat_call_sites();
+   let mut users = flat
       .iter()
       .filter_map(|&site| ix.function(site))
       .collect::<Vec<_>>();
@@ -105,11 +108,11 @@ pub fn video_fallbacks(ix: &Index<'_>) -> Found<VideoFallbacks> {
       .into_iter()
       .filter(|call| call.callee == contains)
       .collect::<Vec<_>>();
-   if calls.len() != sites.len() {
+   if calls.len() != flat.len() {
       return Err(format!(
          "{} of {contains:#x}'s {} calls decode",
          calls.len(),
-         sites.len()
+         flat.len()
       ));
    }
    if let Some(other) = calls.iter().find(|call| {
