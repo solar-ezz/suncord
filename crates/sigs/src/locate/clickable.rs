@@ -3,7 +3,6 @@
 
 use std::collections::{
    BTreeMap,
-   BTreeSet,
    HashMap,
 };
 
@@ -15,6 +14,7 @@ use crate::{
       Isa,
       Op,
       Reg,
+      Step,
       Value,
       flow,
    },
@@ -100,7 +100,7 @@ fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
    );
    let found = works
       .iter()
-      .filter_map(|func| placement(ix.isa, func))
+      .filter_map(|func| placement(ix.isa, func).map(|(new, field, _)| (new, field)))
       .collect::<Vec<_>>();
    let (new, tooltip) = match found.as_slice() {
       [found] => *found,
@@ -141,7 +141,8 @@ fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize
       .map(|(func, _)| func)
       .ok_or("no caller of Clickable::into_any builds one")?;
    let unset = unset_bytes(ix.isa, &new);
-   let mut placements = BTreeSet::new();
+   // Each placement, and whether a caller stores a constant there.
+   let mut placements = BTreeMap::<usize, bool>::new();
    // arm64 builds reach `new` through outlined stubs that end in a jump to it.
    let stubs = new
       .callers()
@@ -153,16 +154,26 @@ fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize
       .map(|stub| stub.start)
       .collect::<Vec<_>>();
    for caller in new.flat_callers().iter() {
-      if let Some((_, tooltip)) = placement(ix.isa, caller).filter(|&(called, tooltip)| {
-         (called == new.start || stubs.contains(&called)) && unset.contains(&tooltip)
-      }) {
-         placements.insert(tooltip);
+      if let Some((_, tooltip, value)) =
+         placement(ix.isa, caller).filter(|&(called, tooltip, _)| {
+            (called == new.start || stubs.contains(&called)) && unset.contains(&tooltip)
+         })
+      {
+         *placements.entry(tooltip).or_default() |= matches!(value, Value::Imm(_));
       }
    }
-   // arm64 callers also set the byte before the placement this way, so only a
-   // placement every caller agrees on counts.
-   let tooltip = match placements.iter().collect::<Vec<_>>().as_slice() {
-      [tooltip] => **tooltip,
+   // arm64 callers also set the byte before the placement this way, from a
+   // flag they computed. Only the placement is ever set to a constant side.
+   let constant = placements
+      .iter()
+      .filter_map(|(&tooltip, &constant)| constant.then_some(tooltip))
+      .collect::<Vec<_>>();
+   let tooltip = match (
+      placements.keys().collect::<Vec<_>>().as_slice(),
+      constant.as_slice(),
+   ) {
+      ([tooltip], _) => **tooltip,
+      (_, [tooltip]) => *tooltip,
       _ => {
          return Err(format!(
             "Clickable::new {:#x} callers' tooltip placements: {placements:x?}",
@@ -172,11 +183,8 @@ fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize
    };
    let new = new.start;
    let length = ix.isa.arg(2).ok_or("no third argument register")?;
-   let steps = into_any.flat_steps();
-   let size = steps
-      .iter()
-      .enumerate()
-      .find_map(|(at, step)| {
+   let copied = |steps: &[Step]| {
+      steps.iter().enumerate().find_map(|(at, step)| {
          let Op::Imm { reg, value } = step.op else {
             return None;
          };
@@ -187,6 +195,11 @@ fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize
                .any(|step| matches!(step.op, Op::Imm { reg, .. } if reg == length)))
          .then(|| usize::try_from(value).ok())?
       })
+   };
+   // Flattening turns an ELF `memcpy` PLT stub's `br` into plain steps, so
+   // its call is only seen unflattened.
+   let size = copied(&into_any.flat_steps())
+      .or_else(|| copied(&into_any.steps()))
       .ok_or_else(|| format!("Clickable::into_any {:#x} copies no value", into_any.start))?;
    if tooltip >= size {
       return Err(format!(
@@ -196,9 +209,9 @@ fn element_placement(ix: &Index<'_>, into_any: &Func<'_>) -> Found<(usize, usize
    Ok((new, size, tooltip))
 }
 
-/// `(new, field)`: a copy as long as a byte field's offset, the field stored
-/// right after, and the call building the value before them.
-fn placement(isa: Isa, func: &Func<'_>) -> Option<(usize, usize)> {
+/// `(new, field, value)`: a copy as long as a byte field's offset, the field
+/// stored right after, and the call building the value before them.
+fn placement(isa: Isa, func: &Func<'_>) -> Option<(usize, usize, Value)> {
    let (destination, length) = copy_regs(isa)?;
    let steps = func.steps();
    steps.iter().enumerate().find_map(|(at, step)| {
@@ -225,23 +238,46 @@ fn placement(isa: Isa, func: &Func<'_>) -> Option<(usize, usize)> {
          _ => (None, 0),
       };
       let byte = start.checked_add(field)?;
-      let stored = steps[at + 1..].iter().take(8).any(|step| {
-         matches!(
-            step.op,
-            Op::Store { base: b, offset, size: 1, .. }
-               if offset == byte && base.is_none_or(|base| base == b)
-         )
-      });
-      if !stored {
-         return None;
-      }
+      let (store, stored) =
+         steps
+            .iter()
+            .enumerate()
+            .skip(at + 1)
+            .take(8)
+            .find_map(|(index, step)| {
+               match step.op {
+                  Op::Store {
+                     value,
+                     base: b,
+                     offset,
+                     size: 1,
+                  } if offset == byte && base.is_none_or(|base| base == b) => Some((index, value)),
+                  _ => None,
+               }
+            })?;
+      // arm64 stores a constant through a register it set just before.
+      let stored = match stored {
+         Value::Reg(held) => {
+            steps[at + 1..store]
+               .iter()
+               .rev()
+               .find_map(|step| {
+                  match step.op {
+                     Op::Imm { reg, value } if reg == held => Some(Value::Imm(value)),
+                     _ => None,
+                  }
+               })
+               .unwrap_or(stored)
+         },
+         Value::Imm(_) => stored,
+      };
       let new = steps[..at].iter().rev().take(12).find_map(|step| {
          match step.op {
             Op::Call(callee) => Some(callee),
             _ => None,
          }
       })?;
-      Some((new, usize::try_from(field).ok()?))
+      Some((new, usize::try_from(field).ok()?, stored))
    })
 }
 
