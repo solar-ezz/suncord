@@ -478,6 +478,10 @@ pub struct SettingsTitle {
    pub header:    usize,
    /// The header's call of the page-name function for the title.
    pub call:      usize,
+   /// Which argument holds the settings state the header reads the active
+   /// page from: the first on macOS before 2498, else the second, after a
+   /// closure slot the header takes.
+   pub state_arg: usize,
 }
 
 /// The page-name function, the translate call each page's case shares (right
@@ -489,6 +493,9 @@ pub struct SettingsTitle {
 /// last call of the page-name function is the title's.
 pub fn settings_title(ix: &Index<'_>, page_offset: usize) -> Found<SettingsTitle> {
    const SETUP: usize = 8;
+   // macOS opens the header with outlined saves, and Windows arm64 with a
+   // stack probe, before the page read.
+   const STATE_HEAD: usize = 64;
    const HEAD: usize = 40;
 
    let name = ix.func(settings_label(ix)?.func)?;
@@ -540,11 +547,27 @@ pub fn settings_title(ix: &Index<'_>, page_offset: usize) -> Found<SettingsTitle
       .map(|step| step.at)
       .next_back()
       .ok_or("the settings header never names its page")?;
+   let reads_page = |arg: usize| {
+      let Some(entry) = ix.isa.arg(arg) else {
+         return false;
+      };
+      let mut reads = false;
+      let steps = header.flat_steps();
+      flow::follow(ix.isa, &steps[..steps.len().min(STATE_HEAD)], entry, |step, holds| {
+         reads |= matches!(step.op, Op::Load { base, offset, size: 1, .. }
+            if offset == page && holds(base));
+      });
+      reads
+   };
+   let state_arg = (0..4)
+      .find(|&arg| reads_page(arg))
+      .ok_or("the settings header reads the page from no argument")?;
    Ok(SettingsTitle {
       name: name.start,
       translate,
       header: header.start,
       call,
+      state_arg,
    })
 }
 
