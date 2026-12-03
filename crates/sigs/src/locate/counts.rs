@@ -47,7 +47,7 @@ pub struct PendingCounts {
 /// argument was copied from.
 pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
    let (list, friends_call, badge) = badge_call(ix, FRIENDS_BADGE)?;
-   let (_, requests_call, requests_badge) = badge_call(ix, MESSAGE_REQUESTS_BADGE)?;
+   let (requests_list, requests_call, requests_badge) = badge_call(ix, MESSAGE_REQUESTS_BADGE)?;
    let badges = if badge == requests_badge {
       vec![badge]
    } else if same_shape(ix, badge, requests_badge) || same_arity(ix, badge, requests_badge) {
@@ -58,7 +58,7 @@ pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
       ));
    };
    let friend_requests = count_source(ix, &list, friends_call)?;
-   let message_requests = count_source(ix, &list, requests_call)?;
+   let message_requests = count_source(ix, &requests_list, requests_call)?;
    if !counts_incoming(&ix.func(friend_requests)?) {
       return Err(format!(
          "friend requests count at {friend_requests:#x} compares no type with 3"
@@ -264,16 +264,10 @@ fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize) -> Found<usize> {
             }
          },
          Op::Call(_) if ix.isa.caller_saved() & 1 << reg != 0 => {
-            return Err(format!(
-               "a call at {:#x} clobbers the friends count",
-               step.at
-            ));
+            return Err(format!("a call at {:#x} clobbers the count", step.at));
          },
          _ if step.writes & 1 << reg != 0 => {
-            return Err(format!(
-               "the friends count at {:#x} is no call's result",
-               step.at
-            ));
+            return Err(format!("the count at {:#x} is no call's result", step.at));
          },
          _ => {},
       }
