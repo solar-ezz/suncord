@@ -193,7 +193,7 @@ pub fn walk(isa: Isa, steps: &[Step], mut visit: impl FnMut(usize, &Step, &Regs)
 ///
 /// `holds(reg)` tells whether `reg` carries the value `entry` held on entry: a
 /// copy of it, or a reload of a slot it was spilled to through a base register
-/// left alone since. A call clobbers the caller-saved copies.
+/// left alone since (pairs included). A call clobbers the caller-saved copies.
 pub fn follow(
    isa: Isa,
    steps: &[Step],
@@ -230,6 +230,20 @@ pub fn follow(
             offset,
             size: 8,
          } if spills.contains(&(base, offset)) => (None, Some(reg)),
+         Op::LoadPair {
+            regs: [first, second],
+            base,
+            offset,
+            size: 8,
+         } => {
+            let slot = |at| spills.contains(&(base, at));
+            let reg = if slot(offset) {
+               Some(first)
+            } else {
+               slot(offset + 8).then_some(second)
+            };
+            (None, reg)
+         },
          _ => (None, None),
       };
       copies &= !step.writes;
