@@ -251,6 +251,14 @@ pub fn redraw_windows() {
             {
                send_id_unit(delegate, key_status, ptr::null_mut());
             }
+            // A window that is already key ignores the key change above, so a
+            // resize notification makes GPUI refresh it as well.
+            let resized = sel(c"windowDidResize:");
+            if !delegate.is_null()
+               && send_responds(delegate, sel(c"respondsToSelector:"), resized)
+            {
+               send_id_unit(delegate, resized, ptr::null_mut());
+            }
          }
       }
    });
