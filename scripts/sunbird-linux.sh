@@ -29,7 +29,8 @@ if [ "${1:-}" = --uninstall ]; then
    exit 0
 fi
 
-no_runtime= launcher_only=
+no_runtime=''
+launcher_only=''
 while :; do
    case ${1:-} in
       --no-runtime | --gate-only) no_runtime=1 ;;
@@ -46,8 +47,8 @@ fi
 # What the site serves is loaded into Discord, so only https, or plain http to
 # this machine for testing.
 case $site in
-   https://*) proto==https ;;
-   http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) proto==http ;;
+   https://*) proto='=https' ;;
+   http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) proto='=http' ;;
    *)
       echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
       exit 1

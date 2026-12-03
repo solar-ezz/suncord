@@ -15,7 +15,7 @@ for abi in arm64_v8a armeabi_v7a x86_64; do splits+=("config.$abi"); done
 for dpi in ldpi mdpi tvdpi hdpi xhdpi xxhdpi xxxhdpi; do splits+=("config.$dpi"); done
 # Android names language splits by language alone; the tracker 404s on the
 # ones Discord doesn't ship.
-for lang in af am ar as az be bg bn bs ca cs da de el en es et eu fa fi fr gl gu he hi hr hu \
+for lang in af am ar as az be bg bn bs ca cs da de el en es et eu fa 'fi' fr gl gu he hi hr hu \
    hy id in is it iw ja ka kk km kn ko ky lo lt lv mk ml mn mr ms my nb ne nl no or pa pl pt ro \
    ru si sk sl sq sr sv sw ta te th tl tr uk ur uz vi zh zu; do
    splits+=("config.$lang")

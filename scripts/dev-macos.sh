@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TARGET="${CARGO_TARGET_DIR:-$REPO/target}"
 SUNBIRD="$HOME/Library/Application Support/Sunbird"
 COPY="$SUNBIRD/Sunbird.app"
