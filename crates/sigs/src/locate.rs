@@ -2059,6 +2059,29 @@ pub fn opening_hookable(image: &Image<'_>, func: usize, end: usize) -> Found<()>
    Ok(())
 }
 
+/// The one candidate `decode` accepts, else its refusal of the last one or how
+/// many it accepted.
+#[cfg(desktop_locators)]
+pub(crate) fn one_decoded<C, T>(
+   what: &str,
+   candidates: impl IntoIterator<Item = C>,
+   decode: impl Fn(C) -> Found<T>,
+) -> Found<T> {
+   let mut found = Vec::new();
+   let mut refusal = None;
+   for candidate in candidates {
+      match decode(candidate) {
+         Ok(value) => found.push(value),
+         Err(err) => refusal = Some(err),
+      }
+   }
+   match (found.len(), refusal) {
+      (1, _) => Ok(found.remove(0)),
+      (0, Some(err)) => Err(err),
+      (count, _) => Err(format!("{what} matched {count} times")),
+   }
+}
+
 /// The top `(count, value)` if it beats the runner-up `margin` times over.
 #[cfg(desktop_locators)]
 pub(crate) fn clear_winner(

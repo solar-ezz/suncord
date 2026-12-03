@@ -127,7 +127,22 @@ pub fn member_row(ix: &Index<'_>) -> Found<MemberRow> {
       return Err("no argument registers".to_owned());
    };
    let anchors = ix.text(MEMBER_ID);
-   let func = one_loader(ix, &anchors, "member row")?;
+   // Other views format the same id, but only the list's row hands it to the
+   // closure adding the name.
+   crate::locate::one_decoded("member row", loaders(ix, &anchors), |func| {
+      member_row_in(ix, func, &anchors, env_arg, id_arg)
+   })
+}
+
+/// [`member_row`] in one function loading the id template.
+fn member_row_in(
+   ix: &Index<'_>,
+   func: Func<'_>,
+   anchors: &[usize],
+   env_arg: Reg,
+   id_arg: Reg,
+) -> Found<MemberRow> {
+   let isa = ix.isa;
    let code = Code::new(ix, func.flat_steps());
    let template = code
       .steps
@@ -594,6 +609,16 @@ fn vector(ix: &Index<'_>, step: &Step) -> Option<(bool, usize, Reg, isize)> {
 /// The one function loading any of `anchors`, an arm64 outlined stub's
 /// callers in its place.
 fn one_loader<'ix>(ix: &'ix Index<'_>, anchors: &[usize], what: &str) -> Found<Func<'ix>> {
+   let funcs = loaders(ix, anchors);
+   match funcs[..] {
+      [func] => Ok(func),
+      _ => Err(format!("{what} matched {} times", funcs.len())),
+   }
+}
+
+/// The functions loading any of `anchors`, an arm64 outlined stub's callers in
+/// its place.
+fn loaders<'ix>(ix: &'ix Index<'_>, anchors: &[usize]) -> Vec<Func<'ix>> {
    let mut funcs = anchors
       .iter()
       .flat_map(|&anchor| {
@@ -605,10 +630,7 @@ fn one_loader<'ix>(ix: &'ix Index<'_>, anchors: &[usize], what: &str) -> Found<F
       .collect::<Vec<_>>();
    funcs.sort_unstable_by_key(|func| func.start);
    funcs.dedup_by_key(|func| func.start);
-   match funcs[..] {
-      [func] => Ok(func),
-      _ => Err(format!("{what} matched {} times", funcs.len())),
-   }
+   funcs
 }
 
 /// Whether x86 functions `first` and `second` run the same instructions up
