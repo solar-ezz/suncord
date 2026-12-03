@@ -4,21 +4,31 @@
 use std::borrow::Cow;
 
 use phoenix_hook::{
+   arm64::{
+      self,
+      Insn,
+      cond,
+   },
    image::Image,
    pattern::Pattern,
 };
 
 use crate::{
    Found,
+   index::{
+      Isa,
+      Native,
+      Op,
+      op::decode,
+   },
    one,
 };
 
 /// The host's call into the guest, which takes `{data, vtable}` and calls
-/// `vtable[dispatch](data, bytes, len, out)`: `mov x19, x3; ldp x8, x9, [x0];
-/// cmp x2, #0; csinc x1, x1, xzr, ne; ldr x9, [x9, #0x20]; mov x0, x8; blr x9`.
-const BRIDGE: Pattern = Pattern::new(
-   "F3 03 03 AA 08 24 40 A9 5F 00 00 F1 21 14 9F 9A 29 ?? ?? F9 E0 03 08 AA 20 01 3F D6",
-);
+/// `vtable[dispatch](data, bytes, len)`. Its registers move between builds, so
+/// this finds the top half of `csinc x1, xB, xzr, ne` and [`dispatch_call`]
+/// checks the rest. The runtime hooks the bridge before it builds an index.
+const CSINC: Pattern = Pattern::new("?? ?? 9F 9A");
 
 /// The guest boxing itself for the host, once per constructor: `mov w0, #0x18;
 /// bl malloc; cbz x0; ldur q0; str q0, [x0]; ldr x8; str x8, [x0, #0x10];
@@ -51,16 +61,14 @@ pub struct Bridge {
 }
 
 pub fn bridge(image: &Image<'_>) -> Found<Bridge> {
-   let call = one("guest bridge", &image.scan(BRIDGE))?;
-   let load = image
-      .read(call + 16, 4)
-      .ok_or("guest bridge: the vtable load is unmapped")?;
-   let load = u32::from_le_bytes([load[0], load[1], load[2], load[3]]);
-   // `ldr x9, [x9, #imm]`, whose 12-bit immediate counts words.
-   if load & 0xFFC0_03FF != 0xF940_0129 {
-      return Err(format!("guest bridge at {call:#x}: no vtable load into x9"));
-   }
-   let dispatch = ((load >> 10) & 0xFFF) as usize * 8;
+   let calls = image
+      .scan(CSINC)
+      .into_iter()
+      .filter_map(|at| dispatch_call(image, at).map(|dispatch| (at, dispatch)))
+      .collect::<Vec<_>>();
+   let [(call, dispatch)] = calls[..] else {
+      return Err(format!("guest bridge matched {} times", calls.len()));
+   };
 
    let boxes = image.scan(GUEST_BOX);
    let vtables = boxes
@@ -102,6 +110,47 @@ pub fn bridge(image: &Image<'_>) -> Found<Bridge> {
       dispatch,
       host_vtable,
    })
+}
+
+/// The dispatch slot offset when the `csinc` at `at` opens the guest bridge's
+/// call: `ldp xD, xV, [xS]` within three steps before it, `csinc x1, xB, xzr,
+/// ne`, then within two steps `ldr xV, [xV, #imm]` and within two more `blr
+/// xV`.
+fn dispatch_call(image: &Image<'_>, at: usize) -> Option<usize> {
+   let Insn::Csinc {
+      rd: 1,
+      rm: 31,
+      cond: cond::NE,
+      wide: true,
+      ..
+   } = arm64::decode(image.read_u32(at)?, at)
+   else {
+      return None;
+   };
+   let steps = decode(image, Isa::Aarch64, at.checked_sub(12)?, at + 20);
+   let csinc = steps.iter().position(|step| step.at == at)?;
+   let (load, vtable, dispatch) = (csinc + 1..csinc + 3).find_map(|load| {
+      match steps.get(load)?.op {
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 8,
+         } if reg == base => Some((load, reg, usize::try_from(offset).ok()?)),
+         _ => None,
+      }
+   })?;
+   let calls = steps[load + 1..]
+      .iter()
+      .take(2)
+      .any(|step| matches!(step.native, Native::Arm64(Insn::Blr { rn }) if rn == vtable));
+   let paired = steps[..csinc].iter().any(|step| {
+      matches!(
+         step.op,
+         Op::LoadPair { regs: [_, second], offset: 0, size: 8, .. } if second == vtable
+      )
+   });
+   (calls && paired).then_some(dispatch)
 }
 
 /// The address an `adrp xN; add xN, xN, #lo` pair at `at` builds.
