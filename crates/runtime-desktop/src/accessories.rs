@@ -424,10 +424,10 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
-/// Fast read-only tint lookup for `build_body_detour` (called inside
+/// Fast read-only tint lookup for the body and header detours (called inside
 /// `MessageRow::render`). Cache misses are queued right afterward by
 /// `render_row_detour`, which triggers a repaint.
-fn lookup_cached_tint(message_id: u64) -> Option<u32> {
+pub fn cached_tint(message_id: u64) -> Option<u32> {
    match CACHE.read().ok()?.get(message_id)? {
       CacheEntry::Ready(items) | CacheEntry::Partial(items) => {
          items.iter().rev().find_map(|item| item.tint)
@@ -474,10 +474,14 @@ pub fn invalidate_discord_windows() {
    }
 }
 
-/// The message id currently being rendered on this thread on macOS arm64.
-#[cfg(arm64_desktop)]
+std::thread_local! {
+   /// The message the render on this thread is drawing, read by header hooks.
+   static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The message id currently being rendered on this thread.
 pub fn current_rendering_message_id() -> u64 {
-   arm64::current_rendering_message_id()
+   RENDERING.with(std::cell::Cell::get)
 }
 
 /// Locates and hooks Discord's GPUI `MessageRow::render` from `DllMain`.
@@ -609,7 +613,7 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
    // decoded from `build_message_body`'s own `message_id` read.
    let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
    let Some(argb) = (message_id != 0)
-      .then(|| lookup_cached_tint(message_id))
+      .then(|| cached_tint(message_id))
       .flatten()
    else {
       return build();
@@ -676,9 +680,11 @@ unsafe extern "C" fn render_row_detour(
          }
       }
    }
+   let prev = RENDERING.with(|slot| slot.replace(message_id));
    // SAFETY: forwards all arguments verbatim to the original
    // `MessageRow::render`.
    let out = unsafe { orig(sret, row, a2, a3, s0, s1, s2, s3, s4, s5, s6) };
+   RENDERING.with(|slot| slot.set(prev));
 
    if !sret.is_null() {
       decorate(sret, message_id);
@@ -841,6 +847,7 @@ mod arm64 {
    use phoenix_sigs::locate::message::MessageRow;
 
    use super::{
+      RENDERING,
       RawAnyElement,
       decorate,
    };
@@ -866,15 +873,6 @@ mod arm64 {
 
    static ORIG: OnceLock<RenderFn> = OnceLock::new();
    static ROW: OnceLock<MessageRow> = OnceLock::new();
-
-   std::thread_local! {
-      /// The message the render on this thread is drawing, read by header hooks.
-      static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-   }
-
-   pub fn current_rendering_message_id() -> u64 {
-      RENDERING.with(std::cell::Cell::get)
-   }
 
    /// Hooks the row render, returning whether it did.
    pub fn install(image: &Image<'static>, row: MessageRow) -> bool {

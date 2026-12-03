@@ -9,6 +9,9 @@
 //!
 //! The header only knows the message id, so a worker looks its author up in
 //! Phoenix's message store once per message.
+//!
+//! A message tint also colors the name: the name producer takes the role color
+//! as an argument ([`header::name_color`]), which a detour swaps for the tint.
 
 use std::{
    collections::HashSet,
@@ -155,9 +158,102 @@ fn keep(text: &str, cap: usize) -> Option<&'static str> {
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
 
+/// `Some(Hsla)` as the name producers take the name's color: a `u32` tag, then
+/// the color.
+#[repr(C)]
+struct NameColor {
+   tag:  u32,
+   hsla: [f32; 4],
+}
+
+/// The tint of the message rendering on this thread, as its name's color.
+fn name_tint() -> Option<NameColor> {
+   if !accessories::active() {
+      return None;
+   }
+   let argb = accessories::cached_tint(accessories::current_rendering_message_id())?;
+   Some(NameColor {
+      tag:  1,
+      hsla: crate::gpui::argb_to_hsla(argb),
+   })
+}
+
+/// The name producer up to its color, then the rest of its registers and the
+/// stack words its callers pass, all forwarded untouched.
+type ProducerFn = unsafe extern "C" fn(
+   usize,
+   usize,
+   usize,
+   *const NameColor,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+) -> *mut c_void;
+
+static PRODUCERS: [OnceLock<ProducerFn>; SITES] = [const { OnceLock::new() }; SITES];
+
+/// Hooks the name producers that take the name's color.
+fn install_name_tint(image: &Image<'static>, producers: &[usize]) {
+   let detours: [usize; SITES] = [
+      producer_detour::<0> as *const () as usize,
+      producer_detour::<1> as *const () as usize,
+      producer_detour::<2> as *const () as usize,
+   ];
+   for ((&producer, detour), orig) in producers.iter().zip(detours).zip(&PRODUCERS) {
+      // SAFETY: runs from `prepare` before Discord threads execute; the detour
+      // forwards every argument register and the stack words callers pass.
+      let Some(hooked) = (unsafe {
+         crate::hook::<ProducerFn>(
+            image,
+            producer,
+            detour,
+            "desktop headers: name color hook failed",
+         )
+      }) else {
+         continue;
+      };
+      let _ = orig.set(hooked);
+      log::info!("desktop headers: hooked the name color @ {producer:#x}");
+   }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn producer_detour<const PRODUCER: usize>(
+   a0: usize,
+   a1: usize,
+   a2: usize,
+   color: *const NameColor,
+   a4: usize,
+   a5: usize,
+   s0: usize,
+   s1: usize,
+   s2: usize,
+   s3: usize,
+   s4: usize,
+   s5: usize,
+   s6: usize,
+   s7: usize,
+) -> *mut c_void {
+   let Some(orig) = PRODUCERS[PRODUCER].get() else {
+      return std::ptr::null_mut();
+   };
+   let tint = std::panic::catch_unwind(name_tint).ok().flatten();
+   let color = tint.as_ref().map_or(color, std::ptr::from_ref);
+   // SAFETY: forwards the producer's own arguments, the color swapped for one
+   // of the same layout that outlives the call.
+   unsafe { orig(a0, a1, a2, color, a4, a5, s0, s1, s2, s3, s4, s5, s6, s7) }
+}
+
 /// Hooks the header builders' name calls, from `DllMain`.
 pub fn install(image: &Image<'static>, found: Result<Located, String>) {
-   let (symbols, sites, frame) = match found {
+   let (symbols, sites, frame, tinted) = match found {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop headers: {err}, skipping");
@@ -187,11 +283,12 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
          Err(err) => log::warn!("desktop headers: header name hook failed: {err}"),
       }
    }
+   install_name_tint(image, &tinted);
 }
 
-/// The symbols, the call adding the name in each header builder, and what the
-/// detours read the message id from.
-type Located = (Symbols, Vec<usize>, Frame);
+/// The symbols, the call adding the name in each header builder, what the
+/// detours read the message id from, and the name producers taking a color.
+type Located = (Symbols, Vec<usize>, Frame, Vec<usize>);
 
 /// Finds [`Located`]. Runs before any hook goes in.
 pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<Located, String> {
@@ -241,7 +338,15 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
       }
    };
    let sites = found.sites.iter().map(|site| site.site).collect();
-   Ok((symbols, sites, Frame::of(phoenix_hook::x86::Abi::of(image))))
+   let tinted = crate::located::get("header::name_color", || header::name_color(ix, &found))
+      .inspect_err(|err| log::warn!("desktop headers: {err}, names keep their color"))
+      .map_or_else(|_| Vec::new(), |color| color.producers);
+   Ok((
+      symbols,
+      sites,
+      Frame::of(phoenix_hook::x86::Abi::of(image)),
+      tinted,
+   ))
 }
 
 /// Message id to author id, `0` while the lookup is pending or found nothing.
@@ -511,6 +616,7 @@ pub mod arm64 {
       accessories,
       append_icons,
       icons_for_message,
+      name_tint,
    };
 
    type NameProducerFn = unsafe extern "C" fn(
@@ -546,6 +652,8 @@ pub mod arm64 {
       svg_new:    SvgNewFn,
       push_svg:   PushSvgFn,
       svg_color:  usize,
+      /// Whether the producer's fourth argument is the name's color.
+      tints:      bool,
    }
 
    static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -581,6 +689,11 @@ pub mod arm64 {
          );
          return;
       }
+      let tints = crate::located::get("header::name_color", || {
+         phoenix_sigs::locate::header::name_color(ix, &header)
+      })
+      .inspect_err(|err| log::warn!("desktop headers: {err}, names keep their color"))
+      .is_ok_and(|color| color.producers.contains(&name_producer));
       let Some(svg_new_thunk) = sret_caller(header.svg.new) else {
          log::warn!("desktop headers: no memory for svg_new thunk");
          return;
@@ -615,6 +728,7 @@ pub mod arm64 {
             svg_new: std::mem::transmute::<usize, SvgNewFn>(svg_new_thunk),
             push_svg: std::mem::transmute::<usize, PushSvgFn>(header.svg.push),
             svg_color: header.svg.color,
+            tints,
          }
       };
       let _ = SYMBOLS.set(symbols);
@@ -655,7 +769,15 @@ pub mod arm64 {
       let Some(symbols) = SYMBOLS.get() else {
          return std::ptr::null_mut();
       };
-      // SAFETY: forwards every register and stack word to the original builder.
+      let tint = symbols
+         .tints
+         .then(|| std::panic::catch_unwind(name_tint).ok().flatten())
+         .flatten();
+      let a3 = tint
+         .as_ref()
+         .map_or(a3, |tint| std::ptr::from_ref(tint).addr());
+      // SAFETY: forwards every register and stack word to the original builder,
+      // the color swapped for one of the same layout that outlives the call.
       let ret = unsafe {
          (symbols.orig_name)(
             a0, a1, a2, a3, a4, a5, a6, a7, f0, f1, f2, f3, f4, f5, f6, f7, s0, s1, s2, s3, s4, s5,

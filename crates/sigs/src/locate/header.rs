@@ -6,6 +6,8 @@
 //! passing what a producer only the builders call returned. Decorations are
 //! drawn as Discord's node SVG leaves.
 
+use phoenix_hook::arm64::Insn;
+
 use crate::{
    Found,
    index::{
@@ -569,6 +571,66 @@ pub struct NameStyle {
    pub line_height: usize,
    /// The name's line height before `scale`, in px.
    pub height:      f32,
+}
+
+/// The header name producers whose fourth argument is the name's color, an
+/// `Option<Hsla>`: a `u32` tag, then four `f32`s.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NameColor {
+   pub producers: Vec<usize>,
+}
+
+/// Locates [`NameColor`]: the producers that read the tag at the start of
+/// what their fourth argument points to, arm64 stepping past it to the color
+/// with the same load.
+pub fn name_color(ix: &Index<'_>, header: &MessageHeader) -> Found<NameColor> {
+   const REACH: usize = 0x100;
+   let color = ix.isa.arg(3).ok_or("no fourth argument register")?;
+   let mut producers = header
+      .sites
+      .iter()
+      .map(|site| site.producer)
+      .collect::<Vec<_>>();
+   producers.sort_unstable();
+   producers.dedup();
+   producers.retain(|&producer| {
+      let Ok(func) = ix.func(producer) else {
+         return false;
+      };
+      let flat = func.flat_steps();
+      let mut tagged = false;
+      flow::follow(ix.isa, &flat[..flat.len().min(REACH)], color, |step, holds| {
+         if let Op::CmpMem {
+            base,
+            offset: 0,
+            size: 1 | 4,
+            value: 0,
+         }
+         | Op::Load {
+            base,
+            offset: 0,
+            size: 1 | 4,
+            ..
+         } = step.op
+         {
+            tagged |= holds(base);
+         }
+         if let Native::Arm64(Insn::Writeback {
+            rn,
+            imm: 4,
+            load: true,
+            ..
+         }) = step.native
+         {
+            tagged |= holds(rn);
+         }
+      });
+      tagged
+   });
+   if producers.is_empty() {
+      return Err("no header name producer reads a color tag".into());
+   }
+   Ok(NameColor { producers })
 }
 
 /// The functions holding the header name calls.
