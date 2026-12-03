@@ -394,12 +394,12 @@ impl Plugin for Translate {
          return;
       };
       let options = Options::load();
-      let channels = options
+      let enabled = options
          .channels
          .split(',')
          .filter_map(|part| part.trim().parse::<u64>().ok())
-         .collect::<Vec<_>>();
-      if !channels.contains(&channel) {
+         .any(|id| id == channel);
+      if !enabled {
          return;
       }
       let content = message.content().unwrap_or_default();
