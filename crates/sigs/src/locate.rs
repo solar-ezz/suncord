@@ -2009,8 +2009,16 @@ pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
       crate::index::Isa::Aarch64 | crate::index::Isa::Thumb2 => 0,
    };
    let width = isize::try_from(ix.image.pointer_width).ok()?;
+   let mut steps = func.steps();
+   // An arm64 opening can move `sp` with a single pre-indexed `str`, which
+   // `Op` leaves out.
+   for step in &mut steps {
+      if let Native::Arm64(Insn::Writeback { rn, imm, .. }) = step.native {
+         step.writeback = Some((rn, imm));
+      }
+   }
    let mut highest = None::<isize>;
-   crate::index::flow::walk(ix.isa, &func.steps(), |_, step, vals| {
+   crate::index::flow::walk(ix.isa, &steps, |_, step, vals| {
       if let Op::Load { base, offset, .. } = step.op
          && let crate::index::flow::Val::Stack(at) = vals[usize::from(base)]
       {
