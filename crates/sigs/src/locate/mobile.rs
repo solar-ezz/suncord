@@ -22,15 +22,32 @@ use crate::{
 /// `Some(true)`. They share a body: compare the gate state with 2, read a
 /// flag byte off the first argument, and return 2 (`None`) early.
 pub fn access_gate(ix: &Index<'_>) -> Found<[usize; 2]> {
-   const HEAD: usize = 12;
+   const HEAD: usize = 14;
    let this = ix.isa.arg(0).ok_or("no first argument register")?;
    let ret = ix.isa.ret();
    let shaped = |head: &[Step]| {
-      let mut ops = head.iter().map(|step| step.op);
-      ops.any(|op| matches!(op, Op::Cmp { value: 2, .. }))
-         && ops.any(|op| matches!(op, Op::Load { base, size: 1, .. } if base == this))
-         && ops.any(|op| matches!(op, Op::Imm { reg, value: 2 } if reg == ret))
-         && ops.next() == Some(Op::Ret)
+      if !head.iter().any(|step| matches!(step.op, Op::Cmp { value: 2, .. })) {
+         return false;
+      }
+      let mut flags = vec![false; head.len()];
+      flow::walk(ix.isa, head, |at, step, regs| {
+         flags[at] = match step.op {
+            Op::Load { base, size: 1, .. } => base == this,
+            // Past 4095 the flag's offset goes in a register.
+            Op::LoadIndexed {
+               base,
+               index,
+               size: 1,
+               ..
+            } => base == this && matches!(regs[usize::from(index)], flow::Val::Imm(_)),
+            _ => false,
+         };
+      });
+      let mut steps = head.iter().zip(flags);
+      steps.any(|(step, _)| matches!(step.op, Op::Cmp { value: 2, .. }))
+         && steps.any(|(_, flag)| flag)
+         && steps.any(|(step, _)| matches!(step.op, Op::Imm { reg, value: 2 } if reg == ret))
+         && steps.next().map(|(step, _)| step.op) == Some(Op::Ret)
    };
    let mut evaluators = ix
       .heads(HEAD, shaped)
