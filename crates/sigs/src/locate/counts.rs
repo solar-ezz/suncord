@@ -198,12 +198,15 @@ pub fn home_badge(ix: &Index<'_>, friend_requests: usize) -> Found<Home> {
    )
 }
 
+/// The tally words the Friends page reads, `out[0..=4]`.
+const TAB_WORDS: u8 = 0b1_1111;
+
 /// How many tallies a build keeps. macOS keeps a second one with the first's
 /// loop, which x86 builds inline into the Friends page.
 pub const TALLIES: usize = 2;
 
-/// Each `fn(out: &mut [u64; 8], &RelationshipStore) -> out` that tallies the
-/// relationships by type.
+/// Each `fn(out: &mut [u64; N], &RelationshipStore) -> out` that tallies the
+/// relationships by type, with `N` 8 until build 2498 and 5 since.
 ///
 /// The Friends page badges its Pending tab with the incoming requests in
 /// `out[1]`, and shows the tab while `out[1..=4]` adds up to more than 0. A
@@ -216,18 +219,30 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
       .iter()
       .flat_map(Func::calls)
       .collect::<Vec<_>>();
-   let mut tallies = near
+   let mut sorting = near
       .iter()
       .filter_map(|&callee| ix.func(callee).ok())
       .flat_map(|func| func.calls())
       .chain(near.iter().copied())
-      .filter(|&callee| {
-         ix.func(callee)
-            .is_ok_and(|func| sorts_relationships(&func) && fills_slot(ix, &func))
+      .filter_map(|callee| {
+         let func = ix.func(callee).ok()?;
+         sorts_relationships(&func).then(|| (callee, filled_words(ix, &func)))
       })
       .collect::<Vec<_>>();
-   tallies.sort_unstable();
-   tallies.dedup();
+   sorting.sort_unstable();
+   sorting.dedup();
+   // arm64 builds keep a 5-word tally beside the 8-word one, so the 5 words
+   // the page reads only qualify where no 8-word tally is left.
+   let widest = if sorting.iter().any(|&(_, words)| words == u8::MAX) {
+      u8::MAX
+   } else {
+      TAB_WORDS
+   };
+   let tallies = sorting
+      .into_iter()
+      .filter(|&(_, words)| words & widest == widest)
+      .map(|(callee, _)| callee)
+      .collect::<Vec<_>>();
    if tallies.len() > TALLIES {
       return Err(format!(
          "relationship counts matched {} times",
@@ -260,11 +275,11 @@ fn sorts_relationships(func: &Func<'_>) -> bool {
    compared(3) & compared(4) != 0
 }
 
-/// Whether `func` writes all 8 words of the `[u64; 8]` it returns through a
-/// slot.
-fn fills_slot(ix: &Index<'_>, func: &Func<'_>) -> bool {
+/// The words of the counts `func` returns through a slot that it writes, as a
+/// bit per word.
+fn filled_words(ix: &Index<'_>, func: &Func<'_>) -> u8 {
    let Some(slot) = ix.isa.slot() else {
-      return false;
+      return 0;
    };
    let mut words = 0_u8;
    let mut fill = |offset: isize| {
@@ -294,7 +309,7 @@ fn fills_slot(ix: &Index<'_>, func: &Func<'_>) -> bool {
          _ => {},
       }
    });
-   words == u8::MAX
+   words
 }
 
 /// The function loading the UI id `id`, and the site and callee of the call
