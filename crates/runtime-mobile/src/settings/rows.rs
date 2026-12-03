@@ -41,6 +41,11 @@ pub fn is_radius(key: Prop) -> bool {
 }
 
 pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
+   section_with_title(title, rows, None)
+}
+
+/// `section`, tinting the header when `title_color` is set.
+fn section_with_title(title: &str, rows: Vec<Tree>, title_color: Option<i64>) -> Tree {
    let layouts = templates();
    let mut section = Tree::from_template(&layouts.section);
    let mut group = Tree::from_template(&layouts.group);
@@ -55,6 +60,9 @@ pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
    if !title.is_empty() {
       let mut header = Tree::from_template(&layouts.header);
       header.set(Prop::TEXT, Some(text(title)));
+      if let Some(color) = title_color {
+         header.set(Prop::COLOR, Some(Value::I64(color)));
+      }
       section.kids.push(header);
    }
    section.kids.push(group);
@@ -130,8 +138,16 @@ pub fn value_row(label: &str, value: &str) -> Tree {
    root
 }
 
-/// A read-only notice, with the error tint when `danger`.
-pub fn notice_row(value: &str, danger: bool) -> Tree {
+/// A read-only notice: `title` heads the section and `value` wraps below,
+/// with both in the error tint when `danger`. Tinting the title keeps a notice
+/// that has no description distinct from a normal section heading.
+pub fn notice_section(title: &str, value: &str, danger: bool) -> Tree {
+   let color = danger.then(|| Color::Error.argb());
+   section_with_title(title, vec![notice_row(value, danger)], color)
+}
+
+/// A notice's body, with the error tint when `danger`.
+fn notice_row(value: &str, danger: bool) -> Tree {
    let mut root = value_row("", value);
    if let Some(node) = root
       .kids

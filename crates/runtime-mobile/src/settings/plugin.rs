@@ -18,7 +18,7 @@ use crate::settings::{
    rows::{
       InputKind,
       button_row,
-      notice_row,
+      notice_section,
       section,
       select_row,
       switch_row,
@@ -134,9 +134,10 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
             }
             rows.push(row);
          },
-         Control::Notice { danger } => fields.push(section(
+         Control::Notice { danger } => fields.push(notice_section(
             &setting.title,
-            vec![notice_row(description.unwrap_or(""), *danger)],
+            description.unwrap_or(""),
+            *danger,
          )),
          Control::Text(current) => fields.push(field(current, InputKind::Text)),
          Control::Secret(current) => fields.push(field(current, InputKind::Secret)),
