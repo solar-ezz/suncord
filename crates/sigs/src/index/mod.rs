@@ -763,9 +763,17 @@ impl<'ix> Func<'ix> {
    /// macOS setters open with a 7-instruction stub saving their arguments.
    #[must_use]
    pub fn flat_steps(&self) -> Vec<Step> {
+      self.flat_steps_between(self.start, self.end)
+   }
+
+   /// [`Func::flat_steps`] of the instructions from `from` to before `end`,
+   /// decoding nothing outside them.
+   #[must_use]
+   pub fn flat_steps_between(&self, from: usize, end: usize) -> Vec<Step> {
       const MOST: usize = 12;
       let mut flat = Vec::new();
-      for step in self.steps() {
+      let from = from.clamp(self.start, self.end);
+      for step in op::decode(self.ix.image, self.ix.isa, from, end.min(self.end)) {
          let (target, called) = match step.op {
             Op::Call(target) => (target, true),
             Op::Jump(target) if !(self.start..self.end).contains(&target) => (target, false),

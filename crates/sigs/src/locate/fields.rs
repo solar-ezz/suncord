@@ -737,9 +737,10 @@ fn placeholders(
    {
       return Ok(Placeholders::Field([first, second]));
    }
+   let keyed = key_calls(ix);
    let elements = [
-      placeholder_slot(ix, text_input_size),
-      placeholder_slot(ix, text_area_size),
+      placeholder_slot(ix, text_input_size, &keyed),
+      placeholder_slot(ix, text_area_size, &keyed),
    ];
    let [Some(text_input), Some(text_area)] = elements else {
       return Err(format!(
@@ -763,10 +764,7 @@ fn placeholders(
 /// first return or tail call, past which macOS keeps its landing pads. Each
 /// `*_LABEL` key the builder takes counts against it, since some fields hand
 /// the description builder a placeholder key.
-fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
-   const KEYS: [(&[u8], isize); 2] = [(b"_PLACEHOLDER", 1), (b"_LABEL", -1)];
-   // The translate call, then the builder taking its result.
-   const CALLS: usize = 3;
+fn placeholder_slot(ix: &Index<'_>, size: usize, keyed: &[(isize, Vec<(usize, usize)>)]) -> Option<usize> {
    const BUILDER: usize = 0x100;
    const SHARED_STRING: usize = 0x18;
    let sp = ix.isa.sp();
@@ -813,6 +811,36 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
    };
    let mut votes = HashMap::<usize, isize>::new();
    let mut seen = HashSet::new();
+   for (vote, calls) in keyed {
+      let found = calls
+         .iter()
+         .find_map(|&(call, target)| Some((call, builder_slot(target)?)));
+      if let Some((call, slot)) = found
+         && seen.insert(call)
+      {
+         *votes.entry(slot).or_default() += vote;
+      }
+   }
+   clear_winner(
+      "placeholder slot",
+      votes
+         .into_iter()
+         .filter_map(|(slot, count)| Some((usize::try_from(count).ok()?, slot))),
+      2,
+   )
+   .ok()
+}
+
+/// For each load of a `*_PLACEHOLDER` key (voting 1) and then of a `*_LABEL`
+/// key (voting -1), the vote and the first calls after it as `(call,
+/// target)`: the translate call, then the builder taking its result.
+fn key_calls(ix: &Index<'_>) -> Vec<(isize, Vec<(usize, usize)>)> {
+   const KEYS: [(&[u8], isize); 2] = [(b"_PLACEHOLDER", 1), (b"_LABEL", -1)];
+   const CALLS: usize = 3;
+   // Most keys load inside settings pages tens of kilobytes long, so each
+   // decodes from its load until it has its calls instead of from the start.
+   const WINDOW: usize = 0x100;
+   let mut keyed = Vec::new();
    for (text, vote) in KEYS {
       for hit in ix.text(text) {
          // The key is the closest loaded literal, as in `Index::literal`.
@@ -824,31 +852,30 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
             let Some(func) = ix.function(site) else {
                continue;
             };
-            let steps = func.flat_steps();
-            let Some(at) = steps.iter().position(|step| step.at == site) else {
-               continue;
+            let mut window = WINDOW;
+            let calls = loop {
+               let end = site.saturating_add(window).min(func.end);
+               let steps = func.flat_steps_between(site, end);
+               if steps.first().map(|step| step.at) != Some(site) {
+                  break None;
+               }
+               let calls = steps
+                  .iter()
+                  .filter_map(|step| callee(step).map(|target| (step.at, target)))
+                  .take(CALLS)
+                  .collect::<Vec<_>>();
+               if calls.len() == CALLS || end == func.end {
+                  break Some(calls);
+               }
+               window *= 2;
             };
-            let found = steps[at..]
-               .iter()
-               .filter_map(|step| callee(step).map(|target| (step.at, target)))
-               .take(CALLS)
-               .find_map(|(call, target)| Some((call, builder_slot(target)?)));
-            if let Some((call, slot)) = found
-               && seen.insert(call)
-            {
-               *votes.entry(slot).or_default() += vote;
+            if let Some(calls) = calls {
+               keyed.push((vote, calls));
             }
          }
       }
    }
-   clear_winner(
-      "placeholder slot",
-      votes
-         .into_iter()
-         .filter_map(|(slot, count)| Some((usize::try_from(count).ok()?, slot))),
-      2,
-   )
-   .ok()
+   keyed
 }
 
 /// `(func, entity, extent)` for each small function that opens by cloning an
