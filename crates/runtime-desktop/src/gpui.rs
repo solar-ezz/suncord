@@ -2106,8 +2106,14 @@ pub struct RowRender {
 }
 
 /// Adds inert rows around a native channel element. The viewport height is set separately.
+///
+/// # Safety
+///
+/// `sret` must point to an aligned, initialized `RawAnyElement` that this
+/// detour exclusively owns, and the element must stay valid until control
+/// returns to GPUI.
 #[cfg(windows)]
-pub fn wrap_with_channel_rows(
+pub unsafe fn wrap_with_channel_rows(
    sret: *mut RawAnyElement,
    anchor: u64,
    rows: &[RowRender],
@@ -2115,7 +2121,12 @@ pub fn wrap_with_channel_rows(
    anchor_height: f32,
 ) -> bool {
    let Some(sym) = SYMBOLS.get() else { return false };
-   if sym.div_push_any.is_none() || sym.str_into_any.is_none() || rows.is_empty() {
+   if sret.is_null()
+      || !sret.is_aligned()
+      || sym.div_push_any.is_none()
+      || sym.str_into_any.is_none()
+      || rows.is_empty()
+   {
       return false;
    }
    let b = Builder { sym };

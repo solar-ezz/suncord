@@ -417,6 +417,11 @@ pub fn install_api<'js>(ctx: &Ctx<'js>, ui: &Object<'js>, owner: &str) -> rquick
             anchors.insert(id, rows);
          }
       }
+      // A promise job of an unloaded plugin can still reach this binding after
+      // reading its rows, so re-check the original instance just before publishing.
+      if phoenix_runtime::js::granted(&ctx, &owner).is_none() {
+         return Ok(());
+      }
       replace_rows(&owner, anchors);
       Ok::<(), rquickjs::Error>(())
    })?)
@@ -570,7 +575,12 @@ unsafe extern "C" fn collect_heights(
    let heights = HEIGHTS.wait();
    // SAFETY: forwards the native vector return slot and iterator inputs unchanged.
    let result = unsafe { (heights.collect)(out, input) };
-   if result == out && !out.is_null() && !input.is_null() {
+   if result == out
+      && !out.is_null()
+      && !input.is_null()
+      && out.is_aligned()
+      && input.is_aligned()
+   {
       // SAFETY: the collector has initialized the output, and the iterator still borrows
       // its native model slices. Phoenix has yet to hand this vector to the viewport.
       unsafe { add_row_heights(&heights.located, &mut *out, &*input) };
@@ -592,9 +602,16 @@ unsafe fn add_row_heights(
       return;
    };
    let item_bytes = input.items_end.addr().saturating_sub(input.items.addr());
-   if input.items.is_null() || input.channels.is_null() || out.entries.is_null()
-      || out.len == 0 || out.len > out.capacity || input.end > 65_536
-      || input.end > item_bytes / 24 || input.end.checked_sub(input.start) != Some(out.len)
+   if input.items.is_null()
+      || input.channels.is_null()
+      || out.entries.is_null()
+      || !input.channels.is_aligned()
+      || !out.entries.is_aligned()
+      || out.len == 0
+      || out.len > out.capacity
+      || input.end > 65_536
+      || input.end > item_bytes / 24
+      || input.end.checked_sub(input.start) != Some(out.len)
    {
       return;
    }
@@ -774,13 +791,17 @@ unsafe extern "C" fn convert_row(out: *mut RawAnyElement, div: *mut RawDiv) -> *
             });
          }
       }
-      gpui::wrap_with_channel_rows(
-         element,
-         channel,
-         &rendered,
-         before,
-         metrics.anchor as f32 / 4.0,
-      );
+      // SAFETY: `element` is the live element this conversion just produced
+      // for GPUI, and this detour exclusively owns its return slot.
+      unsafe {
+         gpui::wrap_with_channel_rows(
+            element,
+            channel,
+            &rendered,
+            before,
+            metrics.anchor as f32 / 4.0,
+         );
+      }
    }
    element
 }
