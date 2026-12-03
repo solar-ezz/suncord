@@ -61,8 +61,8 @@ pub struct Gpui {
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct HoverStyle {
    pub slot:    usize,
-   /// `StyleRefinement::default(out)`, which Linux builds inline into
-   /// `Interactivity::default` instead.
+   /// `StyleRefinement::default(out)`, which Linux builds and Windows builds
+   /// since 2.0 inline into `Interactivity::default` instead.
    pub default: Option<usize>,
 }
 
@@ -118,12 +118,10 @@ pub fn hover_style(
       return Err(format!("hover style boxes: {slots:x?}"));
    };
    let init = boxed_init(ix, gpui.div_new, layout.div.interactivity_size)?;
-   let default = match boxed_init(ix, init, layout.style.bytes) {
-      Ok(default) => Some(default),
-      Err(_) if ix.isa == (Isa::X86_64 { win64: false }) => None,
-      Err(err) => return Err(err),
-   };
-   Ok(HoverStyle { slot: *slot, default })
+   Ok(HoverStyle {
+      slot:    *slot,
+      default: boxed_init(ix, init, layout.style.bytes).ok(),
+   })
 }
 
 fn hover_cursor_test(ix: &Index<'_>, steps: &[Step], style: isize, cursor: isize) -> Option<usize> {
