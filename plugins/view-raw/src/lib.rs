@@ -88,8 +88,7 @@ fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
    let raw = message
       .get("content")
       .and_then(|value| value.text())
-      .unwrap_or_default()
-      .to_owned();
+      .unwrap_or_default();
    let author = message
       .get("author")
       .and_then(|author| author.get("global_name"))
@@ -111,8 +110,7 @@ fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
    let raw_id = message
       .get("id")
       .and_then(|id| id.text())
-      .unwrap_or_default()
-      .to_owned();
+      .unwrap_or_default();
 
    let root = Node::create(
       u32::from(Hook::Root),
