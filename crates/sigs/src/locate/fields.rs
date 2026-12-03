@@ -748,7 +748,8 @@ fn placeholders(
 /// It is the slot of the builder Discord most often hands a translated
 /// `*_PLACEHOLDER` key. A builder is a small function that drops the old value
 /// at `self + slot` and copies the `size`-byte element out (label, description
-/// and error builders look the same and take other keys).
+/// and error builders look the same and take other keys). Its size runs to its
+/// first return or tail call, past which macOS keeps its landing pads.
 fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
    const KEY: &[u8] = b"_PLACEHOLDER";
    // The translate call, then the builder taking its result.
@@ -759,8 +760,23 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
    let mut builders = HashMap::<usize, Option<usize>>::new();
    let mut builder_slot = |func: usize| -> Option<usize> {
       *builders.entry(func).or_insert_with(|| {
-         let func = ix.func(func).ok().filter(|func| func.size() <= BUILDER)?;
-         let steps = func.steps();
+         let func = ix.func(func).ok()?;
+         let leaves = |step: &Step| {
+            step.op == Op::Ret
+               || matches!(step.op, Op::Jump(target) if !(func.start..func.end).contains(&target))
+         };
+         let end = func
+            .steps()
+            .iter()
+            .find(|step| leaves(step))
+            .map_or(func.end, |step| step.at);
+         if end - func.start > BUILDER {
+            return None;
+         }
+         let mut steps = func.flat_steps();
+         if let Some(end) = steps.iter().position(leaves) {
+            steps.truncate(end);
+         }
          let copies = steps
             .iter()
             .any(|step| matches!(step.op, Op::Imm { value, .. } if value == size as u64));
@@ -794,7 +810,7 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
          let Some(func) = ix.function(site) else {
             continue;
          };
-         let steps = func.steps();
+         let steps = func.flat_steps();
          let Some(at) = steps.iter().position(|step| step.at == site) else {
             continue;
          };
@@ -884,26 +900,72 @@ fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)
             },
             _ => return None,
          };
-         let extent = steps
-            .iter()
-            .zip(&held)
-            .filter_map(|(step, &held)| {
-               let (base, offset, size) = match step.op {
-                  Op::Store {
-                     base, offset, size, ..
-                  } => (base, offset, usize::from(size)),
-                  Op::StorePair {
-                     base, offset, size, ..
-                  } => (base, offset, 2 * usize::from(size)),
-                  _ => vector_store(step)?,
-               };
-               let end = usize::try_from(offset).ok()? + size;
-               (held & 1 << base != 0).then_some(end)
-            })
-            .max()?;
+         let extent = slot_extent(&steps, &held, vector_store)?;
          Some((func.start, entity, extent))
       })
       .collect()
+}
+
+/// How far the stores through the slot reach: through registers in `holders`
+/// and pointers into the slot (`slot + offset`), which arm64 makes for stores
+/// past its immediate reach.
+fn slot_extent(
+   steps: &[Step],
+   holders: &[u32],
+   vector_store: impl Fn(&Step) -> Option<(Reg, isize, usize)>,
+) -> Option<usize> {
+   // `str s`/`str d`, which arm64 also fills fields with.
+   let scalar_store = |step: &Step| -> Option<(Reg, isize, usize)> {
+      let Native::Arm64(Insn::Other(word)) = step.native else {
+         return None;
+      };
+      let size: usize = match word & 0xFFC0_0000 {
+         0xBD00_0000 => 4,
+         0xFD00_0000 => 8,
+         _ => return None,
+      };
+      let base = Reg::try_from((word >> 5) & 31).ok()?;
+      let offset = usize::try_from((word >> 10) & 0xFFF).ok()? * size;
+      Some((base, isize::try_from(offset).ok()?, size))
+   };
+   let mut inner = [None::<isize>; 32];
+   let mut extent = None;
+   for (step, &held) in steps.iter().zip(holders) {
+      let store = match step.op {
+         Op::Store {
+            base, offset, size, ..
+         } => Some((base, offset, usize::from(size))),
+         Op::StorePair {
+            base, offset, size, ..
+         } => Some((base, offset, 2 * usize::from(size))),
+         _ => vector_store(step).or_else(|| scalar_store(step)),
+      };
+      if let Some((base, offset, size)) = store {
+         let from = if held & 1 << base != 0 {
+            Some(0)
+         } else {
+            inner.get(usize::from(base)).copied().flatten()
+         };
+         if let Some(end) = from
+            .and_then(|from| usize::try_from(from + offset).ok())
+            .map(|start| start + size)
+         {
+            extent = extent.max(Some(end));
+         }
+      }
+      for (reg, slot) in inner.iter_mut().enumerate() {
+         if step.writes & 1 << reg != 0 {
+            *slot = None;
+         }
+      }
+      if let Op::Offset { reg, base, offset } = step.op
+         && held & 1 << base != 0
+         && let Some(slot) = inner.get_mut(usize::from(reg))
+      {
+         *slot = Some(offset);
+      }
+   }
+   extent
 }
 
 const fn callee(step: &Step) -> Option<usize> {
