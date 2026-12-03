@@ -569,13 +569,20 @@ fn pushed_wrappers(ix: &Index<'_>, push: usize, listeners: isize) -> Vec<usize> 
          let Val::Addr(table) = regs[usize::from(vtable)] else {
             return;
          };
+         // A zero-sized listener's box allocation can sit between the
+         // vector's address and the call, leaving `vec` a copy of it.
+         let mut held = vec;
          let field = steps[at.saturating_sub(REACH)..at]
             .iter()
             .rev()
             .find_map(|prev| {
                match prev.op {
-                  Op::Offset { reg, offset, .. } if reg == vec => Some(offset),
-                  _ if prev.writes & 1 << vec != 0 => Some(isize::MIN),
+                  Op::Offset { reg, offset, .. } if reg == held => Some(offset),
+                  Op::Move { dst, src } if dst == held => {
+                     held = src;
+                     None
+                  },
+                  _ if prev.writes & 1 << held != 0 => Some(isize::MIN),
                   _ => None,
                }
             });
