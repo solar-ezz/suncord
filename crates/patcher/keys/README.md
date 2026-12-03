@@ -6,5 +6,6 @@ over an earlier one.
   Valenced test keystore) to phoenix's, so installs signed with either update in place. It holds
   certificates and signatures only, no private key; the old key is not in this repo.
 
-APKs carry only a v3 signature (v1/v2 would need the old private key), so they install on Android 9+.
+APKs carry v2 and v3 signatures with phoenix's key, so they install on Android 7+. Only v3 carries the
+rotation, so on Android 7 and 8 a build signed with the old key cannot update in place.
 The key is public: it only keeps patched installs updatable, it does not vouch for anything.
