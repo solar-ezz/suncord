@@ -52,8 +52,7 @@ fn dots() -> Vec<String> {
                   0.4 + 0.6 * pulse
                )
             })
-            .collect::<Vec<_>>()
-            .join("");
+            .collect::<String>();
          format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{circles}</svg>"#)
       })
       .collect()

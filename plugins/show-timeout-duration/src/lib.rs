@@ -106,7 +106,7 @@ fn unix_ms(stamp: &str) -> Option<u64> {
 fn remember_member(state: &mut State, member: &Member, guild: Option<u64>, user: Option<u64>) {
    let Some(user) = user
       .or(member.user_id)
-      .or(member.user.as_ref().and_then(|user| user.id))
+      .or_else(|| member.user.as_ref().and_then(|user| user.id))
    else {
       return;
    };

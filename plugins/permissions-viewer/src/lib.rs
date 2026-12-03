@@ -773,12 +773,7 @@ fn profile_text(permissions: &Permissions) -> String {
    let shown = if names.is_empty() {
       EVERYONE.to_owned()
    } else {
-      let shown = names
-         .iter()
-         .take(3)
-         .cloned()
-         .collect::<Vec<_>>()
-         .join(" · ");
+      let shown = names[..names.len().min(3)].join(" · ");
       if names.len() > 3 {
          format!("{shown} · +{}", names.len() - 3)
       } else {
