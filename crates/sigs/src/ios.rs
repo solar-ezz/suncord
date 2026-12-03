@@ -19,6 +19,8 @@ use crate::{
       Isa,
       Native,
       Op,
+      Reg,
+      Step,
       op::decode,
    },
    one,
@@ -129,47 +131,57 @@ fn dispatch_call(image: &Image<'_>, at: usize) -> Option<usize> {
    };
    let steps = decode(image, Isa::Aarch64, at.checked_sub(12)?, at + 20);
    let csinc = steps.iter().position(|step| step.at == at)?;
-   let (load, vtable, dispatch) = (csinc + 1..csinc + 3).find_map(|load| {
-      match steps.get(load)?.op {
-         Op::Load {
-            reg,
+   let untouched = |from: usize, to: usize, reg: Reg| {
+      steps[from + 1..to].iter().all(|step| step.writes & 1 << reg == 0)
+   };
+   let matches = (csinc + 1..csinc + 3)
+      .filter_map(|load| {
+         let Op::Load {
+            reg: vtable,
             base,
             offset,
             size: 8,
-         } if reg == base => Some((load, reg, usize::try_from(offset).ok()?)),
-         _ => None,
-      }
-   })?;
-   let calls = steps[load + 1..]
-      .iter()
-      .take(2)
-      .any(|step| matches!(step.native, Native::Arm64(Insn::Blr { rn }) if rn == vtable));
-   let paired = steps[..csinc].iter().any(|step| {
-      matches!(
-         step.op,
-         Op::LoadPair { regs: [_, second], offset: 0, size: 8, .. } if second == vtable
-      )
-   });
-   (calls && paired).then_some(dispatch)
+         } = steps.get(load)?.op
+         else {
+            return None;
+         };
+         let blr = (load + 1..load + 3).find(|&blr| {
+            steps.get(blr).is_some_and(|step| {
+               matches!(step.native, Native::Arm64(Insn::Blr { rn }) if rn == vtable)
+            })
+         })?;
+         let pair = steps[..csinc].iter().rposition(|step| {
+            matches!(
+               step.op,
+               Op::LoadPair { regs: [_, second], offset: 0, size: 8, .. } if second == vtable
+            )
+         })?;
+         (base == vtable && untouched(pair, load, vtable) && untouched(load, blr, vtable))
+            .then(|| usize::try_from(offset).ok())
+            .flatten()
+      })
+      .collect::<Vec<_>>();
+   match matches[..] {
+      [dispatch] => Some(dispatch),
+      _ => None,
+   }
 }
 
 /// The address an `adrp xN; add xN, xN, #lo` pair at `at` builds.
-fn adrp_add(image: &Image<'_>, at: usize, register: u32) -> Found<usize> {
-   let words = image
-      .read(at, 8)
-      .ok_or_else(|| format!("{at:#x}: the address load is unmapped"))?;
-   let adrp = u32::from_le_bytes([words[0], words[1], words[2], words[3]]);
-   let add = u32::from_le_bytes([words[4], words[5], words[6], words[7]]);
-   // `adrp` and an unshifted 64-bit `add` with the same source and target.
-   if adrp & 0x9F00_001F != 0x9000_0000 | register
-      || add & 0xFFC0_03FF != 0x9100_0000 | register << 5 | register
-   {
-      return Err(format!("{at:#x}: no adrp and add into x{register}"));
+fn adrp_add(image: &Image<'_>, at: usize, register: Reg) -> Found<usize> {
+   match decode(image, Isa::Aarch64, at, at + 8)[..] {
+      [
+         Step {
+            native: Native::Arm64(Insn::Adrp { rd, .. }),
+            ..
+         },
+         Step {
+            op: Op::Addr { reg, target },
+            ..
+         },
+      ] if rd == register && reg == register => Ok(target),
+      _ => Err(format!("{at:#x}: no adrp and add into x{register}")),
    }
-   let pages = ((((adrp >> 5) & 0x7_FFFF) << 2) | ((adrp >> 29) & 3)).cast_signed() << 11 >> 11;
-   let offset = isize::try_from(i64::from(pages) << 12).map_err(|err| err.to_string())?;
-   let low = ((add >> 10) & 0xFFF) as usize;
-   Ok((at & !0xFFF).wrapping_add_signed(offset) + low)
 }
 
 /// Phoenix's numbers for host modules, methods, events and fields, by name.
