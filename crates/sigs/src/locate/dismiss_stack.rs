@@ -47,7 +47,7 @@ const CALL: usize = 0x28;
 /// `lea name; .. mov len; .. mov kind; call build; .. call register`.
 ///
 /// `register` takes the config `build` filled. Before build 2383 it also
-/// handed it to the function that reads [`STACKS`] (itself on Windows, through
+/// handed it to the function that reads `STACKS` (itself on Windows, through
 /// a callee on Linux); 2383 renamed the global and only its setup names it.
 pub fn dismiss_stack(ix: &Index<'_>) -> Found<DismissStack> {
    // `build` returns through its config, in `x8` on arm64.

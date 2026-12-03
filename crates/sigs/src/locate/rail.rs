@@ -55,7 +55,7 @@ pub struct List {
 /// notifications, the servers and the folders.
 ///
 /// It is the one function that loads both Home's and a folder's element ids,
-/// with [`ENTRY_CALLERS`] callers.
+/// with `ENTRY_CALLERS` callers.
 pub fn item(ix: &Index<'_>) -> Found<usize> {
    let home = loader(ix, HOME)?;
    let folder = loader(ix, FOLDER)?;
@@ -84,7 +84,7 @@ pub fn item(ix: &Index<'_>) -> Found<usize> {
 ///
 /// The render calls a few of the list's methods with the field's address.
 /// Each opens with the `RefCell`'s borrow check. Among the functions in
-/// [`LIST_SOURCE`], `remeasure` is the one that borrows the state mutably and
+/// `LIST_SOURCE`, `remeasure` is the one that borrows the state mutably and
 /// fills a table's control bytes with `0xFF`, emptying the heights it keeps.
 pub fn list(ix: &Index<'_>) -> Found<List> {
    let render = loader(ix, LIST)?;

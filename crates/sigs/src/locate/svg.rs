@@ -28,7 +28,7 @@ pub struct SvgBuilders {
    pub style_box: usize,
 }
 
-/// Locates [`SvgBuilders`] in the function drawing [`BUNDLED_SVG`].
+/// Locates [`SvgBuilders`] in the function drawing `BUNDLED_SVG`.
 ///
 /// `svg()` is the call before the path is loaded, `path` the call after it,
 /// and `into_any` the last call writing the function's own return slot. A
@@ -125,7 +125,7 @@ pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
 
 /// Discord's asset loader, `(sret, path ptr, path len) -> Option<Vec<u8>>`.
 ///
-/// It ends at the bundle holding [`BUNDLED_SVG`]. The bundle sorts records
+/// It ends at the bundle holding `BUNDLED_SVG`. The bundle sorts records
 /// `{path ptr, path len, index}`; its descriptor points at their start, and the
 /// loader loads the descriptor. ELF images also hold the descriptor's address
 /// as relocation addends, which no code loads.

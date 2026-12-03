@@ -135,7 +135,7 @@ impl Abi {
 /// A value the tracker can name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Val {
-   /// Argument `n` as it arrived ([`Abi::arg`]).
+   /// Argument `n` as it arrived.
    Arg(usize),
    /// What `[arg + offset]` held, for argument `arg`.
    Field(usize, i64),
@@ -162,7 +162,7 @@ pub struct Call {
 }
 
 impl Call {
-   /// Integer argument `n` ([`Abi::arg`]).
+   /// Integer argument `n`.
    pub fn int(&self, n: usize) -> Option<Val> {
       self.ints.get(n).copied().flatten()
    }

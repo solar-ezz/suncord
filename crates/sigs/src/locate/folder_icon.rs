@@ -142,7 +142,7 @@ struct Put {
 }
 
 /// The grid is the loader of [`MEDIA_BADGE`] that only the loader of
-/// [`rail::FOLDER`] calls, from [`GRID_SITES`] places. `img_new` is
+/// [`rail::FOLDER`] calls, from `GRID_SITES` places. `img_new` is
 /// `img(&str)` from [`crate::locate::image::img_builders`].
 pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
    let folders = rail::loader(ix, rail::FOLDER)?;

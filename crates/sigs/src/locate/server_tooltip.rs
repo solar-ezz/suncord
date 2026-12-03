@@ -47,7 +47,7 @@ pub fn context(ix: &Index<'_>) -> Found<usize> {
 }
 
 /// The tooltip's render: the only caller of [`context`] making at least
-/// [`RENDER_CALLS`] calls, which hands it the server's id from a field of its
+/// `RENDER_CALLS` calls, which hands it the server's id from a field of its
 /// `self`.
 pub fn tooltip(ix: &Index<'_>) -> Found<Tooltip> {
    let line = context(ix)?;
