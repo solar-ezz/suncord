@@ -1784,6 +1784,7 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
          };
          marks_in_flight(&steps, &regs).is_some() && loads_this(0) && loads_this(8)
       })
+      .and(&ix.source("linux/wayland/window.rs"))
       .one("Wayland frame")?;
    let force_render = force_render(ix, &frame.head(HEAD), this)
       .ok_or("Wayland frame force_render did not decode")?;
