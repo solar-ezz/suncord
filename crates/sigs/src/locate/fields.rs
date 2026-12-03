@@ -576,7 +576,8 @@ fn entity_map_call(ix: &Index<'_>, func: usize) -> Option<(usize, usize)> {
 /// that clears one `Option<SharedString>` and updates the `RichTextState`
 /// entity by type name, its length in the fourth argument. Its
 /// `Arc<str>::drop_slow` follows a count release (x86 `lock dec`, the arm64
-/// acquire fence after it), or ends the tail jumps of an outlined drop.
+/// acquire fence after it), or ends the tail jumps of an outlined drop,
+/// whose second hop can keep its fence in an outlined stub of its own.
 fn pick_set_value(
    ix: &Index<'_>,
    rich: &[Func<'_>],
@@ -592,9 +593,10 @@ fn pick_set_value(
          Native::Thumb(_) => false,
       }
    };
-   let tail = |func: usize| -> Option<(Vec<Step>, usize)> {
-      let func = ix.func(func).ok().filter(|func| func.size() <= 0x20)?;
-      let steps = func.steps();
+   let tail = |func: usize, flat: bool| -> Option<(Vec<Step>, usize)> {
+      let most = if flat { 0x40 } else { 0x20 };
+      let func = ix.func(func).ok().filter(|func| func.size() <= most)?;
+      let steps = if flat { func.flat_steps() } else { func.steps() };
       let target = steps.iter().find_map(|step| {
          match step.op {
             Op::Jump(target) if !(func.start..func.end).contains(&target) => Some(target),
@@ -604,7 +606,7 @@ fn pick_set_value(
       Some((steps, target))
    };
    let outlined_drop = |drop: usize| {
-      let (steps, target) = tail(tail(drop)?.1)?;
+      let (steps, target) = tail(tail(drop, false)?.1, true)?;
       steps.iter().any(releases).then_some(target)
    };
    let mut found = Vec::new();
