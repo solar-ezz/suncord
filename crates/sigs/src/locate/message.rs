@@ -44,8 +44,8 @@ pub struct MessageRow {
    /// `message + message_id` holds the id.
    pub message_id: usize,
    /// Whether `func` hands back an `AnyElement`, which the runtime may wrap.
-   /// The helper build 2383 inlines into the render builds the row's own
-   /// 0x260-byte element in place instead.
+   /// The row's helper, which `func` falls back to when no render is found,
+   /// builds the row's own 0x260-byte element in place instead.
    pub any_element: bool,
 }
 
@@ -85,11 +85,18 @@ pub fn message_row(ix: &Index<'_>) -> Found<MessageRow> {
       }
    }
    let (id, (rc, value)) = row.ok_or("no message-content helper takes the row")?;
-   let (func, any_element) = match common.one("MessageRow::render") {
+   let render = common
+      .one("MessageRow::render")
+      // Build 2383 calls the row's helper through a function pointer, so the
+      // render calls no helper directly. It alone loads the visit id template.
+      .or_else(|err| {
+         ix.literal(b"chat-visit-")
+            .one("MessageRow::render")
+            .map_err(|_| err)
+      });
+   let (func, any_element) = match render {
       Ok(func) => (func.start, true),
-      // Build 2383 inlines the row's helper into the render, and newer macOS
-      // builds keep the helper in a table of renderers. Only a table reaches
-      // either.
+      // Then only a table of renderers reaches the row's helper.
       Err(err) => {
          let helper = inlined
             .filter(|helper| helper.callers().is_empty() && takes_row(ix, helper, rc))
