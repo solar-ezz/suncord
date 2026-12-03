@@ -597,7 +597,7 @@ pub trait Platform: Sync {
    }
 
    /// Adds or replaces the wasm button `id` in `slot`. A press reaches
-   /// [`crate::wasm::pressed`].
+   /// [`crate::wasm_button_pressed`].
    fn mount_button(
       &self,
       _plugin: &str,

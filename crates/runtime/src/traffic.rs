@@ -1,7 +1,7 @@
 //! Discord's own API requests and their responses for the network panel.
 //!
 //! Kept in memory only while the debug shell is on. Headers are kept with the
-//! credential ones ([`CREDENTIALS`]) masked, so the session's `authorization`
+//! credential ones (`CREDENTIALS`) masked, so the session's `authorization`
 //! value never reaches an entry.
 
 use std::{

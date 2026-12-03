@@ -1483,7 +1483,7 @@ impl Drop for Mounted {
    }
 }
 
-/// A [`tweaks`] switch or hidden view a plugin holds.
+/// A `tweaks` switch or hidden view a plugin holds.
 pub struct Held(Holding);
 
 impl Drop for Held {

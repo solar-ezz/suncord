@@ -33,7 +33,7 @@ static PICKS: Mutex<Vec<Pick>> = Mutex::new(Vec::new());
 
 pub struct PickHook(u64);
 
-/// Both ends hold [`PICKS`] while they switch the platform's picker, so a last
+/// Both ends hold `PICKS` while they switch the platform's picker, so a last
 /// drop racing a first hook can't leave it off.
 impl Drop for PickHook {
    fn drop(&mut self) {

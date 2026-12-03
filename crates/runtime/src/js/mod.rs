@@ -868,7 +868,7 @@ pub fn restart_budget(ctx: &Ctx<'_>) {
    }
 }
 
-/// One handle per live registry entry, frozen by [`lockdown`]. Plugins compare
+/// One handle per live registry entry, frozen by [`lockdown()`]. Plugins compare
 /// nothing and parse nothing, the runtime recognizes a handle by identity.
 fn registry<'js>(
    ctx: &Ctx<'js>,

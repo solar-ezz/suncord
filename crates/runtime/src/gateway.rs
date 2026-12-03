@@ -96,7 +96,7 @@ pub fn handlers() -> Vec<usize> {
 }
 
 /// Calls `handler`'s events through `trampoline` from now on, once the
-/// platform hooked `handler`'s entry to [`entry_detour`].
+/// platform hooked `handler`'s entry to [`entry_detour_with_fallback`].
 pub fn call_handler_through(handler: usize, trampoline: usize) {
    let Some(gateway) = GATEWAY.get() else {
       return;
@@ -219,7 +219,7 @@ struct Handling {
    ctx:   *mut c_void,
 }
 
-/// Points every registry entry at [`detour`].
+/// Points every registry entry at `detour`.
 ///
 /// Phoenix looks handlers up in the registry on each dispatch, so a pointer
 /// swap catches every event without patching code, and events no plugin

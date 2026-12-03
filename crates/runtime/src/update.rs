@@ -729,7 +729,7 @@ fn download_component(name: &str, expected_crc: Option<u32>) -> Result<Vec<u8>, 
 const STAGED: &str = "plugins.next";
 const STAGED_FOR: &str = "loader";
 
-/// Downloads `update`'s plugins into [`STAGED`] for loader `version`, and
+/// Downloads `update`'s plugins into `STAGED` for loader `version`, and
 /// returns the ones that failed. A failed one stays as it is, and the next
 /// check offers it again.
 #[must_use]
