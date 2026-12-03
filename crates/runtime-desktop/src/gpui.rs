@@ -458,6 +458,8 @@ enum Action {
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    ReloadAll,
    OpenDevTools,
+   #[cfg(target_os = "macos")]
+   ChooseExternalBrowser,
    JoinServer,
    CheckUpdates,
    ApplyUpdates,
@@ -567,6 +569,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::OpenPlugin(name) => open_plugin_page(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
+         #[cfg(target_os = "macos")]
+         Action::ChooseExternalBrowser => crate::external_browser::choose(),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(SERVER_INVITE) {
@@ -2997,6 +3001,23 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
    }
 }
 
+#[cfg(target_os = "macos")]
+fn render_external_browser(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   b.push_div(
+      card,
+      b.action_row(
+         "sunbird-external-browser",
+         "Open external links in",
+         "Choose a browser for web links opened by Discord.",
+         "Choose Browser",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ChooseExternalBrowser,
+      ),
+   )
+}
+
 /// A muted heading above a card, so a long tab reads as groups.
 fn section_title(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
    let pal = crate::mana_theme::sunbird_palette();
@@ -3115,6 +3136,11 @@ fn select_section(
 fn render_general_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = section_title(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
+   #[cfg(target_os = "macos")]
+   if crate::modal::hooked() {
+      root = section_title(b, root, "Links");
+      root = b.push_div(root, render_external_browser(b));
+   }
    root = section_title(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
    root

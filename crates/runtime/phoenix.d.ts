@@ -1747,8 +1747,9 @@ declare namespace Phoenix {
     patchView?(name: string, patch: ViewPatch): ViewPatchHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
-    /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
-    /// anything else. Links off Discord need `http`. Desktop only for now.
+    /// Opens an `https://`, `http://` or `discord://` link, and throws for anything else.
+    /// On macOS, web links use Sunbird's browser preference. Links off Discord need `http`.
+    /// Desktop only for now.
     openUrl?(url: string): void;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.

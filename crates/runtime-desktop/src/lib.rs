@@ -22,6 +22,7 @@ mod discord_version;
 mod edge_scroll;
 mod double_click;
 mod emoji;
+#[cfg(target_os = "macos")] mod external_browser;
 #[cfg(x86_desktop)]
 mod favorite_media;
 mod fetch;
@@ -357,6 +358,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
    critical("modal", modal);
+   #[cfg(target_os = "macos")]
+   if gpui::located() && settings::hooked() && modal::hooked() {
+      external_browser::init(home);
+   }
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("client_commands", || client_commands::install(&image, &ix));

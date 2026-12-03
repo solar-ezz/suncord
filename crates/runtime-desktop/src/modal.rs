@@ -399,6 +399,7 @@ enum ActiveModal {
       spec:   PageModalSpec,
       choice: Arc<Choice>,
       under:  Option<(u64, PageModalSpec)>,
+      picker: bool,
    },
    CodeEditor(CodeEditorModal),
    InstallUrl(InstallUrlModal),
@@ -408,7 +409,7 @@ enum ActiveModal {
 /// dialog draws as the page it is.
 enum Snapshot {
    Page(PageModalSpec),
-   Choice(PageModalSpec),
+   Choice(PageModalSpec, bool),
    CodeEditor(CodeEditorModal),
    InstallUrl(InstallUrlModal),
 }
@@ -807,7 +808,7 @@ impl ModalState {
 fn snapshot_modal(modal: &mut ActiveModal, take_init: bool) -> Snapshot {
    match modal {
       ActiveModal::Page { spec, .. } => Snapshot::Page(spec.clone()),
-      ActiveModal::Choice { spec, .. } => Snapshot::Choice(spec.clone()),
+      ActiveModal::Choice { spec, picker, .. } => Snapshot::Choice(spec.clone(), *picker),
       ActiveModal::CodeEditor(ed) => {
          Snapshot::CodeEditor(CodeEditorModal {
             plugin:       ed.plugin.clone(),
@@ -1121,6 +1122,7 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
 enum ModalAction {
    Close,
    PageButton(Arc<dyn Fn() + Send + Sync>),
+   ChoiceButton(Arc<dyn Fn() + Send + Sync>),
    Switch(Arc<dyn Fn(bool) + Send + Sync>),
    SaveCode(String),
    CopyCode,
@@ -1467,6 +1469,7 @@ unsafe extern "C" fn modal_button_callback(
       match action {
          ModalAction::Close => close_active(),
          ModalAction::PageButton(cb) => page_work(move || cb()),
+         ModalAction::ChoiceButton(cb) => cb(),
          ModalAction::Switch(_) => {},
          ModalAction::CopyCode => {
             if let Some(code) = read_field(app, FieldSlot::Code) {
@@ -1615,6 +1618,15 @@ pub fn open_choice(
    body: Option<ModalSection>,
    options: Vec<ChoiceOption>,
 ) -> Arc<Choice> {
+   open_choice_with(title, body, options, None)
+}
+
+pub fn open_choice_with(
+   title: String,
+   body: Option<ModalSection>,
+   options: Vec<ChoiceOption>,
+   on_pick: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+) -> Arc<Choice> {
    let choice = Arc::new(Choice::new());
    if ORIG_OVERLAY_RENDER.get().is_none() {
       choice.pick(-1);
@@ -1631,6 +1643,7 @@ pub fn open_choice(
       _ => None,
    };
 
+   let picker = on_pick.is_some();
    let mut sections = Vec::with_capacity(2);
    if let Some(body) = body {
       sections.push(body);
@@ -1638,15 +1651,25 @@ pub fn open_choice(
    if !options.is_empty() {
       let buttons = options
          .into_iter()
+         .zip(std::iter::repeat(on_pick))
          .enumerate()
-         .map(|(index, option)| {
-            let picked = Arc::clone(&choice);
+         .map(|(index, (option, on_pick))| {
+            let dialog_choice = Arc::clone(&choice);
             ModalButton {
                label:    option.label,
                danger:   option.danger,
                primary:  false,
                on_press: Arc::new(move || {
-                  finish_choice(&picked, i32::try_from(index).unwrap_or(-1));
+                  if !matches!(
+                     active_modal().active.as_ref(),
+                     Some(ActiveModal::Choice { choice: active, .. }) if Arc::ptr_eq(active, &dialog_choice)
+                  ) {
+                     return;
+                  }
+                  if let Some(on_pick) = &on_pick {
+                     on_pick(index);
+                  }
+                  finish_choice(&dialog_choice, i32::try_from(index).unwrap_or(-1));
                }),
             }
          })
@@ -1660,6 +1683,7 @@ pub fn open_choice(
       spec: PageModalSpec { title, sections },
       choice: Arc::clone(&choice),
       under,
+      picker,
    });
    choice
 }
@@ -3011,6 +3035,7 @@ fn build_page_body(
    msym: &ModalSymbols,
    spec: &PageModalSpec,
    page: u64,
+   picker: bool,
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
@@ -3035,7 +3060,11 @@ fn build_page_body(
                      BtnVariant::Secondary
                   },
                   BtnSize::Small,
-                  ModalAction::PageButton(Arc::clone(&b.on_press)),
+                  if picker {
+                     ModalAction::ChoiceButton(Arc::clone(&b.on_press))
+                  } else {
+                     ModalAction::PageButton(Arc::clone(&b.on_press))
+                  },
                );
             }
             block = gpui::push_div(block, row);
@@ -3579,7 +3608,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       Vec<RawButton>,
    ) = match modal_snapshot {
       Snapshot::Page(spec) => {
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let body = build_page_body(msym, &spec, instance_id, false, window, app);
          let close = footer_button(
             "sunbird-modal-close",
             "Close",
@@ -3588,14 +3617,15 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          );
          (spec.title, None, 3, body, Vec::from_iter(close))
       },
-      Snapshot::Choice(spec) => {
+      Snapshot::Choice(spec, picker) => {
          // A dialog's options are its footer buttons, the first one rightmost
          // like Discord's own confirms. A picker keeps its list in the body.
          // Either closes from the header's X.
-         let dialog = spec
-            .sections
-            .iter()
-            .any(|section| matches!(section, ModalSection::Text { .. }));
+         let dialog = !picker
+            && spec
+               .sections
+               .iter()
+               .any(|section| matches!(section, ModalSection::Text { .. }));
          let mut sections = Vec::with_capacity(spec.sections.len());
          let mut footer = Vec::new();
          for section in spec.sections {
@@ -3624,7 +3654,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             title: spec.title,
             sections,
          };
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let body = build_page_body(msym, &spec, instance_id, picker, window, app);
          (spec.title, None, 2, body, footer)
       },
       Snapshot::CodeEditor(ed) => {
