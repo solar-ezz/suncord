@@ -489,7 +489,13 @@ pub const LOCATORS: &[Locator] = &[
    Locator {
       name:     "gpui builders",
       families: DESKTOP,
-      run:      |ix| gpui::gpui(ix).map(|found| format!("{found:x?}")),
+      run:      |ix| {
+         let found = gpui::gpui(ix)?;
+         if found.div_push_any.is_none() || found.str_into_any.is_none() {
+            return Err(format!("no div_push_any or str_into_any in {found:x?}"));
+         }
+         Ok(format!("{found:x?}"))
+      },
    },
    #[cfg(any(target_arch = "x86_64", target_os = "macos"))]
    Locator {
