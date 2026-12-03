@@ -22,6 +22,7 @@ use crate::{
       },
    },
    locate::{
+      CodePatch,
       Frame,
       rows,
       selectable::holders,
@@ -64,13 +65,20 @@ pub struct ChannelSidebar {
    pub publish:      usize,
    /// `f32 rail()`, the server rail's width.
    pub rail:         usize,
-   /// `bool covered(&RootModel, ..)`, whose `true` leaves out the resize
-   /// handle in `Workspace::render`.
-   pub covered:      usize,
-   /// `call covered` in `Workspace::render`. Build 2383 also calls `covered`
-   /// from a helper that leaves the sidebar out of a position it computes, so
-   /// x86 hooks this one call to leave that helper alone.
-   pub covered_site: usize,
+   pub gate:         HandleGate,
+}
+
+/// What leaves out the resize handle in `Workspace::render` when true.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub enum HandleGate {
+   /// `bool covered(&RootModel, ..)` and its call in the render. Build 2383
+   /// also calls `covered` from a helper that leaves the sidebar out of a
+   /// position it computes, so x86 hooks this one call to leave that helper
+   /// alone.
+   Call { covered: usize, site: usize },
+   /// The flag byte the render reads at entry and tests after the publish,
+   /// where arm64 builds inline `covered`: its load becomes `mov wN, #1`.
+   Field(CodePatch),
 }
 
 /// Finds [`ChannelSidebar`] from `SidebarResize`'s type name.
@@ -136,15 +144,14 @@ pub fn channel_sidebar(ix: &Index<'_>) -> Found<ChannelSidebar> {
    if ix.func(rail)?.size() > SMALL {
       return Err(format!("sidebar rail width {rail:#x} is no small function"));
    }
-   let (covered, covered_site) = covered(ix, publish.start)?;
+   let gate = covered(ix, publish.start)?;
    Ok(ChannelSidebar {
       width: width.start,
       column: column.start,
       column_site,
       publish: publish.start,
       rail,
-      covered,
-      covered_site,
+      gate,
    })
 }
 
@@ -180,7 +187,7 @@ fn passes_stack(ix: &Index<'_>, func: &Func<'_>, width: usize, arg: Reg) -> bool
 /// resize handle's id soon after (build 2383 moved the load into a
 /// `sidebar_resize` helper that `Workspace::render` alone calls there), and
 /// its site.
-fn covered(ix: &Index<'_>, publish: usize) -> Found<(usize, usize)> {
+fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
    let (mut load, id) = exact_load(ix, SIDEBAR_HANDLE_ID)?;
    let mut render = ix
       .function(load)
@@ -207,6 +214,11 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<(usize, usize)> {
       .iter()
       .position(|&(_, callee)| callee == publish)
       .ok_or_else(|| format!("{render:?} loads the sidebar handle id but never publishes"))?;
+   if !matches!(ix.isa, Isa::X86_64 { .. })
+      && let Some(patch) = field_gate(ix, &steps, calls[after].0)
+   {
+      return patch.map(HandleGate::Field);
+   }
    let &(site, covered) = calls
       .get(after + 1)
       .ok_or("nothing is called after the sidebar width publish")?;
@@ -229,7 +241,71 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<(usize, usize)> {
          callers.len()
       ));
    }
-   Ok((covered, site))
+   Ok(HandleGate::Call { covered, site })
+}
+
+/// The inlined gate: right after the publish at `publish_at` the render loads
+/// a frame slot and branches on it, and that slot's one store keeps a byte the
+/// render loaded from its state. `None` when the render tests no slot there.
+fn field_gate(ix: &Index<'_>, steps: &[Step], publish_at: usize) -> Option<Found<CodePatch>> {
+   let sp = ix.isa.sp();
+   let after = steps.iter().position(|step| step.at == publish_at)? + 1;
+   // Builds with a `covered` call make it before any branch.
+   let window = steps
+      .get(after..after + 4)?
+      .iter()
+      .take_while(|step| !flow::calls(step))
+      .collect::<Vec<_>>();
+   let (at, offset) = window.iter().enumerate().find_map(|(at, step)| {
+      match step.op {
+         Op::Load { base, offset, .. } if base == sp => Some((at, offset)),
+         _ => None,
+      }
+   })?;
+   if !window[at + 1..]
+      .iter()
+      .any(|step| matches!(step.op, Op::Branch(_)))
+   {
+      return None;
+   }
+   let stores = steps
+      .iter()
+      .enumerate()
+      .filter(|(_, step)| {
+         matches!(step.op, Op::Store { base, offset: stored, .. } if base == sp && stored == offset)
+      })
+      .collect::<Vec<_>>();
+   let [(store_at, store)] = stores[..] else {
+      return Some(Err(format!(
+         "the sidebar handle flag at sp+{offset:#x} has {} stores",
+         stores.len()
+      )));
+   };
+   let Op::Store {
+      value: Value::Reg(held),
+      ..
+   } = store.op
+   else {
+      return Some(Err(format!(
+         "the sidebar handle flag store {:#x} keeps no register",
+         store.at
+      )));
+   };
+   let load = steps[store_at.saturating_sub(3)..store_at]
+      .iter()
+      .rev()
+      .find(|step| {
+         matches!(step.op, Op::Load { reg, size: 1, base, .. } if reg == held && base != sp)
+      });
+   let Some(load) = load else {
+      return Some(Err(format!(
+         "the sidebar handle flag store {:#x} keeps no byte the render loaded",
+         store.at
+      )));
+   };
+   // `mov wN, #1`.
+   let set = 0x5280_0020 | u32::from(held);
+   Some(CodePatch::at(ix, load.at, &set.to_le_bytes()))
 }
 
 /// The channel header toolbar's member list button, which plugin header

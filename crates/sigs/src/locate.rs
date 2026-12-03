@@ -1161,14 +1161,18 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = channel::channel_sidebar(ix)?;
+         let gate = match found.gate {
+            channel::HandleGate::Call { covered, site } => {
+               format!("covered {} (call {site:#x})", hookable(ix, covered)?)
+            },
+            channel::HandleGate::Field(patch) => format!("covered flag load {:#x}", patch.site),
+         };
          Ok(format!(
-            "width {}, column {} (call {:#x}), publish {}, covered {} (call {:#x}), rail {:#x}",
+            "width {}, column {} (call {:#x}), publish {}, {gate}, rail {:#x}",
             hookable(ix, found.width)?,
             hookable(ix, found.column)?,
             found.column_site,
             hookable(ix, found.publish)?,
-            hookable(ix, found.covered)?,
-            found.covered_site,
             found.rail
          ))
       },
