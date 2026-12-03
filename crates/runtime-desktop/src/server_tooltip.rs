@@ -2,10 +2,11 @@
 //! (`phoenix.ui.addServerTooltip`).
 //!
 //! The detour on what draws the bottom of the tooltip, the voice channels and
-//! streams that [`server_tooltip::tooltip`] finds, puts the plugins' rows
-//! under it, or alone where the server has none. Each row is its pieces side
-//! by side: icons or colored text. Plugins render on a worker thread and what
-//! they return is kept per server, so the tooltip never waits on them.
+//! streams that [`phoenix_sigs::locate::server_tooltip::tooltip`] finds, puts
+//! the plugins' rows under it, or alone where the server has none. Each row is
+//! its pieces side by side: icons or colored text. Plugins render on a worker
+//! thread and what they return is kept per server, so the tooltip never waits
+//! on them.
 
 use std::{
    collections::HashMap,

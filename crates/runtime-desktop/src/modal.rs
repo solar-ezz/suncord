@@ -530,7 +530,8 @@ type DismissBuildFn = unsafe extern "C" fn(*mut u8, *const u8, usize, u8, *const
 /// `register(config, window, cx)`, which takes the config.
 type DismissRegisterFn = unsafe extern "C" fn(*mut u8, *mut c_void, *mut c_void);
 
-/// What [`register_dismiss`] calls, from [`dismiss_stack::dismiss_stack`].
+/// What [`register_dismiss`] calls, from
+/// [`phoenix_sigs::locate::dismiss_stack::dismiss_stack`].
 struct DismissStack {
    build:    DismissBuildFn,
    register: DismissRegisterFn,
@@ -581,7 +582,7 @@ static ORIG_SETTINGS_LAYER: OnceLock<SettingsLayerFn> = OnceLock::new();
 /// last frame otherwise), so deciding this per frame made the modal flash
 /// between the two.
 static IN_SETTINGS: AtomicBool = AtomicBool::new(false);
-/// When Settings last rendered, in ms since [`epoch_ms`]'s start.
+/// When Settings last rendered, in ms since [`gpui::now_ms`]'s start.
 static SETTINGS_AT: AtomicU64 = AtomicU64::new(0);
 /// Settings this recently rendered may still be open: the press that opens a
 /// modal from it re-renders it first.

@@ -628,7 +628,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
    });
 }
 
-/// Whether [`locate`] resolved the builders.
+/// Whether [`locate()`] resolved the builders.
 pub fn located() -> bool {
    SYMBOLS.get().is_some()
 }
@@ -1719,7 +1719,7 @@ type SvgIntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawSvg) -> *mu
 
 static SVG: OnceLock<SvgSymbols> = OnceLock::new();
 
-/// Resolves the `Svg` builders, after [`locate`].
+/// Resolves the `Svg` builders, after [`locate()`].
 pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::get("svg::svg_builders", || svg_builders(ix)).and_then(|svg| {
       Ok(SvgBuilders {
@@ -1771,7 +1771,7 @@ type ImgIntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawImg) -> *mu
 
 static IMG: OnceLock<ImgSymbols> = OnceLock::new();
 
-/// Resolves the `Img` builders, after [`locate`].
+/// Resolves the `Img` builders, after [`locate()`].
 pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
    let Some(sym) = SYMBOLS.get() else {
       return;

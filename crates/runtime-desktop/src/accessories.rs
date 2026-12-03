@@ -166,7 +166,8 @@ static ROW_VALUE: AtomicUsize = AtomicUsize::new(0);
 static BODY_MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static ROW_COLORS_OFFSET: AtomicUsize = AtomicUsize::new(0);
 /// Whether the hooked render returns an `AnyElement` that rows may be wrapped
-/// in. Wrapping any other element corrupts it ([`MessageRow::any_element`]).
+/// in. Wrapping any other element corrupts it
+/// ([`phoenix_sigs::locate::message::MessageRow::any_element`]).
 static WRAPS_ROWS: AtomicBool = AtomicBool::new(false);
 
 fn wraps_rows(row: &phoenix_sigs::locate::message::MessageRow) -> bool {
