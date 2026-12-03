@@ -1495,6 +1495,12 @@ fn add_composer_button<'js>(
       Button,
    };
 
+   enum Tint {
+      Keep,
+      Clear,
+      Set(u32),
+   }
+
    static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
 
    let label = options.get::<_, String>("label")?;
@@ -1546,9 +1552,11 @@ fn add_composer_button<'js>(
             let label = patch.get::<_, Option<String>>("label")?;
             // `tint: null` resets the tint, and no `tint` keeps it.
             let tint = if patch.contains_key("tint")? {
-               Some(patch.get::<_, Option<u32>>("tint")?)
+               patch
+                  .get::<_, Option<u32>>("tint")?
+                  .map_or(Tint::Clear, Tint::Set)
             } else {
-               None
+               Tint::Keep
             };
             let icon = patch.get::<_, Option<String>>("icon")?;
             // A removed button stays removed, so an update can't draw it back
@@ -1570,8 +1578,10 @@ fn add_composer_button<'js>(
                if let Some(label) = label {
                   state.0 = label;
                }
-               if let Some(tint) = tint {
-                  state.1 = tint;
+               match tint {
+                  Tint::Keep => {},
+                  Tint::Clear => state.1 = None,
+                  Tint::Set(tint) => state.1 = Some(tint),
                }
                if let Some(icon) = icon {
                   state.2 = composer_icon(Some(icon));
