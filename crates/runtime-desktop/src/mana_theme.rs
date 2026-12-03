@@ -98,7 +98,7 @@ static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
-static PALETTE_CACHE: [AtomicU32; 10] = {
+static PALETTE_CACHE: [AtomicU32; 11] = {
    let d = SunbirdPalette::DEFAULT.to_rgba_words();
    [
       AtomicU32::new(d[0]),
@@ -111,6 +111,7 @@ static PALETTE_CACHE: [AtomicU32; 10] = {
       AtomicU32::new(d[7]),
       AtomicU32::new(d[8]),
       AtomicU32::new(d[9]),
+      AtomicU32::new(d[10]),
    ]
 };
 
@@ -916,6 +917,8 @@ pub struct SunbirdPalette {
    /// Discord's own interactive icons, like the chat bar's.
    pub icon:       Color,
    pub row_hover:  Color,
+   /// Channel names and the members listed under a voice channel.
+   pub channel_text: Color,
 }
 
 impl SunbirdPalette {
@@ -930,9 +933,10 @@ impl SunbirdPalette {
       positive:   Color::rgb(0x7E, 0xE7, 0x87),
       icon:       Color::rgb(0xB5, 0xBA, 0xC1),
       row_hover:  Color::rgb(0x12, 0x12, 0x13),
+      channel_text: Color::rgb(0x94, 0x9B, 0xA4),
    };
 
-   const fn to_rgba_words(self) -> [u32; 10] {
+   const fn to_rgba_words(self) -> [u32; 11] {
       [
          self.bg_surface.to_rgba_u32(),
          self.bg_code.to_rgba_u32(),
@@ -944,6 +948,7 @@ impl SunbirdPalette {
          self.positive.to_rgba_u32(),
          self.icon.to_rgba_u32(),
          self.row_hover.to_rgba_u32(),
+         self.channel_text.to_rgba_u32(),
       ]
    }
 }
@@ -986,6 +991,7 @@ pub fn sunbird_palette() -> SunbirdPalette {
       positive:   Color::from_rgba_u32(PALETTE_CACHE[7].load(Ordering::Relaxed)),
       icon:       Color::from_rgba_u32(PALETTE_CACHE[8].load(Ordering::Relaxed)),
       row_hover:  Color::from_rgba_u32(PALETTE_CACHE[9].load(Ordering::Relaxed)),
+      channel_text: Color::from_rgba_u32(PALETTE_CACHE[10].load(Ordering::Relaxed)),
    }
 }
 
@@ -1033,6 +1039,7 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
          fallback.icon,
       ),
       row_hover:  pick(&["background-mod-subtle", "background-modifier-hover"], fallback.row_hover),
+      channel_text: pick(&["channels-default", "interactive-normal"], fallback.channel_text),
    });
 }
 
