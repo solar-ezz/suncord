@@ -5,7 +5,7 @@
 //! desktop-side UI interactions: clipboard, opening URLs, the system tray,
 //! native notifications, and the `DevTools` page served over localhost.
 //!
-//! Each OS implements [`DesktopHost`]; everything above it is shared here.
+//! Each OS implements `DesktopHost`; everything above it is shared here.
 
 #[cfg(target_os = "linux")] mod linux;
 #[cfg(target_os = "macos")] mod macos;
