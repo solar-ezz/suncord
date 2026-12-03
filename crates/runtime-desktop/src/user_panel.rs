@@ -215,8 +215,12 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
+   // The render's last argument is `&mut App`, which `img` takes on newer
+   // builds; keep it on this thread while the render and panel cards build.
    // SAFETY: forwards every argument to the render.
-   let out = unsafe { orig(a0, a1, a2, a3, a4) };
+   let out = crate::gpui::with_app(ptr::with_exposed_provenance_mut(a4), || unsafe {
+      orig(a0, a1, a2, a3, a4)
+   });
    IN_PANEL.set(outer);
    if !CARDS.replace(cards).is_empty() {
       // A `Div` has no drop of its own here, so cards the wrap call never took leak.

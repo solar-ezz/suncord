@@ -2448,12 +2448,15 @@ unsafe extern "C" fn overlay_render_detour(
    let args = OVERLAY_ARGS.load(Ordering::Acquire);
    let window = ptr::with_exposed_provenance_mut::<c_void>(all[args - 2]);
    let cx = ptr::with_exposed_provenance_mut::<c_void>(all[args - 1]);
-   if !cx.is_null() {
+   let app = if cx.is_null() {
+      ptr::null_mut()
+   } else {
       // SAFETY: `[cx]` is `*mut gpui::App` inside `Context<Workspace>`.
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
       // SAFETY: `app` is null or a live `&mut gpui::App` on the UI thread.
       unsafe { crate::mana_theme::flush_pending(app) };
-   }
+      app
+   };
    // SAFETY: always render Discord's own overlay stack first.
    let out = unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
    WINDOW_SEEN.store(true, Ordering::Release);
@@ -2466,17 +2469,19 @@ unsafe extern "C" fn overlay_render_detour(
       }
       return out;
    }
-   push_modal(sret, window, cx);
-   // Banners go here even while Settings is open and draws its own copy over
-   // itself: this one lies right under it, and is already there the moment
-   // Settings closes instead of after `SETTINGS_RECENT_MS`.
-   if !sret.is_null() {
-      let _ = std::panic::catch_unwind(|| {
-         if let Some(notices) = crate::notices::build() {
-            push_overlay(sret, notices);
-         }
-      });
-   }
+   gpui::with_app(app, || {
+      push_modal(sret, window, cx);
+      // Banners go here even while Settings is open and draws its own copy over
+      // itself: this one lies right under it, and is already there the moment
+      // Settings closes instead of after `SETTINGS_RECENT_MS`.
+      if !sret.is_null() {
+         let _ = std::panic::catch_unwind(|| {
+            if let Some(notices) = crate::notices::build() {
+               push_overlay(sret, notices);
+            }
+         });
+      }
+   });
    out
 }
 
@@ -2582,16 +2587,19 @@ unsafe extern "C" fn settings_layer_detour(
    let _ = std::panic::catch_unwind(|| {
       // SAFETY: `[cx]` is `*mut App` inside the layer's `Context`.
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
-      let scrim = if modal {
-         build_overlay(window, app)
-      } else {
-         None
-      };
-      if scrim.is_some() {
-         register_dismiss("sunbird-modal-over-settings", window, app);
-      }
-      // Settings draws over the workspace's overlays, so banners go on it too.
-      let notices = crate::notices::build();
+      let (scrim, notices) = gpui::with_app(app, || {
+         let scrim = if modal {
+            build_overlay(window, app)
+         } else {
+            None
+         };
+         if scrim.is_some() {
+            register_dismiss("sunbird-modal-over-settings", window, app);
+         }
+         // Settings draws over the workspace's overlays, so banners go on it too.
+         let notices = crate::notices::build();
+         (scrim, notices)
+      });
       if scrim.is_none() && notices.is_none() {
          return;
       }

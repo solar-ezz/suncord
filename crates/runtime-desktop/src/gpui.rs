@@ -1760,16 +1760,49 @@ pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
 struct ImgSymbols {
-   new:       ImgNewFn,
+   new:       ImgNew,
    into_any:  ImgIntoAnyFn,
    style_box: usize,
 }
 
 type RawImg = Scratch<{ layout::IMG_CAP }>;
 type ImgNewFn = unsafe extern "C" fn(*mut RawImg, *const u8, usize) -> *mut RawImg;
+/// `img(out, ptr, len, cx)` on builds that pass it `&mut App`.
+type ImgNewCxFn = unsafe extern "C" fn(*mut RawImg, *const u8, usize, *mut c_void) -> *mut RawImg;
 type ImgIntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawImg) -> *mut RawAnyElement;
 
+/// `img(&str)`, with `&mut App` after the string where the build takes it.
+#[derive(Clone, Copy)]
+enum ImgNew {
+   Plain(ImgNewFn),
+   WithCx(ImgNewCxFn),
+}
+
 static IMG: OnceLock<ImgSymbols> = OnceLock::new();
+
+thread_local! {
+   /// The `&mut gpui::App` the active render detour on this thread was handed,
+   /// which `img` takes on builds where [`ImgNew::WithCx`].
+   static APP: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+}
+
+/// Keeps `app` on this thread while `build` runs, restoring any outer render's
+/// `App` on return or unwind, so [`image_any`] passes a live `&mut App` to
+/// `img` on builds that take one.
+pub fn with_app<T>(app: *mut c_void, build: impl FnOnce() -> T) -> T {
+   struct Guard(*mut c_void);
+   impl Drop for Guard {
+      fn drop(&mut self) {
+         APP.set(self.0);
+      }
+   }
+   let _guard = Guard(if app.is_null() {
+      APP.get()
+   } else {
+      APP.replace(app)
+   });
+   build()
+}
 
 /// Resolves the `Img` builders, after [`locate`].
 pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
@@ -1803,13 +1836,20 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
       },
    };
    // SAFETY: decoded from Discord's calls drawing bundled images, which pass
-   // these Rust-ABI signatures.
-   let symbols = unsafe {
-      ImgSymbols {
-         new:       std::mem::transmute::<usize, ImgNewFn>(new),
-         into_any:  std::mem::transmute::<usize, ImgIntoAnyFn>(into_any),
-         style_box: found.style_box,
+   // `(out, ptr, len)`, and `(out, ptr, len, cx)` where `takes_cx` found `img`
+   // reading `cx`.
+   let new = unsafe {
+      if found.takes_cx {
+         ImgNew::WithCx(std::mem::transmute::<usize, ImgNewCxFn>(new))
+      } else {
+         ImgNew::Plain(std::mem::transmute::<usize, ImgNewFn>(new))
       }
+   };
+   // SAFETY: decoded from Discord's calls moving an `Img` out.
+   let symbols = ImgSymbols {
+      new,
+      into_any: unsafe { std::mem::transmute::<usize, ImgIntoAnyFn>(into_any) },
+      style_box: found.style_box,
    };
    let _ = IMG.set(symbols);
    log::info!("desktop gpui: resolved Img builders {found:x?}");
@@ -1823,8 +1863,18 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
    // SAFETY: `img()` builds into a buffer that fits an `Img` and copies
-   // `source` into a string of its own.
-   unsafe { (img.new)(&raw mut built, source.as_ptr(), source.len()) };
+   // `source` into a string of its own. Where it takes `&mut App`, it gets the
+   // live one [`with_app`] scoped to this render, and skips drawing without it.
+   match img.new {
+      ImgNew::Plain(new) => unsafe { new(&raw mut built, source.as_ptr(), source.len()) },
+      ImgNew::WithCx(new) => {
+         let app = APP.get();
+         if app.is_null() {
+            return None;
+         }
+         unsafe { new(&raw mut built, source.as_ptr(), source.len(), app) }
+      },
+   };
    // SAFETY: the `Img`'s boxed `StyleRefinement`, at the offset decoded from
    // `Img` style setters, which the locator bounds by the `Img`'s size and
    // `locate_img` by `IMG_CAP`.

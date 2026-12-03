@@ -8,15 +8,27 @@
 //! most of those calls share among functions that also copy an
 //! `Interactivity`. Its callers move the `Img` through style setters into
 //! `Img::into_any_element`, the call whose result leaves the frame.
+//!
+//! Newer desktop builds also pass `&mut App` to `img` after the string, which
+//! it looks a global up in, so callers have to pass one.
 
 use std::collections::HashMap;
+
+use phoenix_hook::{
+   arm64::Insn,
+   image::Image,
+};
 
 use crate::{
    Found,
    index::{
       Index,
+      Isa,
+      Native,
       Op,
       Reg,
+      Step,
+      Value,
       flow::{
          self,
          Val,
@@ -47,6 +59,10 @@ pub struct ImgBuilders {
    pub size:      usize,
    /// Where `Img` keeps its boxed `StyleRefinement`.
    pub style_box: usize,
+   /// Whether `img` takes `&mut App` after the string, `(out, ptr, len,
+   /// cx)`, which it reads before it writes the register.
+   #[serde(default)]
+   pub takes_cx:  bool,
 }
 
 /// Finds `img(&str)` and `Img::into_any_element`. `interactivity` is the size
@@ -159,7 +175,110 @@ pub fn img_builders(ix: &Index<'_>, interactivity: usize) -> Found<ImgBuilders> 
       into_any,
       size,
       style_box,
+      takes_cx: takes_cx(ix, new)?,
    })
+}
+
+/// Whether `img` at `new` reads `&mut App` from the register after the string.
+/// arm64 prologues can save it from an outlined stub, which the flat steps
+/// show in place of the call to it.
+fn takes_cx(ix: &Index<'_>, new: usize) -> Found<bool> {
+   let cx = ix.isa.slot_arg(2).ok_or("no third argument register")?;
+   Ok(reads_before_writing(
+      ix.isa,
+      Some(ix.image),
+      &ix.func(new)?.flat_steps(),
+      cx,
+   ))
+}
+
+/// Whether `steps` read `reg` before anything writes it or calls out (skipping
+/// Windows `__chkstk` probes, which preserve argument registers). Passing
+/// `App` to an `img` that doesn't take it is harmless and leaving it out of
+/// one that does crashes, so an instruction this can't read, which writes
+/// `reg` and may read it too, counts as reading it.
+fn reads_before_writing(isa: Isa, image: Option<&Image<'_>>, steps: &[Step], reg: Reg) -> bool {
+   for (index, step) in steps.iter().enumerate() {
+      let reads = match step.op {
+         Op::Move { src, .. } => src == reg,
+         Op::Cmp { reg: tested, .. } => tested == reg,
+         Op::Load { base, .. }
+         | Op::LoadPair { base, .. }
+         | Op::Offset { base, .. }
+         | Op::CmpMem { base, .. }
+         | Op::TestMem { base, .. }
+         | Op::Atomic { base, .. } => base == reg,
+         Op::LoadIndexed { base, index, .. } => base == reg || index == reg,
+         Op::Store { value, base, .. } => base == reg || value == Value::Reg(reg),
+         Op::StorePair { values, base, .. } => base == reg || values.contains(&reg),
+         Op::Branch(_) => {
+            matches!(
+               step.native,
+               Native::Arm64(Insn::Cbz { rt, .. } | Insn::Tbz { rt, .. }) if rt == reg
+            )
+         },
+         Op::Other => {
+            step.writeback.is_some_and(|(base, _)| base == reg)
+               || image
+                  .and_then(|img| x86_reads_reg(img, step, reg))
+                  .unwrap_or_else(|| step.writes & 1 << reg != 0)
+         },
+         Op::Call(_)
+         | Op::Jump(_)
+         | Op::Addr { .. }
+         | Op::Global { .. }
+         | Op::Imm { .. }
+         | Op::Ret => false,
+      };
+      if reads {
+         return true;
+      }
+      if step.writes & 1 << reg != 0
+         || (flow::calls(step) && !flow::probes_stack(isa, steps, index))
+      {
+         return false;
+      }
+   }
+   false
+}
+
+/// Whether the x86 instruction at `step` reads `reg`, used when `Op::Other`
+/// hides a read operand (such as an indexed `lea`, `test`, or `cmp reg, reg`).
+fn x86_reads_reg(image: &Image<'_>, step: &Step, reg: Reg) -> Option<bool> {
+   if !matches!(step.native, Native::X86(_)) {
+      return None;
+   }
+   let code = image.read(step.at, usize::from(step.len))?;
+   Some(x86_bytes_read_reg(code, step.at as u64, reg))
+}
+
+fn x86_bytes_read_reg(code: &[u8], ip: u64, reg: Reg) -> bool {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      InstructionInfoFactory,
+      InstructionInfoOptions,
+      OpAccess,
+   };
+
+   let insn = Decoder::with_ip(64, code, ip, DecoderOptions::NONE).decode();
+   if insn.is_invalid() {
+      return false;
+   }
+   let mut factory = InstructionInfoFactory::new();
+   factory
+      .info_options(&insn, InstructionInfoOptions::NO_MEMORY_USAGE)
+      .used_registers()
+      .iter()
+      .any(|used| {
+         matches!(
+            used.access(),
+            OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+         ) && {
+            let full = used.register().full_register();
+            full.is_gpr64() && u8::try_from(full.number()) == Ok(reg)
+         }
+      })
 }
 
 /// `img(&str)` and the functions passing it an asset path.
@@ -212,4 +331,229 @@ fn img_new(ix: &Index<'_>, interactivity: usize) -> Found<(usize, Vec<usize>)> {
       .filter(|(callee, callers)| callers.len() >= MIN_PATH_SITES && copies_interactivity(*callee))
       .max_by_key(|(_, callers)| callers.len())
       .ok_or_else(|| "no element builder takes asset paths".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+   use phoenix_hook::arm64::Insn;
+
+   use super::{
+      reads_before_writing,
+      x86_bytes_read_reg,
+   };
+   use crate::index::{
+      Isa,
+      Native,
+      Op,
+      Step,
+      Value,
+   };
+
+   const X2: u8 = 2;
+   const R9: u8 = 9;
+   const WIN64: Isa = Isa::X86_64 { win64: true };
+
+   fn step(op: Op, writes: u32) -> Step {
+      Step {
+         at: 0,
+         len: 4,
+         op,
+         writeback: None,
+         writes,
+         native: Native::Thumb(0),
+      }
+   }
+
+   #[test]
+   fn an_argument_saved_before_a_call_is_read() {
+      // `stp x2, x30, [sp, #-16]!`, as arm64 prologues save arguments.
+      let pair = step(
+         Op::StorePair {
+            values: [X2, 30],
+            base:   31,
+            offset: -16,
+            size:   8,
+         },
+         0,
+      );
+      assert!(reads_before_writing(
+         Isa::Aarch64,
+         None,
+         &[pair, step(Op::Call(0x1000), 0)],
+         X2
+      ));
+      // `mov rcx, r9`, as `img` hands its `App` on.
+      let moved = step(Op::Move { dst: 1, src: R9 }, 1 << 1);
+      assert!(reads_before_writing(
+         WIN64,
+         None,
+         &[moved, step(Op::Call(0x1000), 0)],
+         R9
+      ));
+      // `str x2, [sp, #8]`.
+      let stored = step(
+         Op::Store {
+            value:  Value::Reg(X2),
+            base:   31,
+            offset: 8,
+            size:   8,
+         },
+         0,
+      );
+      assert!(reads_before_writing(Isa::Aarch64, None, &[stored], X2));
+   }
+
+   #[test]
+   fn every_use_of_the_argument_counts() {
+      let call = || step(Op::Call(0x1000), 0);
+      let uses = [
+         // `ldp x0, x1, [x2]`.
+         Op::LoadPair {
+            regs:   [0, 1],
+            base:   X2,
+            offset: 0,
+            size:   8,
+         },
+         // `ldr x0, [x2, x1, lsl #3]` and `ldr x0, [x1, x2, lsl #3]`.
+         Op::LoadIndexed {
+            reg:    0,
+            base:   X2,
+            index:  1,
+            scale:  8,
+            offset: 0,
+            size:   8,
+         },
+         Op::LoadIndexed {
+            reg:    0,
+            base:   1,
+            index:  X2,
+            scale:  8,
+            offset: 0,
+            size:   8,
+         },
+         // `cmp x2, #0`.
+         Op::Cmp { reg: X2, value: 0 },
+         // `cmp [x2 + 8], 0`.
+         Op::CmpMem {
+            base:   X2,
+            offset: 8,
+            size:   8,
+            value:  0,
+         },
+         // `test [x2], 1`.
+         Op::TestMem {
+            base:   X2,
+            offset: 0,
+            size:   1,
+            value:  1,
+         },
+         // `ldar x0, [x2]`.
+         Op::Atomic { base: X2, offset: 0 },
+      ];
+      for op in uses {
+         assert!(
+            reads_before_writing(Isa::Aarch64, None, &[step(op, 0), call()], X2),
+            "{op:?}"
+         );
+      }
+      // `cbz x2, target` and `tbz x2, #0, target`.
+      let mut cbz = step(Op::Branch(0x2000), 0);
+      cbz.native = Native::Arm64(Insn::Cbz {
+         rt:      X2,
+         nonzero: false,
+         target:  0x2000,
+      });
+      assert!(reads_before_writing(Isa::Aarch64, None, &[cbz, call()], X2));
+      let mut tbz = step(Op::Branch(0x2000), 0);
+      tbz.native = Native::Arm64(Insn::Tbz {
+         rt:      X2,
+         bit:     0,
+         nonzero: false,
+         target:  0x2000,
+      });
+      assert!(reads_before_writing(Isa::Aarch64, None, &[tbz, call()], X2));
+      // `add x2, x2, #8` decodes to no op of its own, and may read what it writes.
+      assert!(reads_before_writing(
+         Isa::Aarch64,
+         None,
+         &[step(Op::Other, 1 << X2), call()],
+         X2
+      ));
+   }
+
+   #[test]
+   fn stack_probe_does_not_hide_a_later_read() {
+      // Win64: `mov eax, 0x1698; call __chkstk; mov rcx, r9`.
+      let win_steps = [
+         step(
+            Op::Imm {
+               reg:   0,
+               value: 0x1698,
+            },
+            1 << 0,
+         ),
+         step(Op::Call(0x9000), 0),
+         step(Op::Move { dst: 1, src: R9 }, 1 << 1),
+      ];
+      assert!(reads_before_writing(WIN64, None, &win_steps, R9));
+      // Windows arm64: `mov x15, #0x100; bl __chkstk; mov x0, x2`.
+      let arm_steps = [
+         step(
+            Op::Imm {
+               reg:   15,
+               value: 0x100,
+            },
+            1 << 15,
+         ),
+         step(Op::Call(0x9000), 0),
+         step(Op::Move { dst: 0, src: X2 }, 1 << 0),
+      ];
+      assert!(reads_before_writing(Isa::Aarch64, None, &arm_steps, X2));
+   }
+
+   #[test]
+   fn x86_other_operands_are_decoded() {
+      // `lea rax, [r9 + rdx*8]` reads `r9` without writing it.
+      assert!(x86_bytes_read_reg(&[0x49, 0x8D, 0x04, 0xD1], 0x1000, R9));
+      assert!(!x86_bytes_read_reg(&[0x49, 0x8D, 0x04, 0xD1], 0x1000, 8));
+      // `test r9, r9` reads `r9`.
+      assert!(x86_bytes_read_reg(&[0x4D, 0x85, 0xC9], 0x1000, R9));
+      // `pop r9` overwrites `r9` without reading it.
+      assert!(!x86_bytes_read_reg(&[0x41, 0x59], 0x1000, R9));
+   }
+
+   #[test]
+   fn an_argument_overwritten_or_passed_over_is_not_read() {
+      let overwritten = step(Op::Imm { reg: X2, value: 0 }, 1 << X2);
+      assert!(!reads_before_writing(
+         Isa::Aarch64,
+         None,
+         &[overwritten, step(Op::Move { dst: 1, src: X2 }, 1 << 1)],
+         X2
+      ));
+      assert!(!reads_before_writing(
+         Isa::Aarch64,
+         None,
+         &[step(Op::Call(0x1000), 0)],
+         X2
+      ));
+      // `ldr x2, [x0]` and `adrp x2, ...` replace it without reading it.
+      let loaded = step(
+         Op::Load {
+            reg:    X2,
+            base:   0,
+            offset: 0,
+            size:   8,
+         },
+         1 << X2,
+      );
+      assert!(!reads_before_writing(
+         Isa::Aarch64,
+         None,
+         &[loaded, step(Op::Call(0x1000), 0)],
+         X2
+      ));
+      let addressed = step(Op::Addr { reg: X2, target: 0x2000 }, 1 << X2);
+      assert!(!reads_before_writing(Isa::Aarch64, None, &[addressed], X2));
+   }
 }

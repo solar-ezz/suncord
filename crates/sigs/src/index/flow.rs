@@ -264,7 +264,7 @@ pub fn follow(
 /// every register but `rax`) and `mov x15, size / 16; bl __chkstk` on arm64
 /// (keeping all but `x16` and `x17`).
 #[cfg(desktop_locators)]
-fn probes_stack(isa: Isa, steps: &[Step], index: usize) -> bool {
+pub(crate) fn probes_stack(isa: Isa, steps: &[Step], index: usize) -> bool {
    let size = match isa {
       Isa::X86_64 { win64: true } => isa.ret(),
       Isa::Aarch64 => 15,
@@ -277,6 +277,6 @@ fn probes_stack(isa: Isa, steps: &[Step], index: usize) -> bool {
 }
 
 #[cfg(not(desktop_locators))]
-const fn probes_stack(_isa: Isa, _steps: &[Step], _index: usize) -> bool {
+pub(crate) const fn probes_stack(_isa: Isa, _steps: &[Step], _index: usize) -> bool {
    false
 }
