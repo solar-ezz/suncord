@@ -51,7 +51,14 @@ struct Options {
       description = "Keep others from seeing that you are typing",
       default = true
    )]
-   enabled: bool,
+   enabled:     bool,
+   #[setting(
+      key = "show_button",
+      title = "Chat bar button",
+      description = "Show the Silent typing button in the chat bar",
+      default = true
+   )]
+   show_button: bool,
 }
 
 // A filled glyph filling the chat bar's 20px box, a little past Mana's 16px
@@ -97,6 +104,25 @@ fn look(on: bool) -> Component {
    })
 }
 
+fn mount_button(on: bool) -> Result<(), String> {
+   if matches!(
+      running_on(),
+      Platform::Windows | Platform::Linux | Platform::Macos
+   ) {
+      let node = Node::create(0, &look(on))?;
+      match mount(Slot::ComposerActions.name(), &node) {
+         Ok(mounted) => {
+            BUTTON.set(Some(Toggle {
+               node,
+               _mounted: mounted,
+            }));
+         },
+         Err(err) => write(Level::Info, &format!("no composer button: {}", err.name())),
+      }
+   }
+   Ok(())
+}
+
 /// The composer button and the mount that keeps it drawn.
 struct Toggle {
    node:     Node,
@@ -127,29 +153,16 @@ struct SilentTyping;
    settings: Options,
    grants: [discord_write],
    description: "Prevents Discord from sending typing indicators",
-   version: "1.2.0",
-   author: "mantikafasi",
+   version: "1.3.0",
+   author: "mantikafasi, TANK-49",
 )]
 impl Plugin for SilentTyping {
    async fn init() -> Result<(), String> {
-      let on = Options::load().enabled;
-      ON.set(on);
+      let options = Options::load();
+      ON.set(options.enabled);
 
-      // Phones have no Mana keyboard icon, so they keep the setting only.
-      if matches!(
-         running_on(),
-         Platform::Windows | Platform::Linux | Platform::Macos
-      ) {
-         let node = Node::create(0, &look(on))?;
-         match mount(Slot::ComposerActions.name(), &node) {
-            Ok(mounted) => {
-               BUTTON.set(Some(Toggle {
-                  node,
-                  _mounted: mounted,
-               }));
-            },
-            Err(err) => write(Level::Info, &format!("no composer button: {}", err.name())),
-         }
+      if options.show_button {
+         mount_button(options.enabled)?;
       }
 
       TYPING.set(Some(intercept_requests(0, &Route {
@@ -173,6 +186,13 @@ impl Plugin for SilentTyping {
 
    async fn setting_changed(_key: OptionsKey, options: Options) {
       set(options.enabled);
+
+      let shown = BUTTON.with_borrow(|button| button.is_some());
+      if options.show_button && !shown {
+         let _ = mount_button(ON.get());
+      } else if !options.show_button && shown {
+         BUTTON.with_borrow_mut(|button| drop(button.take()));
+      }
    }
 
    async fn ui_event(_tag: u32, event: ui_handler::Event, _place: Place) {
