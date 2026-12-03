@@ -815,10 +815,10 @@ fn channel_pieces(kind: Kind) -> Vec<Piece> {
 }
 
 fn person_pieces(person: &Person) -> Vec<Piece> {
-   // Native voice rows use the live `text-default` token, not the muted
-   // accessory color placeholder rows get.
+   // Native voice member names use the live `channels-default` token, like
+   // channel names, not `text-default`.
    let color = Some(crate::mana_theme::color_to_argb(
-      crate::mana_theme::sunbird_palette().text,
+      crate::mana_theme::sunbird_palette().channel_text,
    ));
    let mut pieces = Vec::with_capacity(2);
    // The avatar is drawn from `RowRender.avatar`; the generic icon only stands
