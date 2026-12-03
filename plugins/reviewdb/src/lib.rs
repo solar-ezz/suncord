@@ -712,10 +712,10 @@ fn build_nodes(user: u64) -> Result<(), String> {
          let input = Node::create(
             input_tag,
             &Component::Input(Input {
-               initial:     draft.unwrap_or_default(),
-               placeholder: placeholder.clone(),
-               style:       InputStyle::Plain,
-               multiline:   false,
+               initial: draft.unwrap_or_default(),
+               placeholder,
+               style:     InputStyle::Plain,
+               multiline: false,
             }),
          )
          .map_err(|err| err.name().to_owned())?;
