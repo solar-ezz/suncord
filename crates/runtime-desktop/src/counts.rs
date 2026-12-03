@@ -8,10 +8,9 @@
 //! count that is only ever added to it, so the tab itself stays.
 //!
 //! The message requests count also decides whether the Message Requests row
-//! shows, so its detour passes it through unchanged. It is taken out of the
-//! Home button's count, and only the DM list's badge for it draws 0. The badge
-//! built like the Home button's count never includes it, so nothing is taken
-//! out there.
+//! shows, so it stays unhooked. Only the DM list's badge for it draws 0, and
+//! the Home button's count takes it out. The badge built like that count never
+//! includes it.
 
 use std::{
    str::FromStr,
@@ -138,17 +137,9 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    } {
       let _ = FRIEND_REQUESTS.set(original);
    }
-   // SAFETY: as above, for the count's ABI.
-   if let Some(original) = unsafe {
-      attach::<CountFn>(
-         image,
-         Ok(found.message_requests),
-         message_requests as *const () as usize,
-         Returns::Registers,
-      )
-   } {
-      let _ = MESSAGE_REQUESTS.set(original);
-   }
+   // SAFETY: the locator found the count with this signature on this build.
+   let _ = MESSAGE_REQUESTS
+      .set(unsafe { std::mem::transmute::<usize, CountFn>(found.message_requests) });
    // SAFETY: as above, for the count's ABI.
    if let Some(original) = unsafe {
       attach::<CountFn>(
@@ -259,14 +250,6 @@ extern "C" fn friend_requests(store: *const u8) -> u32 {
    let original = *FRIEND_REQUESTS.wait();
    // SAFETY: the trampoline runs the original with Phoenix's argument.
    unsafe { original(store) }
-}
-
-/// The message requests count, passed through: the same count decides whether
-/// the Message Requests row shows, so it is only read to take out of the Home
-/// button's count.
-extern "C" fn message_requests(store: *const u8) -> u32 {
-   // SAFETY: the trampoline runs the original with Phoenix's argument.
-   unsafe { (*MESSAGE_REQUESTS.wait())(store) }
 }
 
 extern "C" fn home_count(store: *const u8) -> u32 {

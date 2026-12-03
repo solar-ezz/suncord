@@ -994,10 +994,10 @@ pub const LOCATORS: &[Locator] = &[
             .map(|&badge| hookable(ix, badge))
             .collect::<Found<Vec<String>>>()?;
          Ok(format!(
-            "badges {}, friend requests {}, message requests {}",
+            "badges {}, friend requests {}, message requests {:#x}",
             badges.join(", "),
             hookable(ix, found.friend_requests)?,
-            hookable(ix, found.message_requests)?
+            found.message_requests
          ))
       },
    },
