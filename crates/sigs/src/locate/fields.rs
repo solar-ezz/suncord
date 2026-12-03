@@ -749,9 +749,11 @@ fn placeholders(
 /// `*_PLACEHOLDER` key. A builder is a small function that drops the old value
 /// at `self + slot` and copies the `size`-byte element out (label, description
 /// and error builders look the same and take other keys). Its size runs to its
-/// first return or tail call, past which macOS keeps its landing pads.
+/// first return or tail call, past which macOS keeps its landing pads. Each
+/// `*_LABEL` key the builder takes counts against it, since some fields hand
+/// the description builder a placeholder key.
 fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
-   const KEY: &[u8] = b"_PLACEHOLDER";
+   const KEYS: [(&[u8], isize); 2] = [(b"_PLACEHOLDER", 1), (b"_LABEL", -1)];
    // The translate call, then the builder taking its result.
    const CALLS: usize = 3;
    const BUILDER: usize = 0x100;
@@ -798,37 +800,41 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
             .filter(|_| copies)
       })
    };
-   let mut votes = HashMap::<usize, usize>::new();
+   let mut votes = HashMap::<usize, isize>::new();
    let mut seen = HashSet::new();
-   for hit in ix.text(KEY) {
-      // The key is the closest loaded literal, as in `Index::literal`.
-      let loads = ix.loads_of(hit.saturating_sub(0x100)..hit + 1);
-      let Some(key) = loads.iter().map(|&(_, target)| target).max() else {
-         continue;
-      };
-      for &(site, _) in loads.iter().filter(|&&(_, target)| target == key) {
-         let Some(func) = ix.function(site) else {
+   for (text, vote) in KEYS {
+      for hit in ix.text(text) {
+         // The key is the closest loaded literal, as in `Index::literal`.
+         let loads = ix.loads_of(hit.saturating_sub(0x100)..hit + 1);
+         let Some(key) = loads.iter().map(|&(_, target)| target).max() else {
             continue;
          };
-         let steps = func.flat_steps();
-         let Some(at) = steps.iter().position(|step| step.at == site) else {
-            continue;
-         };
-         let found = steps[at..]
-            .iter()
-            .filter_map(|step| callee(step).map(|target| (step.at, target)))
-            .take(CALLS)
-            .find_map(|(call, target)| Some((call, builder_slot(target)?)));
-         if let Some((call, slot)) = found
-            && seen.insert(call)
-         {
-            *votes.entry(slot).or_default() += 1;
+         for &(site, _) in loads.iter().filter(|&&(_, target)| target == key) {
+            let Some(func) = ix.function(site) else {
+               continue;
+            };
+            let steps = func.flat_steps();
+            let Some(at) = steps.iter().position(|step| step.at == site) else {
+               continue;
+            };
+            let found = steps[at..]
+               .iter()
+               .filter_map(|step| callee(step).map(|target| (step.at, target)))
+               .take(CALLS)
+               .find_map(|(call, target)| Some((call, builder_slot(target)?)));
+            if let Some((call, slot)) = found
+               && seen.insert(call)
+            {
+               *votes.entry(slot).or_default() += vote;
+            }
          }
       }
    }
    clear_winner(
       "placeholder slot",
-      votes.into_iter().map(|(slot, count)| (count, slot)),
+      votes
+         .into_iter()
+         .filter_map(|(slot, count)| Some((usize::try_from(count).ok()?, slot))),
       2,
    )
    .ok()
