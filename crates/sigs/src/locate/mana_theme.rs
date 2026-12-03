@@ -12,7 +12,10 @@
 //! 4-byte `u32` color in its epilogue while `get_mut` returns `&mut u32`
 //! directly.
 
-use phoenix_hook::image::Format;
+use phoenix_hook::{
+   arm64::Insn,
+   image::Format,
+};
 
 use crate::{
    Found,
@@ -20,6 +23,7 @@ use crate::{
       Func,
       Index,
       Isa,
+      Native,
       Op,
       Reg,
       Step,
@@ -1234,13 +1238,11 @@ fn scene_draw_metal(ix: &Index<'_>) -> Found<SceneDraw> {
    };
 
    let draw = exact_loader(b"draw() called on headless renderer", "MetalRenderer::draw")?;
-   let draw_scene = exact_loader(b"allocating depth texture", "MetalRenderer::draw_scene")?;
-   if !draw.calls().contains(&draw_scene.start) {
-      return Err("MetalRenderer::draw does not call draw_scene".to_owned());
+   let mut candidates = vec![draw.start];
+   for callee in draw.calls() {
+      candidates.push(callee);
+      candidates.extend(ix.func(callee).map_or_default(|func| func.calls()));
    }
-
-   let mut candidates = draw_scene.calls();
-   candidates.push(draw_scene.start);
    candidates.sort_unstable();
    candidates.dedup();
 
@@ -1249,9 +1251,8 @@ fn scene_draw_metal(ix: &Index<'_>) -> Found<SceneDraw> {
       let Ok(func) = ix.func(addr) else {
          continue;
       };
-      if let Some(quads) = find_arm64_quads_offset(ix, func) {
-         quad_offsets.push(quads);
-      }
+      quad_offsets.extend(find_arm64_quads_offset(ix, func));
+      quad_offsets.extend(quads_end_offset(func));
    }
    quad_offsets.sort_unstable();
    quad_offsets.dedup();
@@ -1261,6 +1262,49 @@ fn scene_draw_metal(ix: &Index<'_>) -> Found<SceneDraw> {
       draw: draw.start,
       quads,
       shadows: None,
+   })
+}
+
+/// `Scene::quads` from `Scene::batches`, which ends each primitive slice at
+/// `ptr + len * size_of`: two loads of the `Vec`'s `ptr` and `len`, then
+/// `mov xK, #160` and `madd _, len, xK, ptr`.
+fn quads_end_offset(func: Func<'_>) -> Option<usize> {
+   let steps = func.steps();
+   steps.windows(4).find_map(|window| {
+      let [ptr, len, size, end] = window else {
+         return None;
+      };
+      let (
+         Op::Load {
+            reg: ptr_reg,
+            base,
+            offset,
+            size: 8,
+         },
+         Op::Load {
+            reg: len_reg,
+            base: len_base,
+            offset: len_offset,
+            size: 8,
+         },
+         Op::Imm {
+            reg: size_reg,
+            value: 160,
+         },
+         Native::Arm64(Insn::Other(word)),
+      ) = (ptr.op, len.op, size.op, end.native)
+      else {
+         return None;
+      };
+      let field = |shift: u32| ((word >> shift) & 0x1F) as Reg;
+      (word & 0xFFE0_8000 == 0x9B00_0000
+         && len_base == base
+         && len_offset == offset + 8
+         && field(5) == len_reg
+         && field(16) == size_reg
+         && field(10) == ptr_reg)
+         .then(|| usize::try_from(offset).ok()?.checked_sub(8))
+         .flatten()
    })
 }
 
