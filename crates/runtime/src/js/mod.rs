@@ -529,6 +529,7 @@ impl Engine {
          Err(err) => {
             log::error!("plugin {name} failed to load: {err}");
             loaded.state = PluginState::Failed(err.to_string());
+            discord::forget_activity(name);
             Some(err)
          },
       }
@@ -567,6 +568,7 @@ impl Engine {
             .borrow_mut()
             .retain(|_, (plugin, _)| plugin != name);
          discord::forget_response_hooks(name);
+         discord::forget_activity(name);
          registry
             .gateway_send_hooks
             .borrow_mut()

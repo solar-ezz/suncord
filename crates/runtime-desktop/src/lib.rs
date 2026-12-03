@@ -678,22 +678,15 @@ impl Platform for Desktop {
    }
 
    fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
-      client_commands::run(request).map_err(|err| {
-         match err {
-            client_commands::Error::Unavailable => DiscordError::NoCommands,
-            client_commands::Error::Pending => {
-               DiscordError::CommandPending {
-                  name: name.to_owned(),
-               }
-            },
-            client_commands::Error::Reply => {
-               DiscordError::Command {
-                  name:    name.to_owned(),
-                  message: "the reply is not UTF-8".to_owned(),
-               }
-            },
-         }
-      })
+      client_commands::run(request).map_err(|err| command_error(name, err))
+   }
+
+   fn command_account(&self) -> Option<String> {
+      client_commands::front_account()
+   }
+
+   fn command_as(&self, account: &str, name: &str, request: &str) -> Result<String, DiscordError> {
+      client_commands::run_as(account, request).map_err(|err| command_error(name, err))
    }
 
    fn mount_button(
@@ -1670,6 +1663,24 @@ fn install_update(
          failed_plugins.join("; ")
       )
    })
+}
+
+/// What a failed client command `name` means to plugins.
+fn command_error(name: &str, err: client_commands::Error) -> DiscordError {
+   match err {
+      client_commands::Error::Unavailable => DiscordError::NoCommands,
+      client_commands::Error::Pending => {
+         DiscordError::CommandPending {
+            name: name.to_owned(),
+         }
+      },
+      client_commands::Error::Reply => {
+         DiscordError::Command {
+            name:    name.to_owned(),
+            message: "the reply is not UTF-8".to_owned(),
+         }
+      },
+   }
 }
 
 /// Runs the JSON command in `body` for the debug shell's `POST /commands`.

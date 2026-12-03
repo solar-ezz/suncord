@@ -184,7 +184,7 @@ Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to bundle one plugi
 | `phoenix.messages` | Local-only messages and interceptors for text you send. |
 | `phoenix.settings`, `phoenix.storage`, `phoenix.log` | Settings controls, per-plugin JSON storage, and log lines. |
 | `phoenix.stores` | Read-only SQL over Phoenix's local cache. |
-| `phoenix.discord` | Discord API calls in your session, plus request and response interceptors. |
+| `phoenix.discord` | Discord API calls in your session, request and response interceptors, and an activity in your presence (Desktop). |
 | `phoenix.fetch` | HTTP requests to other hosts. |
 | `phoenix.bridge` | Android host modules by number, for low-level work. |
 | `phoenix.themes` | `.theme.css` themes on Desktop Phoenix, when the current build supports them. |

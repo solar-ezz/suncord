@@ -133,7 +133,10 @@ pub fn in_background<'js>(
 }
 
 /// A promise registered for [`Engine::settle`], and its id.
-fn pending<'js>(ctx: &Ctx<'js>, owner: &str) -> rquickjs::Result<(rquickjs::Promise<'js>, u64)> {
+pub(super) fn pending<'js>(
+   ctx: &Ctx<'js>,
+   owner: &str,
+) -> rquickjs::Result<(rquickjs::Promise<'js>, u64)> {
    static NEXT: AtomicU64 = AtomicU64::new(0);
 
    let (promise, resolve, reject) = ctx.promise()?;
@@ -144,6 +147,18 @@ fn pending<'js>(ctx: &Ctx<'js>, owner: &str) -> rquickjs::Result<(rquickjs::Prom
       .borrow_mut()
       .insert(id, (owner.to_owned(), resolve, reject));
    Ok((promise, id))
+}
+
+/// Rejects the promise [`pending`] registered as `id` with `message`, on the
+/// thread that holds the engine (where [`Engine::settle`] would deadlock).
+pub(super) fn reject_pending(ctx: &Ctx<'_>, id: u64, message: &str) -> rquickjs::Result<()> {
+   let Some((_, _, reject)) = ctx
+      .userdata::<Registry<'_>>()
+      .and_then(|registry| registry.pending.borrow_mut().remove(&id))
+   else {
+      return Ok(());
+   };
+   reject.call((Exception::from_message(ctx.clone(), message)?,))
 }
 
 /// Due times of the promises [`after`] returned, by id.

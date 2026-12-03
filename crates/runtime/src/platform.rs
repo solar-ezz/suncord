@@ -505,6 +505,17 @@ pub trait Platform: Sync {
       Err(DiscordError::NoCommands)
    }
 
+   /// The user [`Self::command`] runs as, where the platform can tell.
+   fn command_account(&self) -> Option<String> {
+      None
+   }
+
+   /// Runs libdiscord's command `request` as the signed-in user `account`,
+   /// whether or not that account is in front.
+   fn command_as(&self, _account: &str, _name: &str, _request: &str) -> Result<String, DiscordError> {
+      Err(DiscordError::NoCommands)
+   }
+
    /// Keeps the platform's own JS state in `ctx`'s userdata.
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()>;
 

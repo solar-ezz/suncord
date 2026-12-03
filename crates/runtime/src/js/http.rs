@@ -18,6 +18,8 @@ use crate::{
       background::{
          Settlement,
          in_background,
+         pending,
+         reject_pending,
       },
       intercept::add_discord_hooks,
       state,
@@ -199,10 +201,83 @@ fn add_command<'js>(
    )
 }
 
+/// `phoenix.discord.setActivity(activity)`, a no-op where the client's
+/// commands don't run and once this load of the plugin has ended.
+fn add_set_activity<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   object: &Object<'js>,
+   permissions: &Arc<Permissions>,
+) -> rquickjs::Result<()> {
+   let granted = Arc::clone(permissions);
+   let owner = plugin.to_owned();
+   let load = discord::start_activity_load(plugin);
+   object.set(
+      "setActivity",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, activity: Opt<Value<'js>>| {
+            allow(&ctx, &granted, "command", "set_activity")?;
+            let activity = match activity.0 {
+               Some(value) if !value.is_null() && !value.is_undefined() => {
+                  if !value.is_object() || value.is_array() || value.is_function() {
+                     return Err(Exception::throw_type(
+                        &ctx,
+                        "setActivity takes an activity object or null",
+                     ));
+                  }
+                  Some(
+                     ctx.json_stringify(value)?
+                        .map_or_else(|| Ok("{}".to_owned()), |json| json.to_string())?,
+                  )
+               },
+               _ => None,
+            };
+            if !discord::activity_load_live(&owner, load) {
+               let (promise, resolve, _) = ctx.promise()?;
+               resolve.call::<_, ()>((Value::new_undefined(ctx.clone()),))?;
+               return Ok(promise);
+            }
+            let (promise, waiter) = pending(&ctx, &owner)?;
+            if discord::queue_activity(&owner, load, activity, waiter) {
+               let plugin = owner.clone();
+               let spawned = std::thread::Builder::new()
+                  .name("sunbird-activity".to_owned())
+                  .spawn(move || run_activities(&plugin));
+               if let Err(err) = spawned {
+                  let message = format!("setActivity: could not start its worker: {err}");
+                  for waiter in discord::abandon_activities(&owner) {
+                     reject_pending(&ctx, waiter, &message)?;
+                  }
+               }
+            }
+            Ok(promise)
+         },
+      )?,
+   )
+}
+
+/// A plugin's activity worker: applies its queued activities until none is
+/// left, and settles the calls waiting on each.
+fn run_activities(plugin: &str) {
+   while let Some((waiters, result)) = discord::next_activity(plugin) {
+      let failed = result.err().map(|err| err.to_string());
+      let Some(engine) = crate::engine() else {
+         continue;
+      };
+      for waiter in waiters {
+         let settlement = failed.clone().map_or(Settlement::Json(Ok(None)), |message| {
+            Settlement::Bool(Err(message))
+         });
+         engine.settle(waiter, settlement);
+      }
+   }
+}
+
 /// `phoenix.discord`, Discord's API on the app's own client and session.
 ///
 /// It has `request(path, init)`, `get` and `delete(path, init)`, `post`, `put`
-/// and `patch(path, body, init)`, `command(name, args)`, and
+/// and `patch(path, body, init)`, `command(name, args)`, `setActivity(activity)`, and
 /// `onRequest(filter, handler)`.
 pub fn discord_object<'js>(
    ctx: &Ctx<'js>,
@@ -253,6 +328,7 @@ pub fn discord_object<'js>(
       })?,
    )?;
    add_command(ctx, plugin, &object, permissions)?;
+   add_set_activity(ctx, plugin, &object, permissions)?;
    let granted = Arc::clone(permissions);
    let owner = plugin.to_owned();
    object.set(

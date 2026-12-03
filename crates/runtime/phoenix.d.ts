@@ -1171,6 +1171,25 @@ declare namespace Phoenix {
     responseType?: string;
   }
 
+  /// An activity in the user's presence, topics/gateway-events#activity-object. `type` is
+  /// Activity Type (2 is Listening), and `status_display_type` picks which field the member list
+  /// shows. Images in `assets` are asset ids or `mp:` media proxy paths. Link buttons put their
+  /// labels in `buttons` and their URLs in `metadata.button_urls`.
+  interface Activity {
+    name: string;
+    type: number;
+    application_id?: string;
+    url?: string | null;
+    details?: string | null;
+    state?: string | null;
+    status_display_type?: number;
+    timestamps?: { start?: number; end?: number };
+    assets?: { large_image?: string; large_text?: string; small_image?: string; small_text?: string };
+    buttons?: string[];
+    metadata?: { button_urls?: string[] };
+    flags?: number;
+  }
+
   interface RequestFilter {
     /// Case-insensitive HTTP method filter (e.g. `"POST"`), checked in Rust.
     method?: string;
@@ -1238,6 +1257,11 @@ declare namespace Phoenix {
     /// only; elsewhere, and for commands that wait on the network, it rejects with why. Many
     /// commands act as the account (send, delete, ban), so treat it like `post`.
     command<T = unknown>(name: string, args?: Record<string, unknown>): Promise<T>;
+    /// Shows `activity` in the user's presence, or takes it away with `null`, and sends the
+    /// presence right away. Each plugin has one activity: the next call replaces it, and it goes
+    /// away when the plugin is turned off, reloaded or removed. Does nothing where the client's
+    /// commands don't run (Android and iOS); needs `discord`.
+    setActivity(activity: Activity | null): Promise<void>;
     request(path: string, init?: FetchInit): Promise<FetchResponse>;
     get(path: string, init?: FetchInit): Promise<FetchResponse>;
     delete(path: string, init?: FetchInit): Promise<FetchResponse>;

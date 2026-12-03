@@ -8,13 +8,18 @@
 //! [`take_response`], and sends plugin requests through [`crate::Platform`].
 
 use std::{
-   collections::HashMap,
+   collections::{
+      HashMap,
+      HashSet,
+   },
    sync::{
       Arc,
       LazyLock,
       Mutex,
+      MutexGuard,
       PoisonError,
       atomic::{
+         AtomicU64,
          AtomicUsize,
          Ordering,
       },
@@ -25,6 +30,8 @@ use std::{
       Instant,
    },
 };
+
+use serde_json::value::RawValue;
 
 use crate::{
    fetch::Response,
@@ -72,6 +79,12 @@ pub enum DiscordError {
 /// libdiscord's named command `name` with `args` (a JSON object), through
 /// the client's own command runner. Returns the command's `ok` value as JSON.
 pub fn command(name: &str, args: &str) -> Result<String, DiscordError> {
+   command_on(None, name, args)
+}
+
+/// [`command`] as the signed-in user `account`, or as the account in front
+/// with `None`.
+fn command_on(account: Option<&str>, name: &str, args: &str) -> Result<String, DiscordError> {
    #[derive(serde::Deserialize)]
    #[serde(untagged)]
    enum Reply {
@@ -87,13 +100,346 @@ pub fn command(name: &str, args: &str) -> Result<String, DiscordError> {
    let mut request = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args)
       .map_err(|err| failed(format!("arguments are not a JSON object: {err}")))?;
    request.insert("type".to_owned(), name.into());
-   let reply = crate::platform()
-      .ok_or(DiscordError::NotStarted)?
-      .command(name, &serde_json::Value::Object(request).to_string())?;
+   let request = serde_json::Value::Object(request).to_string();
+   let platform = crate::platform().ok_or(DiscordError::NotStarted)?;
+   let reply = match account {
+      Some(account) => platform.command_as(account, name, &request)?,
+      None => platform.command(name, &request)?,
+   };
    match serde_json::from_str::<Reply>(&reply) {
       Ok(Reply::Ok { ok }) => Ok(ok.to_string()),
       Ok(Reply::Err { error }) => Err(failed(error)),
       Err(_) => Err(failed("the reply has neither ok nor error".to_owned())),
+   }
+}
+
+/// `phoenix.discord.setActivity` bookkeeping. Only held for quick reads and
+/// writes, never while a Discord command runs, since the plugin engine takes
+/// it on every `setActivity` call and unload.
+#[derive(Default)]
+struct Activities {
+   /// The load whose `phoenix` object may set each plugin's activity. Ending
+   /// the load removes it, so calls from an unloaded or failed load do nothing.
+   loads:   HashMap<String, u64>,
+   /// Each plugin's newest activity not yet applied.
+   queued:  HashMap<String, Queued>,
+   /// Plugins whose worker is running.
+   running: HashSet<String>,
+   /// What Phoenix holds for each plugin, until a clear is published.
+   held:    HashMap<String, Held>,
+}
+
+/// A plugin's activity as Phoenix holds it.
+struct Held {
+   /// The load that set it, so a clear is owed once that load ends.
+   load:     u64,
+   /// The signed-in user holding it, so a clear reaches that account after
+   /// a switch. `None` where the platform can't tell.
+   account:  Option<String>,
+   /// The activity, to set on the account in front after a switch. `None`
+   /// once a clear reached Phoenix but was not published yet.
+   activity: Option<Box<RawValue>>,
+}
+
+/// An activity waiting for its plugin's worker, with every call it settles:
+/// its own and the ones it replaced before they were applied.
+struct Queued {
+   load:     u64,
+   activity: Option<String>,
+   waiters:  Vec<u64>,
+}
+
+static ACTIVITIES: LazyLock<Mutex<Activities>> = LazyLock::new(Mutex::default);
+
+/// Held while activity commands run, by plugin workers, unload clears and
+/// account switch moves alike, so activities reach Phoenix in the order they
+/// were set. The plugin engine never takes it.
+static PUBLISH: Mutex<()> = Mutex::new(());
+
+/// How many plugins Phoenix holds an activity for, read without a lock by
+/// [`front_changed`], which runs on Discord's UI thread.
+static HELD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits before each try of an unload's clear, in seconds.
+const CLEAR_RETRIES: [u64; 4] = [0, 2, 10, 30];
+
+/// Load tokens, shared by every plugin so none repeats.
+static NEXT_LOAD: AtomicU64 = AtomicU64::new(1);
+
+/// libdiscord's `set_activity` arguments. An absent activity clears the
+/// source's.
+#[derive(serde::Serialize)]
+struct SetActivity<'a> {
+   source:   String,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   activity: Option<&'a RawValue>,
+}
+
+fn lock_activities() -> MutexGuard<'static, Activities> {
+   ACTIVITIES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_publish() -> MutexGuard<'static, ()> {
+   PUBLISH.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts a load of `plugin` that may set its activity, until
+/// [`forget_activity`] ends it.
+pub fn start_activity_load(plugin: &str) -> u64 {
+   let load = NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
+   lock_activities().loads.insert(plugin.to_owned(), load);
+   load
+}
+
+/// Whether `plugin`'s `load` may still set its activity.
+#[must_use]
+pub fn activity_load_live(plugin: &str, load: u64) -> bool {
+   lock_activities().loads.get(plugin) == Some(&load)
+}
+
+/// Queues `activity` (JSON, or `None` to clear) for the promise `waiter`.
+///
+/// Replaces an activity from `plugin` not yet applied. Returns whether the
+/// caller starts the plugin's worker, which runs [`next_activity`] until it
+/// returns `None`.
+pub fn queue_activity(plugin: &str, load: u64, activity: Option<String>, waiter: u64) -> bool {
+   let mut activities = lock_activities();
+   let mut waiters = activities
+      .queued
+      .remove(plugin)
+      .map_or_else(Vec::new, |queued| queued.waiters);
+   waiters.push(waiter);
+   let queued = Queued {
+      load,
+      activity,
+      waiters,
+   };
+   activities.queued.insert(plugin.to_owned(), queued);
+   activities.running.insert(plugin.to_owned())
+}
+
+/// Drops `plugin`'s queued activity and its worker mark when the worker
+/// could not start, and returns the calls left waiting.
+pub fn abandon_activities(plugin: &str) -> Vec<u64> {
+   let mut activities = lock_activities();
+   activities.running.remove(plugin);
+   activities
+      .queued
+      .remove(plugin)
+      .map_or_else(Vec::new, |queued| queued.waiters)
+}
+
+/// Applies `plugin`'s queued activity and returns the calls it settles.
+///
+/// Publishes the presence too. Returns `None`, ending the worker, when
+/// nothing is queued. An activity from an ended load, or on a client without
+/// commands, settles without doing anything.
+#[must_use]
+pub fn next_activity(plugin: &str) -> Option<(Vec<u64>, Result<(), DiscordError>)> {
+   let _publish = lock_publish();
+   let queued = {
+      let mut activities = lock_activities();
+      let Some(queued) = activities.queued.remove(plugin) else {
+         activities.running.remove(plugin);
+         return None;
+      };
+      if activities.loads.get(plugin) != Some(&queued.load) {
+         return Some((queued.waiters, Ok(())));
+      }
+      drop(activities);
+      queued
+   };
+   let result = queued.activity.as_deref().map_or_else(
+      || clear_held(plugin),
+      |activity| {
+         serde_json::from_str::<&RawValue>(activity)
+            .map_err(|err| {
+               DiscordError::Command {
+                  name:    "set_activity".to_owned(),
+                  message: err.to_string(),
+               }
+            })
+            .and_then(|activity| show_activity(plugin, queued.load, activity))
+      },
+   );
+   Some((queued.waiters, result))
+}
+
+/// Ends `plugin`'s load and clears the activity it set, when it unloads or
+/// fails to load.
+///
+/// The clear runs on its own thread, since unloading holds the engine, and
+/// only while the activity Phoenix holds is from an ended load: the plugin's
+/// next load owns it otherwise. A failed clear is tried again after
+/// [`CLEAR_RETRIES`], since nothing else would clear it.
+pub fn forget_activity(plugin: &str) {
+   let mut activities = lock_activities();
+   activities.loads.remove(plugin);
+   let held = activities.held.contains_key(plugin);
+   drop(activities);
+   if !held {
+      return;
+   }
+   let owner = plugin.to_owned();
+   let spawned = std::thread::Builder::new()
+      .name("sunbird-activity".to_owned())
+      .spawn(move || {
+         for wait in CLEAR_RETRIES {
+            std::thread::sleep(Duration::from_secs(wait));
+            let _publish = lock_publish();
+            if !clear_owed(&owner) {
+               return;
+            }
+            match clear_held(&owner) {
+               Ok(()) => return,
+               Err(err) => log::warn!("[{owner}] clearing its activity: {err}"),
+            }
+         }
+      });
+   if let Err(err) = spawned {
+      log::warn!("[{plugin}] clearing its activity: could not start a thread: {err}");
+   }
+}
+
+/// Whether Phoenix holds an activity for `plugin` from a load that ended.
+fn clear_owed(plugin: &str) -> bool {
+   let activities = lock_activities();
+   activities
+      .held
+      .get(plugin)
+      .is_some_and(|held| activities.loads.get(plugin) != Some(&held.load))
+}
+
+/// Moves every activity to the account now in front, after a switch.
+///
+/// Clears it on the account that held it and sets it again where commands
+/// now run. Cheap when no plugin holds one, since Discord's UI thread calls
+/// it.
+pub fn front_changed() {
+   if HELD_COUNT.load(Ordering::Acquire) == 0 {
+      return;
+   }
+   let spawned = std::thread::Builder::new()
+      .name("sunbird-activity".to_owned())
+      .spawn(move_activities);
+   if let Err(err) = spawned {
+      log::warn!("moving activities to the new account: could not start a thread: {err}");
+   }
+}
+
+fn move_activities() {
+   let _publish = lock_publish();
+   let front = front_account();
+   let moved = lock_activities()
+      .held
+      .iter()
+      .filter(|(_, held)| held.account != front)
+      .map(|(plugin, held)| (plugin.clone(), held.load, held.activity.clone()))
+      .collect::<Vec<_>>();
+   for (plugin, load, activity) in moved {
+      if let Err(err) = clear_held(&plugin) {
+         log::warn!("[{plugin}] clearing its activity on the previous account: {err}");
+         continue;
+      }
+      let Some(activity) = activity.filter(|_| activity_load_live(&plugin, load)) else {
+         continue;
+      };
+      if let Err(err) = show_activity(&plugin, load, &activity) {
+         log::warn!("[{plugin}] setting its activity on the new account: {err}");
+      }
+   }
+}
+
+fn front_account() -> Option<String> {
+   crate::platform().and_then(crate::Platform::command_account)
+}
+
+/// Sets `plugin`'s activity from `load` on the account in front and
+/// publishes the presence there. Runs under [`PUBLISH`].
+///
+/// An activity held by another account (the one in front before a switch)
+/// is cleared there first. A set is recorded once Phoenix holds it, and one
+/// whose load ended while it ran is cleared again right away.
+fn show_activity(plugin: &str, load: u64, activity: &RawValue) -> Result<(), DiscordError> {
+   let front = front_account();
+   let elsewhere = lock_activities()
+      .held
+      .get(plugin)
+      .is_some_and(|held| held.account != front);
+   if elsewhere {
+      clear_held(plugin)?;
+   }
+   if !set_source(plugin, front.as_deref(), Some(activity))? {
+      return Ok(());
+   }
+   let live = {
+      let mut activities = lock_activities();
+      activities.held.insert(plugin.to_owned(), Held {
+         load,
+         account: front.clone(),
+         activity: Some(activity.to_owned()),
+      });
+      HELD_COUNT.store(activities.held.len(), Ordering::Release);
+      activities.loads.get(plugin) == Some(&load)
+   };
+   if !live {
+      return clear_held(plugin);
+   }
+   command_on(front.as_deref(), "publish_presence", "{}").map(drop)
+}
+
+/// Clears `plugin`'s activity on the account holding it and publishes that
+/// account's presence, then forgets it. Runs under [`PUBLISH`].
+///
+/// A clear is only forgotten once published, so a failed publish leaves it
+/// owed. An account that has no commands any more (signed out) has nothing
+/// left to clear.
+fn clear_held(plugin: &str) -> Result<(), DiscordError> {
+   let Some((account, set)) = lock_activities()
+      .held
+      .get(plugin)
+      .map(|held| (held.account.clone(), held.activity.is_some()))
+   else {
+      return Ok(());
+   };
+   if !set || set_source(plugin, account.as_deref(), None)? {
+      if let Some(held) = lock_activities().held.get_mut(plugin) {
+         held.activity = None;
+      }
+      match command_on(account.as_deref(), "publish_presence", "{}") {
+         Ok(_) | Err(DiscordError::NoCommands) => {},
+         Err(err) => return Err(err),
+      }
+   }
+   let mut activities = lock_activities();
+   activities.held.remove(plugin);
+   HELD_COUNT.store(activities.held.len(), Ordering::Release);
+   drop(activities);
+   Ok(())
+}
+
+/// Runs libdiscord's `set_activity` for `plugin`'s own source, so plugins
+/// don't replace each other's activities, as `account` (the account in front
+/// with `None`). Returns false where commands don't run.
+fn set_source(
+   plugin: &str,
+   account: Option<&str>,
+   activity: Option<&RawValue>,
+) -> Result<bool, DiscordError> {
+   let args = SetActivity {
+      source: format!("sunbird-{plugin}"),
+      activity,
+   };
+   let args = serde_json::to_string(&args).map_err(|err| {
+      DiscordError::Command {
+         name:    "set_activity".to_owned(),
+         message: err.to_string(),
+      }
+   })?;
+   match command_on(account, "set_activity", &args) {
+      Ok(_) => Ok(true),
+      Err(DiscordError::NoCommands) => Ok(false),
+      Err(err) => Err(err),
    }
 }
 

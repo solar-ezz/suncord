@@ -81,7 +81,7 @@ static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// Desktop's main account and its client, matched by asking each.
 static MAIN: Mutex<Option<(String, usize)>> = Mutex::new(None);
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Error {
    /// The runner is not located, or no client has been seen yet.
    Unavailable,
@@ -225,6 +225,7 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
          keep(arc);
          ON_SCREEN.store(arc, Ordering::Release);
          log::info!("commands: the account on screen's client took over");
+         phoenix_runtime::discord::front_changed();
       }
    }
    let orig = *ORIG_GET
@@ -239,6 +240,22 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
 /// data.
 pub fn run(request: &str) -> Result<String, Error> {
    run_on(client().ok_or(Error::Unavailable)?, request)
+}
+
+/// The user the account in front is signed in as.
+pub fn front_account() -> Option<String> {
+   client().and_then(user_of)
+}
+
+/// Runs `request` as the signed-in account `account`, in front or not. Never
+/// logs either, since both can hold account data.
+pub fn run_as(account: &str, request: &str) -> Result<String, Error> {
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   let arc = kept
+      .into_iter()
+      .find(|&arc| user_of(arc).as_deref() == Some(account))
+      .ok_or(Error::Unavailable)?;
+   run_on(arc, request)
 }
 
 fn run_on(arc: usize, request: &str) -> Result<String, Error> {
