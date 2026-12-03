@@ -2457,6 +2457,15 @@ unsafe extern "C" fn overlay_render_detour(
    // SAFETY: always render Discord's own overlay stack first.
    let out = unsafe { orig(sret, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) };
    WINDOW_SEEN.store(true, Ordering::Release);
+   if !holds_vec(sret) {
+      if !NOT_A_VEC.swap(true, Ordering::AcqRel) {
+         log::warn!(
+            "desktop modal: render_overlays returned no Vec<AnyElement>, skipping modals and \
+             banners on such frames"
+         );
+      }
+      return out;
+   }
    push_modal(sret, window, cx);
    // Banners go here even while Settings is open and draws its own copy over
    // itself: this one lies right under it, and is already there the moment
@@ -2469,6 +2478,20 @@ unsafe extern "C" fn overlay_render_detour(
       });
    }
    out
+}
+
+static NOT_A_VEC: AtomicBool = AtomicBool::new(false);
+
+/// Whether `sret` holds a plausible `Vec<AnyElement>` header, checked before
+/// anything is pushed onto it.
+const fn holds_vec(sret: *const RawVecAny) -> bool {
+   if sret.is_null() {
+      return false;
+   }
+   // SAFETY: `sret` is the return slot the original render just filled, and
+   // all three words are plain integers or pointers.
+   let vec = unsafe { ptr::read(sret) };
+   vec.len <= vec.cap && vec.cap <= 1 << 16 && (vec.cap == 0 || !vec.ptr.is_null())
 }
 
 /// Appends `div` to the overlays Discord rendered into `sret`.
