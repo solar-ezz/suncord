@@ -170,8 +170,26 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
          }
       })
       .ok_or("media viewer star is not an address load")?;
-   let (kind, merge, video, still) = star_gate(&steps, ix.isa.sp(), star)?;
-   let (cmp, cset) = video_flag(ix, &steps[merge..], kind)?;
+   // 358204 moved the gate into a function the viewer calls before the star.
+   let callees = steps.iter().filter_map(|s| {
+      match s.op {
+         Op::Call(target) if s.at < star => ix.func(target).ok().map(|func| func.steps()),
+         _ => None,
+      }
+   });
+   let bodies = callees.collect::<Vec<_>>();
+   let gates = star_gates(&steps, Some((ix.isa.sp(), star)))
+      .map(|gate| (None, gate))
+      .chain(
+         bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(at, body)| star_gates(body, None).map(move |gate| (Some(at), gate))),
+      )
+      .collect::<Vec<_>>();
+   let (body, (kind, merge, video, still)) = one("media viewer star gate", &gates)?;
+   let body = body.map_or(&steps, |at| &bodies[at]);
+   let (cmp, cset) = video_flag(ix, &body[merge..], kind)?;
    let video = match video {
       VideoSkip::Taken(at) => CodePatch::at(ix, at, &NOP.to_le_bytes())?,
       // `b.ne merge` with its condition set to `al` always takes it.
@@ -199,90 +217,139 @@ enum VideoSkip {
    Around(usize),
 }
 
-/// The kind test of [`viewer_star`]'s gate before the star load at `star`, as
-/// `(kind register, merge's index in steps, video skip, still skip)`.
-fn star_gate(steps: &[Step], sp: Reg, star: usize) -> Found<(Reg, usize, VideoSkip, usize)> {
+/// The kind tests of [`viewer_star`]'s gate, as `(kind register, merge's
+/// index in steps, video skip, still skip)`. Inline, `frame` holds the stack
+/// pointer the kinds are read from and the star load the gate precedes.
+fn star_gates(
+   steps: &[Step],
+   frame: Option<(Reg, usize)>,
+) -> impl Iterator<Item = (Reg, usize, VideoSkip, usize)> {
    let index_of = |at: usize| steps.iter().position(|s| s.at == at);
-   let gates = steps.windows(2).enumerate().filter_map(|(at, pair)| {
+   // The same register, or one copied from the other before `end`.
+   let same = move |one: Reg, other: Reg, end: usize| {
+      one == other
+         || steps[..end].iter().any(|s| {
+            matches!(s.op, Op::Move { dst, src } if (dst, src) == (one, other) || (dst, src) == (other, one))
+         })
+   };
+   steps.iter().enumerate().filter_map(move |(at, step)| {
       let Op::Load {
          reg: kind,
          base,
          offset,
          size: 1,
-      } = pair[0].op
+      } = step.op
       else {
          return None;
       };
+      if frame.is_some_and(|(sp, _)| base != sp) {
+         return None;
+      }
+      // Register copies may sit between the load and its test.
+      let test = steps[at + 1..]
+         .iter()
+         .position(|s| !matches!(s.op, Op::Move { .. }))?
+         + at
+         + 1;
       let Native::Arm64(Insn::Cbz {
          rt,
          nonzero: false,
          target: image,
-      }) = pair[1].native
+      }) = steps[test].native
       else {
          return None;
       };
-      if base != sp || rt != kind {
+      if rt != kind {
          return None;
       }
-      // The video arm: `cmp wK, #1; b.eq none; b star`.
-      let rest = steps.get(at + 2..at + 8)?;
+      // The video arm: `cmp wK, #1; b.eq none; ...; b merge` or
+      // `cmp wK, #1; b.ne merge; b none`.
+      let rest = &steps[test + 1..(test + 12).min(steps.len())];
       let cmp = rest
          .iter()
+         .take(6)
          .position(|s| matches!(s.op, Op::Cmp { reg, value: 1 } if reg == kind))?;
       let branch = rest[cmp + 1..]
          .iter()
          .position(|s| !matches!(s.op, Op::Load { .. } | Op::LoadPair { .. }))?
          + cmp
          + 1;
-      let (video, Op::Jump(jump)) = (rest.get(branch)?, rest.get(branch + 1)?.op) else {
-         return None;
-      };
+      let video = rest[branch];
+      let after = &rest[branch + 1..];
       let (none, merge, skip) = match video.native {
          Native::Arm64(Insn::BCond { cond: 0, target }) => {
+            let Op::Jump(jump) = after
+               .iter()
+               .find(|s| matches!(s.op, Op::Jump(_) | Op::Branch(_) | Op::Call(_)))?
+               .op
+            else {
+               return None;
+            };
             (target, jump, VideoSkip::Taken(video.at))
          },
          Native::Arm64(Insn::BCond { cond: 1, target }) => {
+            let Op::Jump(jump) = after.first()?.op else {
+               return None;
+            };
             (jump, target, VideoSkip::Around(video.at))
          },
          _ => return None,
       };
-      // The image arm tests the animated byte just below the kind.
       let image = index_of(image)?;
-      let (animated, base, below) = steps[image..].iter().take(2).find_map(|s| {
-         match s.op {
-            Op::Load {
-               reg,
-               base,
-               offset,
-               size: 1,
-            } => Some((reg, base, offset)),
-            _ => None,
-         }
-      })?;
-      let still = steps[image..].iter().take(10).find(|s| {
-         match s.native {
-            Native::Arm64(Insn::BCond { cond: 1, target }) => target == none,
-            Native::Arm64(Insn::Cbz {
+      let (animated_base, below, still) = still_skip(&steps[image..], none)?;
+      let still_at = index_of(still)?;
+      let merged = index_of(merge)?;
+      let falls = merged > still_at
+         && !steps[still_at + 1..merged]
+            .iter()
+            .any(|s| matches!(s.op, Op::Jump(_) | Op::Branch(_) | Op::Call(_)));
+      (same(base, animated_base, image)
+         && (below + 8..=below + 9).contains(&offset)
+         && falls
+         && frame.is_none_or(|(_, star)| merge < star))
+         .then_some((kind, merged, skip, still))
+   })
+}
+
+/// The image arm of [`viewer_star`]'s gate, which tests the animated byte
+/// just below the kind and skips stills to `none`, as `(the byte's base, its
+/// offset, the skip)`.
+fn still_skip(arm: &[Step], none: usize) -> Option<(Reg, isize, usize)> {
+   let (animated, base, below) = arm.iter().take(2).find_map(|s| {
+      match s.op {
+         Op::Load {
+            reg,
+            base,
+            offset,
+            size: 1,
+         } => Some((reg, base, offset)),
+         _ => None,
+      }
+   })?;
+   let still = arm.iter().take(10).position(|s| {
+      match s.native {
+         Native::Arm64(Insn::BCond { cond: 1, target }) => target == none,
+         Native::Arm64(
+            Insn::Cbz {
                rt,
                nonzero: false,
                target,
-            }) => rt == animated && target == none,
-            _ => false,
-         }
-      })?;
-      let tests = matches!(still.native, Native::Arm64(Insn::Cbz { .. }))
-         || steps[image..index_of(still.at)?]
-            .iter()
-            .any(|s| matches!(s.op, Op::Cmp { reg, value: 1 } if reg == animated));
-      let merged = index_of(merge)?;
-      (base == sp
-         && (below + 8..=below + 9).contains(&offset)
-         && tests
-         && merged == index_of(still.at)? + 1
-         && merge < star)
-         .then_some((kind, merged, skip, still.at))
-   });
-   one("media viewer star gate", &gates.collect::<Vec<_>>())
+            }
+            | Insn::Tbz {
+               rt,
+               bit: 0,
+               nonzero: false,
+               target,
+            },
+         ) => rt == animated && target == none,
+         _ => false,
+      }
+   })?;
+   let tests = !matches!(arm[still].native, Native::Arm64(Insn::BCond { .. }))
+      || arm[..still]
+         .iter()
+         .any(|s| matches!(s.op, Op::Cmp { reg, value: 1 } if reg == animated));
+   tests.then_some((base, below, arm[still].at))
 }
 
 /// `cmp wK, #2; ...; cset wV, eq` with no other flag reader before the next
