@@ -91,13 +91,12 @@ function loadBookmarks(): Bookmark[] {
 }
 
 function saveBookmarks(bookmarks: Bookmark[]): void {
+  phoenix.storage.set(STORAGE_KEY, bookmarks);
   bookmarkCache = bookmarks;
   rebuildIndex(bookmarks);
-  phoenix.storage.set(STORAGE_KEY, bookmarks);
 }
 
 function findBookmark(id: string): Bookmark | undefined {
-  if (bookmarkCache === null) loadBookmarks();
   return bookmarkIndex.get(id);
 }
 
@@ -128,20 +127,31 @@ function jumpUrl(b: Bookmark, scheme: "discord" | "https"): string {
     : `https://discord.com/channels/${path}`;
 }
 
-function jumpToBookmark(b: Bookmark): void {
-  if (!b.guildId) {
-    phoenix.ui.toast("Channel was not cached when saved; cannot build jump link");
-    return;
+async function jumpToBookmark(b: Bookmark): Promise<void> {
+  let target = b;
+  if (!target.guildId) {
+    const resolved = await resolveChannelMeta(target.channelId);
+    if (!resolved.guildId) {
+      phoenix.ui.toast("Channel is not cached yet; open the channel first");
+      return;
+    }
+    const next = loadBookmarks().map((item) =>
+      item.id === target.id
+        ? { ...item, guildId: resolved.guildId, channelName: resolved.channelName ?? item.channelName }
+        : item
+    );
+    saveBookmarks(next);
+    target = { ...target, guildId: resolved.guildId, channelName: resolved.channelName ?? target.channelName };
   }
   if (phoenix.ui.openUrl) {
     try {
-      phoenix.ui.openUrl(jumpUrl(b, "discord"));
+      phoenix.ui.openUrl(jumpUrl(target, "discord"));
       return;
     } catch {
       // Fall back to copying the web URL when deep-link opening is unavailable.
     }
   }
-  phoenix.ui.copy(jumpUrl(b, "https"));
+  phoenix.ui.copy(jumpUrl(target, "https"));
   phoenix.ui.toast("Message link copied");
 }
 
@@ -403,7 +413,9 @@ async function openBookmarksPage(queryOverride?: string, page = 0): Promise<void
       buttons: [
         {
           label: "Jump",
-          onPress: () => jumpToBookmark(b),
+          onPress: () => {
+            void jumpToBookmark(b);
+          },
         },
         {
           label: "Tag",
@@ -483,6 +495,8 @@ async function confirmClearAll(): Promise<void> {
     phoenix.ui.toast("All bookmarks cleared");
   }
 }
+
+loadBookmarks();
 
 const action = phoenix.ui.addMessageAction({
   label: "Bookmark",
