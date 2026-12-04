@@ -8,14 +8,19 @@
 //! [`take_response`], and sends plugin requests through [`crate::Platform`].
 
 use std::{
-   collections::HashMap,
+   collections::{
+      HashMap,
+      VecDeque,
+   },
    sync::{
       Arc,
       Condvar,
       LazyLock,
       Mutex,
       MutexGuard,
+      OnceLock,
       PoisonError,
+      Weak,
       atomic::{
          AtomicUsize,
          Ordering,
@@ -178,13 +183,22 @@ pub enum Observed {
 }
 
 impl Observed {
-   /// The action now, passing the request on when a hook is still waiting,
-   /// for platforms that can't hold a request back.
+   /// The action now, for platforms that can't hold a request back. A
+   /// request with JS promises still pending goes on as the wasm hooks
+   /// leave it.
    #[must_use]
    pub fn now_or_pass(self) -> RequestAction {
       match self {
          Self::Now(action) => action,
-         Self::Later(_) => RequestAction::Pass,
+         Self::Later(later) => {
+            crate::after_js_hooks(
+               RequestAction::Pass,
+               &later.wasm,
+               &later.method,
+               &later.path,
+               &later.body,
+            )
+         },
       }
    }
 }
@@ -201,8 +215,7 @@ struct Slot {
 /// The JS hooks' action on a request, settled once.
 #[derive(Default)]
 pub struct Verdict {
-   slot:    Mutex<Slot>,
-   changed: Condvar,
+   slot: Mutex<Slot>,
 }
 
 impl Verdict {
@@ -220,7 +233,6 @@ impl Verdict {
       slot.action = Some(action);
       let waker = slot.waker.take();
       drop(slot);
-      self.changed.notify_all();
       if let Some(waker) = waker {
          waker.wake();
       }
@@ -230,21 +242,71 @@ impl Verdict {
       self.lock().action.take()
    }
 
-   /// Drops the request if the hooks haven't settled by the deadline.
-   fn expire(&self) {
-      let timed_out = {
-         let (slot, _) = self
-            .changed
-            .wait_timeout_while(self.lock(), REQUEST_HOOK_TIMEOUT, |slot| {
-               !slot.settled && !slot.abandoned
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-         !slot.settled && !slot.abandoned
-      };
-      if timed_out {
-         log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
+   fn waiting(&self) -> bool {
+      let slot = self.lock();
+      !slot.settled && !slot.abandoned
+   }
+
+   /// Drops the request if the hooks haven't settled by
+   /// [`REQUEST_HOOK_TIMEOUT`], false when the thread that would drop it can't
+   /// start.
+   fn expire_later(self: &Arc<Self>) -> bool {
+      static STARTED: OnceLock<bool> = OnceLock::new();
+      let started = STARTED.get_or_init(|| {
+         thread::Builder::new()
+            .name("sunbird-request-hook".to_owned())
+            .spawn(expire_pending)
+            .is_ok()
+      });
+      if !started {
+         return false;
       }
-      self.settle(RequestAction::Drop);
+      PENDING
+         .queue
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .push_back((Instant::now() + REQUEST_HOOK_TIMEOUT, Arc::downgrade(self)));
+      PENDING.added.notify_one();
+      true
+   }
+}
+
+/// Requests waiting on `onRequest` promises with their deadlines, oldest
+/// first. Every one waits the same timeout, so the front always expires first.
+#[derive(Default)]
+struct Pending {
+   queue: Mutex<VecDeque<(Instant, Weak<Verdict>)>>,
+   added: Condvar,
+}
+
+static PENDING: LazyLock<Pending> = LazyLock::new(Pending::default);
+
+fn expire_pending() {
+   let added = &PENDING.added;
+   let mut queue = PENDING.queue.lock().unwrap_or_else(PoisonError::into_inner);
+   loop {
+      let Some((deadline, verdict)) = queue.front().map(|(at, verdict)| (*at, verdict.upgrade()))
+      else {
+         queue = added.wait(queue).unwrap_or_else(PoisonError::into_inner);
+         continue;
+      };
+      let Some(verdict) = verdict.filter(|verdict| verdict.waiting()) else {
+         queue.pop_front();
+         continue;
+      };
+      let now = Instant::now();
+      if deadline > now {
+         queue = added
+            .wait_timeout(queue, deadline - now)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+         continue;
+      }
+      queue.pop_front();
+      drop(queue);
+      log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
+      verdict.settle(RequestAction::Drop);
+      queue = PENDING.queue.lock().unwrap_or_else(PoisonError::into_inner);
    }
 }
 
@@ -290,7 +352,6 @@ impl Later {
 impl Drop for Later {
    fn drop(&mut self) {
       self.verdict.lock().abandoned = true;
-      self.verdict.changed.notify_all();
    }
 }
 
@@ -407,12 +468,7 @@ pub fn observe_request(
    if let Some(js) = verdict.now() {
       return Observed::Now(crate::after_js_hooks(js, &wasm, method, path, body));
    }
-   let expiring = Arc::clone(&verdict);
-   if thread::Builder::new()
-      .name("sunbird-request-hook".to_owned())
-      .spawn(move || expiring.expire())
-      .is_err()
-   {
+   if !verdict.expire_later() {
       return Observed::Now(RequestAction::Drop);
    }
    Observed::Later(Later {
