@@ -444,6 +444,25 @@ pub struct WasmAction {
    pub target:      MenuTarget,
 }
 
+/// A wasm plugin's row in the menu a GIF in the GIF picker opens.
+#[derive(Clone, Debug)]
+pub struct WasmGifAction {
+   pub id:     u64,
+   pub plugin: String,
+   pub row:    ChoiceSpec,
+}
+
+/// The GIF a picker menu row was pressed on.
+#[derive(Clone, Debug)]
+pub struct PickedGif {
+   /// What sending it posts, like a Tenor page.
+   pub url:    String,
+   /// The animated picture the picker draws, when the platform saw it drawn.
+   pub src:    Option<String>,
+   pub width:  u32,
+   pub height: u32,
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -788,6 +807,14 @@ pub trait Platform: Sync {
    }
 
    fn action_removed(&self, _action: &WasmAction) {}
+
+   /// Adds `action` to the GIF picker's menu. Pressing it reaches
+   /// [`crate::wasm_gif_press`].
+   fn gif_action_added(&self, _action: &WasmGifAction) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn gif_action_removed(&self, _action: &WasmGifAction) {}
 
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 

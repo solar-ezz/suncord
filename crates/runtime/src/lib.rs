@@ -86,6 +86,7 @@ pub use platform::{
    PageSpec,
    PanelButtonSpec,
    PanelSpec,
+   PickedGif,
    Picker,
    Piece,
    Platform,
@@ -100,6 +101,7 @@ pub use platform::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmGifAction,
    WasmTab,
 };
 
@@ -671,6 +673,11 @@ pub fn wasm_action_press(action: u64, child: Option<u32>, message: &str) {
 /// row `child`.
 pub fn wasm_menu_press(action: u64, child: Option<u32>, target: MenuTarget, id: u64) {
    wasm::actions::menu_press(action, child, target, id);
+}
+
+/// Runs wasm GIF picker action `action` on `gif`.
+pub fn wasm_gif_press(action: u64, gif: PickedGif) {
+   wasm::actions::gif_press(action, gif);
 }
 
 /// Redraws the platform's settings pages.

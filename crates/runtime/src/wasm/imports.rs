@@ -2309,6 +2309,14 @@ impl ui::Host for Guest {
       self.add_menu_row(tag, target, action)
    }
 
+   fn add_gif_action(
+      &mut self,
+      tag: u32,
+      row: ui::Choice,
+   ) -> Result<Resource<crate::wasm::actions::GifAction>, ui::UiError> {
+      self.add_gif_action(tag, row)
+   }
+
    fn current_place(&mut self) -> Place {
       place_here()
    }

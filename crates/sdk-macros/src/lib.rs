@@ -450,6 +450,25 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "gif-handler",
+         grant:   None,
+         methods: &["gif_action"],
+         items:   quote! {
+            /// A press on this plugin's row in the GIF picker's menu.
+            async fn gif_action(_tag: Tag, _gif: #imports::ui::PickedGif) {}
+         },
+         forward: quote! {
+            impl #handlers::gif_handler::Guest for SunbirdExports {
+               async fn on_gif_action(tag: u32, gif: #imports::ui::PickedGif) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::gif_action(tag, gif).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "commands-handler",
          grant:   None,
          methods: &["command"],

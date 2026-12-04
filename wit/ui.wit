@@ -192,6 +192,19 @@ interface ui {
    /// Dropping it takes the row down.
    resource action;
 
+   /// A GIF in Discord's GIF picker.
+   record picked-gif {
+      /// What sending it posts, like a Tenor page.
+      url: string,
+      /// The animated picture the picker draws, when the host saw it drawn.
+      src: option<string>,
+      width: u32,
+      height: u32,
+   }
+
+   /// Dropping it takes the row down.
+   resource gif-action;
+
    /// A bar filled to `value` (0 to 1) in the theme's accent color, with `start` and `end` under
    /// its ends, like a song's elapsed and total time.
    record panel-progress {
@@ -249,6 +262,9 @@ interface ui {
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
+   /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
+   /// `gif-handler.on-gif-action`. Desktop only.
+   add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
    add-profile-tab: func(tag: u32, title: string, priority: s32) -> result<profile-tab, ui-error>;
    /// A section headed `title` on phone profiles, drawn through `ui-handler.render` per user id.
    /// Desktop draws none.
@@ -289,6 +305,12 @@ interface ui {
    notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
    copy: func(text: string);
    open-url: func(url: string) -> result<_, ui-error>;
+}
+
+interface gif-handler {
+   use ui.{picked-gif};
+
+   on-gif-action: async func(tag: u32, gif: picked-gif);
 }
 
 interface ui-handler {
