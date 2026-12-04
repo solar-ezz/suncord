@@ -261,41 +261,24 @@ async function pickTagForBookmark(id: string): Promise<boolean> {
   return true;
 }
 
-async function handleBookmarkAction(ctx: Phoenix.MessageContext): Promise<void> {
+async function handleBookmarkToggle(ctx: Phoenix.MessageContext): Promise<void> {
   const existing = findBookmark(ctx.messageId);
-  if (!existing) {
-    const saved = await upsertBookmarkFromContext(ctx);
-    const suffix = saved.tag ? ` (#${saved.tag})` : "";
-    phoenix.ui.toast(`Bookmarked message${suffix}`);
+  if (existing) {
+    removeBookmark(existing.id);
+    phoenix.ui.toast("Bookmark removed");
     return;
   }
-
-  const choice = await phoenix.ui.choose({
-    title: existing.tag ? `Bookmark · #${existing.tag}` : "Bookmarked message",
-    options: [
-      { label: "Open bookmarks" },
-      { label: "Set tag" },
-      { label: "Copy jump link" },
-      { label: "Remove bookmark", danger: true },
-    ],
+  const saved = await upsertBookmarkFromContext(ctx);
+  const suffix = saved.tag ? ` (#${saved.tag})` : "";
+  phoenix.ui.notify({
+    title: `Message bookmarked${suffix}`,
+    body: truncate(saved.content, 90),
+    icon: "res://ic_mana_bookmark",
+    accent: BADGE_COLOR,
+    onPress: () => {
+      void openBookmarksPage();
+    },
   });
-
-  switch (choice) {
-    case 0:
-      await openBookmarksPage();
-      break;
-    case 1:
-      await pickTagForBookmark(existing.id);
-      break;
-    case 2:
-      phoenix.ui.copy(jumpUrl(existing, "https"));
-      phoenix.ui.toast("Message link copied");
-      break;
-    case 3:
-      removeBookmark(existing.id);
-      phoenix.ui.toast("Bookmark removed");
-      break;
-  }
 }
 
 function matchesQuery(b: Bookmark, query: string): boolean {
@@ -498,10 +481,30 @@ async function confirmClearAll(): Promise<void> {
 
 loadBookmarks();
 
-const action = phoenix.ui.addMessageAction({
+const saveAction = phoenix.ui.addMessageAction({
   label: "Bookmark",
+  icon: "res://ic_mana_bookmark",
+  visible: (ctx) => !findBookmark(ctx.messageId),
   onPress: (ctx) => {
-    void handleBookmarkAction(ctx);
+    void handleBookmarkToggle(ctx);
+  },
+});
+
+const removeAction = phoenix.ui.addMessageAction({
+  label: "Remove bookmark",
+  icon: "res://ic_mana_bookmark",
+  danger: true,
+  visible: (ctx) => Boolean(findBookmark(ctx.messageId)),
+  onPress: (ctx) => {
+    void handleBookmarkToggle(ctx);
+  },
+});
+
+const headerBtn = phoenix.ui.addHeaderButton({
+  icon: "res://ic_mana_bookmark",
+  label: "Bookmarks",
+  onPress: () => {
+    void openBookmarksPage();
   },
 });
 
@@ -556,7 +559,9 @@ phoenix.onUnload(() => {
   activePage = null;
   bookmarkCache = null;
   bookmarkIndex.clear();
-  action();
+  saveAction();
+  removeAction();
+  headerBtn();
   accessory();
   listCmd();
   noteCmd();
