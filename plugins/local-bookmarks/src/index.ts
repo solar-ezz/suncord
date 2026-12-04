@@ -65,25 +65,40 @@ const settings = phoenix.settings.define({
   },
 });
 
+let bookmarkCache: Bookmark[] | null = null;
+let bookmarkIndex = new Map<string, Bookmark>();
+
+function rebuildIndex(bookmarks: Bookmark[]): void {
+  bookmarkIndex = new Map(bookmarks.map((b) => [b.id, b]));
+}
+
 function loadBookmarks(): Bookmark[] {
+  if (bookmarkCache !== null) return bookmarkCache;
   const raw = phoenix.storage.get<unknown>(STORAGE_KEY);
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((item): item is Bookmark => {
-    return (
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as Bookmark).id === "string" &&
-      typeof (item as Bookmark).channelId === "string"
-    );
-  });
+  const parsed = Array.isArray(raw)
+    ? raw.filter((item): item is Bookmark => {
+        return (
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as Bookmark).id === "string" &&
+          typeof (item as Bookmark).channelId === "string"
+        );
+      })
+    : [];
+  bookmarkCache = parsed;
+  rebuildIndex(parsed);
+  return parsed;
 }
 
 function saveBookmarks(bookmarks: Bookmark[]): void {
+  bookmarkCache = bookmarks;
+  rebuildIndex(bookmarks);
   phoenix.storage.set(STORAGE_KEY, bookmarks);
 }
 
 function findBookmark(id: string): Bookmark | undefined {
-  return loadBookmarks().find((b) => b.id === id);
+  if (bookmarkCache === null) loadBookmarks();
+  return bookmarkIndex.get(id);
 }
 
 function parseQuickTags(): string[] {
@@ -107,13 +122,17 @@ function truncate(text: string, max: number): string {
 }
 
 function jumpUrl(b: Bookmark, scheme: "discord" | "https"): string {
-  const path = `${b.guildId}/${b.channelId}/${b.id}`;
+  const path = `${b.guildId || "@me"}/${b.channelId}/${b.id}`;
   return scheme === "discord"
     ? `discord://-/channels/${path}`
     : `https://discord.com/channels/${path}`;
 }
 
 function jumpToBookmark(b: Bookmark): void {
+  if (!b.guildId) {
+    phoenix.ui.toast("Channel was not cached when saved; cannot build jump link");
+    return;
+  }
   if (phoenix.ui.openUrl) {
     try {
       phoenix.ui.openUrl(jumpUrl(b, "discord"));
@@ -167,15 +186,14 @@ async function resolveChannelMeta(
   } catch {
     // Fall back when the channel is not yet in Phoenix's SQLite cache.
   }
-  return { guildId: fallbackGuildId ?? "@me" };
+  return { guildId: fallbackGuildId ?? "" };
 }
 
 async function upsertBookmarkFromContext(ctx: Phoenix.MessageContext): Promise<Bookmark> {
   const channelId = ctx.channelId ?? ctx.message?.channel_id ?? "";
-  const { guildId, channelName } = await resolveChannelMeta(
-    channelId,
-    ctx.message?.message_reference?.guild_id
-  );
+  const ref = ctx.message?.message_reference;
+  const fallbackGuildId = ref && ref.type !== 1 ? ref.guild_id : undefined;
+  const { guildId, channelName } = await resolveChannelMeta(channelId, fallbackGuildId);
   const entry: Bookmark = {
     id: ctx.messageId,
     channelId,
@@ -292,21 +310,24 @@ function formatMarkdownExport(bookmarks: Bookmark[]): string {
     .map((b) => {
       const tagPart = b.tag ? ` [#${b.tag}]` : "";
       const notePart = b.note ? `\n  Note: ${b.note}` : "";
-      return `- **${b.authorName}** (${formatDate(b.savedAt)})${tagPart}: ${truncate(b.content, 180)}\n  ${jumpUrl(b, "https")}${notePart}`;
+      return `- **${b.authorName}** (${formatDate(b.savedAt)})${tagPart}: ${b.content}\n  ${jumpUrl(b, "https")}${notePart}`;
     })
     .join("\n\n");
 }
 
 let activePage: Phoenix.PageHandle | null = null;
 
-async function openBookmarksPage(queryOverride?: string): Promise<void> {
+async function openBookmarksPage(queryOverride?: string, page = 0): Promise<void> {
   activePage?.close();
   activePage = null;
 
   const all = loadBookmarks();
   const query = (queryOverride ?? settings.searchQuery).trim();
   const filtered = all.filter((b) => matchesQuery(b, query));
-  const shown = filtered.slice(0, MAX_PAGE_ITEMS);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / MAX_PAGE_ITEMS));
+  const currentPage = Math.min(Math.max(0, page), totalPages - 1);
+  const start = currentPage * MAX_PAGE_ITEMS;
+  const shown = filtered.slice(start, start + MAX_PAGE_ITEMS);
 
   const sections: Phoenix.PageSection[] = [];
 
@@ -321,10 +342,10 @@ async function openBookmarksPage(queryOverride?: string): Promise<void> {
   }
 
   const filterNote = query ? ` matching "${query}"` : "";
-  const capNote = filtered.length > MAX_PAGE_ITEMS ? ` (showing newest ${MAX_PAGE_ITEMS})` : "";
+  const pageNote = totalPages > 1 ? ` (page ${currentPage + 1} of ${totalPages})` : "";
   sections.push({
     type: "text",
-    title: `${filtered.length} of ${all.length} bookmark${all.length === 1 ? "" : "s"}${filterNote}${capNote}`,
+    title: `${filtered.length} of ${all.length} bookmark${all.length === 1 ? "" : "s"}${filterNote}${pageNote}`,
     text: "Use the Search / filter setting or /bookmarks <query> to narrow results.",
   });
 
@@ -388,7 +409,7 @@ async function openBookmarksPage(queryOverride?: string): Promise<void> {
           label: "Tag",
           onPress: () => {
             void pickTagForBookmark(b.id).then((changed) => {
-              if (changed) void openBookmarksPage(query);
+              if (changed) void openBookmarksPage(query, currentPage);
             });
           },
         },
@@ -405,10 +426,35 @@ async function openBookmarksPage(queryOverride?: string): Promise<void> {
           onPress: () => {
             removeBookmark(b.id);
             phoenix.ui.toast("Bookmark removed");
-            void openBookmarksPage(query);
+            void openBookmarksPage(query, currentPage);
           },
         },
       ],
+    });
+  }
+
+  if (totalPages > 1) {
+    const navButtons: Phoenix.PageButton[] = [];
+    if (currentPage > 0) {
+      navButtons.push({
+        label: "Previous page",
+        onPress: () => {
+          void openBookmarksPage(query, currentPage - 1);
+        },
+      });
+    }
+    if (currentPage + 1 < totalPages) {
+      navButtons.push({
+        label: "Next page",
+        onPress: () => {
+          void openBookmarksPage(query, currentPage + 1);
+        },
+      });
+    }
+    sections.push({
+      type: "buttons",
+      title: `Page ${currentPage + 1} of ${totalPages}`,
+      buttons: navButtons,
     });
   }
 
@@ -494,6 +540,8 @@ const noteCmd = phoenix.commands.register({
 phoenix.onUnload(() => {
   activePage?.close();
   activePage = null;
+  bookmarkCache = null;
+  bookmarkIndex.clear();
   action();
   accessory();
   listCmd();
