@@ -34,6 +34,8 @@ pub mod forward;
 #[cfg(desktop_locators)]
 pub mod gateway;
 #[cfg(desktop_locators)]
+pub mod gif_menu;
+#[cfg(desktop_locators)]
 pub mod gif_picker;
 #[cfg(desktop_locators)]
 pub mod header;
@@ -1253,6 +1255,32 @@ pub const LOCATORS: &[Locator] = &[
          }
          let found = favorite_media::favorite_media(ix)?;
          Ok(format!("{:x?}", favorite_media::poster(ix, &found)?))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "gif menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = gif_menu::gif_menu(ix)?;
+         hookable(ix, found.build)?;
+         Ok(format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "gif item",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = gif_menu::gif_item(ix)?;
+         hookable(ix, found.clone)?;
+         Ok(format!("{found:x?}"))
       },
    },
    #[cfg(desktop_locators)]

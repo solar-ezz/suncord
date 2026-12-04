@@ -76,6 +76,11 @@ use phoenix_sigs::{
          self,
          TextFields,
       },
+      gif_menu::{
+         self,
+         GifItem,
+         GifMenu,
+      },
       gpui::{
          self,
          Gpui,
@@ -297,6 +302,10 @@ pub static FAVORITE_MEDIA: Locator<FavoriteMedia> =
    Locator::new("favorite_media::favorite_media", |ix| {
       favorite_media::favorite_media(ix)
    });
+pub static GIF_MENU: Locator<GifMenu> =
+   Locator::new("gif_menu::gif_menu", |ix| gif_menu::gif_menu(ix));
+pub static GIF_ITEM: Locator<GifItem> =
+   Locator::new("gif_menu::gif_item", |ix| gif_menu::gif_item(ix));
 pub static PENDING_COUNTS: Locator<PendingCounts> =
    Locator::new("counts::pending_counts", |ix| counts::pending_counts(ix));
 pub static SELECTABLE: Locator<Selectable> =
@@ -363,6 +372,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SCENE_DRAW,
       &AVATAR_VIEWER,
       &FAVORITE_MEDIA,
+      #[cfg(x86_desktop)]
+      &GIF_MENU,
+      #[cfg(x86_desktop)]
+      &GIF_ITEM,
       &PENDING_COUNTS,
       &SELECTABLE,
       &RAIL_ITEM,

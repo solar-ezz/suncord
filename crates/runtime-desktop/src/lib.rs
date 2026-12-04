@@ -29,6 +29,7 @@ mod fetch;
 mod folder_icons;
 mod forward;
 mod gateway_send;
+mod gif_menu;
 mod gif_picker;
 mod gpui;
 #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -121,6 +122,7 @@ use phoenix_runtime::{
    UiRefusal,
    WasmAction,
    WasmDecorator,
+   WasmGifAction,
    WasmTab,
    discord::{
       Authorization,
@@ -374,6 +376,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    health::record("notices", health::Kind::Feature, modal.clone());
    critical("modal", modal);
    feature("context_menu", || context_menu::install(&image, &ix));
+   feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("client_commands", || client_commands::install(&image, &ix));
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
@@ -1409,6 +1412,18 @@ impl Platform for Desktop {
 
    fn action_removed(&self, action: &WasmAction) {
       context_menu::wasm_removed(action.id);
+   }
+
+   fn gif_action_added(&self, action: &WasmGifAction) -> Result<(), UiRefusal> {
+      if gif_menu::added(action) {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn gif_action_removed(&self, action: &WasmGifAction) {
+      gif_menu::removed(action.id);
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {
