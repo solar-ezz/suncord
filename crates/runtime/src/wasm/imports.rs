@@ -777,7 +777,7 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
       return Rewritten::Kept(None);
    };
    let hooks = hooks_for(event, true, &parsed);
-   let current = Doc::shared(parsed);
+   let mut current = Doc::shared(parsed);
    let mut accepted = None::<String>;
    let mut vouched = Vouched::default();
    let mut edited = false;
@@ -785,6 +785,12 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
       let Some(session) = session.upgrade() else {
          continue;
       };
+      // An earlier hook can retain an entity in its resource table, which must
+      // not see this hook's edits.
+      if Arc::get_mut(&mut current).is_none() {
+         let snapshot = lock(&current).parsed.clone();
+         current = Doc::shared(snapshot);
+      }
       lock(&current).changed = false;
       let lease = Lease::new(&current, true);
       let verdict = session.blocking(async |accessor, exports| {
