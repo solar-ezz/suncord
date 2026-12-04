@@ -22,6 +22,8 @@ pub mod counts;
 #[cfg(desktop_locators)]
 pub mod dismiss_stack;
 #[cfg(desktop_locators)]
+pub mod dm_list;
+#[cfg(desktop_locators)]
 pub mod fields;
 #[cfg(desktop_locators)]
 pub mod favorite_media;
@@ -722,6 +724,17 @@ pub const LOCATORS: &[Locator] = &[
       name:     "dm row",
       families: DESKTOP,
       run:      |ix| rows::dm_row(ix).map(|row| format!("{row:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "dm list",
+      families: DESKTOP,
+      run:      |ix| {
+         match dm_list::dm_list(ix) {
+            Err(err) if err == dm_list::LINUX_ONLY => Ok(err),
+            found => found.map(|list| format!("{list:x?}")),
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

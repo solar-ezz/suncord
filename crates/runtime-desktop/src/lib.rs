@@ -20,6 +20,7 @@ mod counts;
 mod discord;
 #[cfg(windows)] mod discord_update;
 mod discord_version;
+mod dm_sections;
 mod edge_scroll;
 mod double_click;
 mod emoji;
@@ -377,6 +378,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
+   feature("dm_sections", || dm_sections::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));

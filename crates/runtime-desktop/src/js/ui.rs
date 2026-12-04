@@ -64,6 +64,7 @@ use crate::{
       ActionMeta,
    },
    counts::Count,
+   dm_sections,
    double_click,
    emoji,
    forward,
@@ -2001,6 +2002,137 @@ pub fn press_server_list_button(engine: &Engine, id: u64) {
    });
 }
 
+/// `phoenix.ui.setDmListSections`: collapsible sections at the top of the DM
+/// list. One registration is active, the latest; calling the handle removes
+/// it if it still is, and `update` replaces its sections.
+fn set_dm_list_sections<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
+
+   let sections = dm_list_sections(&options.get::<_, Array<'js>>("sections")?)?;
+   let on_toggle = options.get::<_, Function<'js>>("onToggle")?;
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+   let held = move |ctx: &Ctx<'js>| {
+      ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+         registry
+            .dm_sections
+            .borrow()
+            .as_ref()
+            .is_some_and(|(known, ..)| *known == id)
+      })
+   };
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      if !held(&ctx) {
+         return;
+      }
+      if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+         registry.dm_sections.borrow_mut().take();
+      }
+      dm_sections::set(Vec::new());
+   })?;
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, sections: Array<'js>| -> rquickjs::Result<()> {
+            // Read first: a getter may remove the registration.
+            let sections = dm_list_sections(&sections)?;
+            if held(&ctx) {
+               dm_sections::set(sections);
+            }
+            Ok(())
+         },
+      )?,
+   )?;
+
+   registry
+      .dm_sections
+      .borrow_mut()
+      .replace((id, plugin.to_owned(), on_toggle));
+   drop(registry);
+   dm_sections::set(sections);
+   Ok(remove)
+}
+
+/// `DmListSection`s as the runtime keeps them. Ids that are not snowflakes
+/// are skipped, like ids Discord does not list.
+fn dm_list_sections(sections: &Array<'_>) -> rquickjs::Result<Vec<dm_sections::Section>> {
+   let ids = |section: &Object<'_>, key: &str| -> rquickjs::Result<Vec<u64>> {
+      Ok(section
+         .get::<_, Option<Vec<String>>>(key)?
+         .unwrap_or_default()
+         .iter()
+         .filter_map(|id| id.parse().ok())
+         .collect())
+   };
+   sections
+      .iter::<Object<'_>>()
+      .map(|section| {
+         let section = section?;
+         // `0xAARRGGBB` arrives as a double.
+         #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a 32-bit color, range checked"
+         )]
+         let color = section
+            .get::<_, Option<f64>>("color")?
+            .filter(|color| (0.0..=f64::from(u32::MAX)).contains(color))
+            .map(|color| color as u32);
+         Ok(dm_sections::Section {
+            id: section.get("id")?,
+            title: section.get("title")?,
+            color,
+            collapsed: section
+               .get::<_, Option<bool>>("collapsed")?
+               .unwrap_or(false),
+            badge: section.get("badge")?,
+            channel_ids: ids(&section, "channelIds")?,
+            shown_ids: ids(&section, "shownIds")?,
+            rest: section.get::<_, Option<bool>>("rest")?.unwrap_or(false),
+         })
+      })
+      .collect()
+}
+
+/// Drops the DM list sections `plugin` set, back to Discord's list.
+pub fn unload_dm_sections(registry: &Desktop<'_>, plugin: &str) {
+   let mut held = registry.dm_sections.borrow_mut();
+   if held.as_ref().is_some_and(|(_, owner, _)| owner == plugin) {
+      held.take();
+      drop(held);
+      dm_sections::set(Vec::new());
+   }
+}
+
+/// Runs the `onToggle` of the DM list sections with section `id`.
+pub fn toggle_dm_section(engine: &Engine, id: &str) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let held = registry
+         .dm_sections
+         .borrow()
+         .as_ref()
+         .map(|(_, plugin, toggle)| (plugin.clone(), toggle.clone()));
+      drop(registry);
+      let Some((plugin, toggle)) = held else {
+         return;
+      };
+      if let Err(err) = toggle.call::<_, Value<'_>>((id,)).catch(&ctx) {
+         log::error!("[{plugin}] setDmListSections onToggle: {err}");
+      }
+   });
+}
+
 /// `phoenix.ui.addShortcut`: `run` for a letter or digit pressed with Ctrl or
 /// Alt while Discord is focused, which Discord then never sees.
 fn add_shortcut<'js>(
@@ -2399,6 +2531,15 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          add_server_list_button(&ctx, &rail_owner, &options)
       })?,
    )?;
+   if dm_sections::ready() {
+      let sections_owner = plugin.to_owned();
+      ui.set(
+         "setDmListSections",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+            set_dm_list_sections(&ctx, &sections_owner, &options)
+         })?,
+      )?;
+   }
 
    let action_owner = plugin.to_owned();
    ui.set(

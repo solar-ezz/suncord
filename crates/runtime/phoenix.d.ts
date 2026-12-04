@@ -1498,6 +1498,34 @@ declare namespace Phoenix {
     update(patch: ButtonPatch): void;
   }
 
+  /// A section of `setDmListSections`.
+  interface DmListSection {
+    /// The id `onToggle` receives.
+    id: string;
+    title: string;
+    /// `0xAARRGGBB` for the title and chevron; Discord's muted header color when omitted.
+    color?: number;
+    /// Which way the chevron points.
+    collapsed: boolean;
+    /// Short text at the header's end, like an unread count.
+    badge?: string;
+    /// Every DM and group DM in the section, all taken out of Discord's list.
+    channelIds: string[];
+    /// The rows drawn under the header, in this order: all of `channelIds` when expanded, for
+    /// example only the unread ones when collapsed.
+    shownIds: string[];
+    /// Marks the catch-all: every DM no other section claims, in Discord's own order (its
+    /// `channelIds` is ignored). Expanded it draws all of them and ignores `shownIds`; collapsed it
+    /// draws its `shownIds` that no other section claims. Only honored on the last section; other
+    /// sections marked `rest` are left out.
+    rest?: boolean;
+  }
+
+  interface DmListSectionsHandle {
+    (): void;
+    update(sections: DmListSection[]): void;
+  }
+
   interface PageButton {
     label: string;
     /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
@@ -1599,6 +1627,19 @@ declare namespace Phoenix {
     /// from before it, and a no-op where the server list could not be hooked. `update` changes the
     /// label (only `label` is read).
     addServerListButton?(options: { label: string; onPress(): void }): ButtonRemover;
+    /// Collapsible sections at the top of the DM list, below Discord's own rows (Friends, Message
+    /// Requests, the "Direct Messages" header). Each section draws a header row (chevron, `title`,
+    /// `badge`) that calls `onToggle` with its id when pressed, then its `shownIds` drawn as
+    /// Discord's own DM rows. Every id in any section's `channelIds` leaves Discord's list, the rest
+    /// stay below in Discord's order, and ids Discord does not list are skipped. The runtime only
+    /// draws what it is given: on toggle, flip `collapsed` and pass the new `shownIds` to `update`.
+    /// One registration is active, the latest; calling the handle (or unloading the plugin) brings
+    /// back Discord's list. Desktop Phoenix on x86-64 Linux only, absent elsewhere and where the DM
+    /// list could not be hooked.
+    setDmListSections?(options: {
+      sections: DmListSection[];
+      onToggle(sectionId: string): void;
+    }): DmListSectionsHandle;
     /// A row in the message long-press menu, above Delete. The menu closes on press.
     addMessageAction(options: {
       label: string;
