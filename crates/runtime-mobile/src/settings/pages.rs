@@ -362,7 +362,7 @@ pub fn install_sections(status: Option<&(String, i64)>, plugins: &[PluginInfo]) 
          InputKind::Text,
       )]),
       section("From a file", vec![button_row(
-         "Choose a .js file",
+         "Choose a .js or .wasm file",
          ICON_FILE,
          Some(Press::PickFile),
          false,

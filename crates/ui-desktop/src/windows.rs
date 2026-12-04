@@ -795,13 +795,13 @@ fn shell_execute(target: &str) -> Result<(), Error> {
    Ok(())
 }
 
-/// Opens the native Windows file picker filtered to `.js` plugin bundles.
-fn pick_js_path() -> Option<PathBuf> {
+/// Opens the native Windows file picker filtered to `.js` and `.wasm` plugins.
+fn pick_plugin_path() -> Option<PathBuf> {
    let mut file_buf = vec![0u16; 32_768];
-   let filter: Vec<u16> = "JavaScript Plugins (*.js)\0*.js\0All Files (*.*)\0*.*\0\0"
+   let filter: Vec<u16> = "Sunbird Plugins (*.js, *.wasm)\0*.js;*.wasm\0All Files (*.*)\0*.*\0\0"
       .encode_utf16()
       .collect();
-   let title = wide("Install Sunbird Plugin (.js)");
+   let title = wide("Install Sunbird Plugin (.js, .wasm)");
    let def_ext = wide("js");
    #[expect(
       clippy::cast_possible_truncation,
@@ -1157,8 +1157,8 @@ impl DesktopHost for Host {
       open(target)
    }
 
-   fn pick_js_path() -> Option<PathBuf> {
-      pick_js_path()
+   fn pick_plugin_path() -> Option<PathBuf> {
+      pick_plugin_path()
    }
 
    fn notify(title: &str, body: &str) {

@@ -156,8 +156,8 @@ trait DesktopHost {
       Err(Error::Unsupported)
    }
 
-   /// Asks for a `.js` file with the native picker.
-   fn pick_js_path() -> Option<PathBuf> {
+   /// Asks for a `.js` or `.wasm` plugin with the native picker.
+   fn pick_plugin_path() -> Option<PathBuf> {
       None
    }
 
@@ -263,11 +263,11 @@ pub fn copy(text: &str) -> Result<(), Error> {
    Os::copy(text)
 }
 
-/// Opens the native OS file picker for choosing a `.js` plugin bundle to
+/// Opens the native OS file picker for choosing a `.js` or `.wasm` plugin to
 /// install (`(file_name, bytes)`).
 #[must_use]
-pub fn pick_js_file() -> Option<(String, Vec<u8>)> {
-   let path = Os::pick_js_path()?;
+pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
+   let path = Os::pick_plugin_path()?;
    let name = path.file_name()?.to_string_lossy().into_owned();
    let bytes = std::fs::read(&path).ok()?;
    Some((name, bytes))

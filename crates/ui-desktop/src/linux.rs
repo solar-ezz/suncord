@@ -209,21 +209,21 @@ impl DesktopHost for Host {
       spawn_reaped(Command::new("xdg-open").arg(target))
    }
 
-   fn pick_js_path() -> Option<PathBuf> {
+   fn pick_plugin_path() -> Option<PathBuf> {
       let mut zenity = Command::new("zenity");
       zenity.args([
          "--file-selection",
-         "--title=Install Sunbird Plugin (.js)",
-         "--file-filter=JavaScript Plugins | *.js",
+         "--title=Install Sunbird Plugin (.js, .wasm)",
+         "--file-filter=Sunbird Plugins | *.js *.wasm",
          "--file-filter=All Files | *",
       ]);
       let mut kdialog = Command::new("kdialog");
       kdialog.args([
          "--title",
-         "Install Sunbird Plugin (.js)",
+         "Install Sunbird Plugin (.js, .wasm)",
          "--getopenfilename",
          ".",
-         "*.js|JavaScript Plugins",
+         "*.js *.wasm|Sunbird Plugins",
       ]);
       // The first dialog that starts decides; a cancel there is final.
       let output = [zenity, kdialog]

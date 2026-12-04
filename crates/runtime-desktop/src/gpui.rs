@@ -654,7 +654,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::InstallFromFile => {
             std::thread::spawn(|| {
-               let Some((file_name, bytes)) = phoenix_ui_desktop::pick_js_file() else {
+               let Some((file_name, bytes)) = phoenix_ui_desktop::pick_plugin_file() else {
                   return;
                };
                match phoenix_runtime::install_file(&file_name, bytes) {
