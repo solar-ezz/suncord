@@ -31,6 +31,7 @@ use sunbird::plugin::{
       current_user,
       defer,
       now,
+      running_on,
       sleep,
    },
    log::{
@@ -48,7 +49,10 @@ use sunbird::plugin::{
       SwitchSpec,
    },
    storage,
-   types::Snowflake,
+   types::{
+      Platform,
+      Snowflake,
+   },
    ui::{
       Decorator,
       Piece,
@@ -588,16 +592,30 @@ fn history_text(entry: &Entry) -> String {
 
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
    let options = Options::load();
+   // Desktop draws the deleted mark on rows Phoenix loaded from its cache,
+   // which never passed through this plugin, so it keeps those without an
+   // author.
+   let desktop = matches!(
+      running_on(),
+      Platform::Windows | Platform::Linux | Platform::Macos
+   );
    let history = STATE.with_borrow_mut(|state| {
-      let entry = state.seen.get_mut(&id)?;
-      let channel = channel.or(entry.channel);
-      let guild = guild.or(entry.guild);
-      if entry.author.is_none()
-         || own(&options, entry.author, state.account)
-         || excluded(&options, entry.author, channel, guild, entry.bot)
-      {
+      let (author, bot, channel, guild) = match state.seen.get(&id) {
+         Some(entry) => {
+            (
+               entry.author,
+               entry.bot,
+               channel.or(entry.channel),
+               guild.or(entry.guild),
+            )
+         },
+         None if desktop => (None, false, channel, guild),
+         None => return None,
+      };
+      if own(&options, author, state.account) || excluded(&options, author, channel, guild, bot) {
          return None;
       }
+      let entry = state.slot(id);
       entry.channel = channel;
       entry.guild = guild;
       entry.deleted_at.get_or_insert_with(now);
@@ -1166,7 +1184,8 @@ impl Plugin for MessageLogger {
             }
          },
          OptionsKey::DaysToKeep => save(),
-         OptionsKey::IgnoreBots
+         OptionsKey::IgnoreSelf
+         | OptionsKey::IgnoreBots
          | OptionsKey::IgnoreUsers
          | OptionsKey::IgnoreChannels
          | OptionsKey::IgnoreGuilds => {
