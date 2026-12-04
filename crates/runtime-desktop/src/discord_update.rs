@@ -204,22 +204,32 @@ fn stage(distro: &Distro) -> Result<(), String> {
    }
    let dir = staging()?;
    fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-   // Older builds and interrupted runs.
-   for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-      let path = entry.path();
-      let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
-   }
    let package = dir.join(format!("{}.distro", distro.version));
    let partial = dir.join(format!("{}.partial", distro.version));
+   let ready = dir.join(&distro.version);
+   // Interrupted runs now, older staged builds only once this one is ready,
+   // so a canceled download keeps the build staged before it.
+   let clear = |keep: &dyn Fn(&Path) -> bool| {
+      for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+         let path = entry.path();
+         if !keep(&path) {
+            let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+         }
+      }
+   };
+   clear(&|path| path.is_dir() && path.extension().is_none_or(|ext| ext != "partial"));
    let staged = (|| {
       fetch_package(distro, &package)?;
       set(State::Unpacking(distro.clone()));
       unpack(&package, &partial)?;
-      fs::rename(&partial, dir.join(&distro.version)).map_err(|err| err.to_string())
+      let _ = fs::remove_dir_all(&ready);
+      fs::rename(&partial, &ready).map_err(|err| err.to_string())
    })();
    let _ = fs::remove_file(&package);
    if staged.is_err() {
       let _ = fs::remove_dir_all(&partial);
+   } else {
+      clear(&|path| path == ready);
    }
    staged
 }

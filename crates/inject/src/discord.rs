@@ -64,10 +64,10 @@ pub fn apply(home: &Path, app: &Path) -> misstep::Result<()> {
       return Ok(());
    };
    let old = client(app);
+   // An unreadable version could be a newer Discord, so it is never replaced.
    if old
       .as_ref()
-      .and_then(|exe| installed(exe))
-      .is_none_or(|installed| installed < version)
+      .is_none_or(|exe| installed(exe).is_some_and(|installed| installed < version))
    {
       swap(&staged, app)?;
       // A renamed executable leaves the old one, which nothing updates.
@@ -112,11 +112,20 @@ fn swap(staged: &Path, app: &Path) -> misstep::Result<()> {
       Ok(())
    });
    if let Err(err) = result {
+      let mut stuck = Vec::new();
       for (from, dest, old) in moved.into_iter().rev() {
-         let _ = fs::rename(&dest, &from);
-         if let Some(old) = old {
-            let _ = fs::rename(old, &dest);
+         let restored = fs::rename(&dest, &from)
+            .and_then(|()| old.map_or(Ok(()), |old| fs::rename(old, &dest)));
+         if restored.is_err() {
+            stuck.push(dest.display().to_string());
          }
+      }
+      if !stuck.is_empty() {
+         misstep::bail!(
+            "Sunbird couldn't install the Discord update ({err}) or put these files back, so \
+             reinstall Discord: {}",
+            stuck.join(", ")
+         );
       }
       misstep::bail!("Sunbird couldn't install the Discord update: {err}");
    }
@@ -238,11 +247,15 @@ mod tests {
    fn replaces_a_renamed_client() {
       let root = std::env::temp_dir().join(format!("sunbird-rename-{}", std::process::id()));
       let (home, app) = (root.join("home"), root.join("app"));
-      let staged = home.join("discord").join("0.1.0.2498");
+      let staged = home.join("discord").join("99.0.0.0");
       fs::create_dir_all(&staged).unwrap();
       fs::create_dir_all(&app).unwrap();
-      fs::write(staged.join("DiscordDevelopment.exe"), "new").unwrap();
-      fs::write(app.join("Discord.exe"), "old").unwrap();
+      // kernel32.dll's version resource sits below the staged build's.
+      let stand_in = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+         .join("System32")
+         .join("kernel32.dll");
+      fs::copy(&stand_in, staged.join("DiscordDevelopment.exe")).unwrap();
+      fs::copy(&stand_in, app.join("Discord.exe")).unwrap();
       apply(&home, &app).unwrap();
       assert!(!app.join("Discord.exe").exists());
       assert_eq!(client(&app), Some(app.join("DiscordDevelopment.exe")));

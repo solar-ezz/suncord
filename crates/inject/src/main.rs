@@ -480,7 +480,9 @@ mod windows {
          }
       }
 
-      let _ = crate::discord::apply(&home, &app);
+      if let Err(err) = crate::discord::apply(&home, &app) {
+         alert(&format!("{err:#}"));
+      }
       // An update may have renamed the executable.
       let exe = crate::discord::client(&app).unwrap_or(exe);
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
