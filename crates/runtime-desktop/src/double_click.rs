@@ -321,11 +321,11 @@ unsafe fn row_press(
       else {
          return;
       };
-      // Reply is a store command; edit mode only lives in the chat pane.
-      if item == "reply" && crate::client_commands::reply(message) {
+      // The store's reply command stalls for a few seconds after a reply is canceled.
+      if pane::run(&item, message, window, app) {
          return;
       }
-      if pane::run(&item, message, window, app) {
+      if item == "reply" && crate::client_commands::reply(message) {
          return;
       }
       *PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pending {
