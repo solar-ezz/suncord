@@ -842,10 +842,27 @@ pub struct Style {
 }
 
 impl Style {
+   /// A `StyleRefinement` at `ptr`, for styles the runtime reaches through a
+   /// `Div`'s `Interactivity` rather than `div_style_mut`.
+   ///
+   /// # Safety
+   ///
+   /// `ptr` must point to a live, writable `StyleRefinement` allocation of at
+   /// least `at.bytes` bytes, and that allocation must stay live and writable
+   /// for as long as the returned `Style` is used. For that whole time the
+   /// caller must also rule out any conflicting access: no other writer, and
+   /// no reader on another thread, since every `set` is a plain unsynchronized
+   /// store. The layout `at` came from must describe that allocation's build.
+   pub(crate) const unsafe fn from_ptr(ptr: *mut u8, at: &'static StyleOffsets) -> Self {
+      Self { ptr, at }
+   }
+
    fn put<T>(&self, field: usize, value: T) {
       if field + size_of::<T>() <= self.at.bytes {
-         // SAFETY: `ptr` is the live `StyleRefinement` of `at.bytes` bytes that
-         // `div_style_mut` returned, and the write is inside it.
+         // SAFETY: `Style::from_ptr`'s caller guaranteed `ptr` is a live,
+         // writable `StyleRefinement` of `at.bytes` bytes for as long as this
+         // `Style` is used, and the bounds check above keeps the write inside
+         // it.
          unsafe { self.ptr.add(field).cast::<T>().write_unaligned(value) };
       }
    }
@@ -904,6 +921,23 @@ impl Style {
    }
 }
 
+/// A live `StyleRefinement` at `ptr`, once the layout is located.
+///
+/// # Safety
+///
+/// `ptr` must point to a live, writable `StyleRefinement` of at least
+/// `layout().style.bytes` bytes for as long as the returned `Style` is used,
+/// and the caller must keep every other read and write of it out for that
+/// whole time, as [`Style::from_ptr`] requires.
+pub unsafe fn style_at(ptr: *mut u8) -> Option<Style> {
+   layout().map(|layout| {
+      // SAFETY: the caller guarantees `ptr` is a live, writable
+      // `StyleRefinement` of this layout's size with no conflicting access
+      // while the `Style` is used.
+      unsafe { Style::from_ptr(ptr, &layout.style) }
+   })
+}
+
 // ---------------------------------------------------------------------------
 // Native GPUI / Mana Layout & Styling Helpers
 // ---------------------------------------------------------------------------
@@ -924,10 +958,12 @@ impl Builder {
       // SAFETY: `div_style_mut` returns `Div`'s boxed `StyleRefinement`.
       let ptr = unsafe { (self.sym.div_style_mut)(&raw mut *div) };
       if !ptr.is_null() {
-         f(&Style {
-            ptr,
-            at: &self.sym.layout.style,
-         });
+         // SAFETY: `div_style_mut` returned this `Div`'s live boxed
+         // `StyleRefinement`, sized by the layout the locator decoded, and the
+         // closure runs before the `Div` is consumed. The `Div` is still being
+         // built on this thread, so nothing else can read or write the box.
+         let style = unsafe { Style::from_ptr(ptr, &self.sym.layout.style) };
+         f(&style);
       }
    }
 
@@ -1369,7 +1405,8 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
    }
    // SAFETY: the live Div owns its Interactivity box. The locator bounds the
    // hover slot in that allocation and resolves the initializer for a
-   // StyleRefinement of this size. The host owns and drops the fresh box.
+   // StyleRefinement of this size. The host owns and drops the fresh box, and
+   // `f` writes it before the slot publishes it, so nothing else can see it.
    unsafe {
       let inter = div
          .as_mut_ptr()
@@ -1389,7 +1426,7 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
       } else if let Some(unset) = unset {
          std::ptr::copy_nonoverlapping(unset.as_ptr(), hover, unset.len());
       }
-      f(&Style { ptr: hover, at: &sym.layout.style });
+      f(&Style::from_ptr(hover, &sym.layout.style));
       slot.write_unaligned(hover);
    }
    true
@@ -2122,10 +2159,11 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
          .read_unaligned()
    };
    if !style.is_null() {
-      let s = Style {
-         ptr: style,
-         at:  &sym.layout.style,
-      };
+      // SAFETY: `style` is the non-null boxed `StyleRefinement` the live `Img`
+      // owns, sized by the layout the locator decoded, and the `Img` outlives
+      // these writes until it moves into the `AnyElement` below. Until then
+      // this thread holds the only reference to it.
+      let s = unsafe { Style::from_ptr(style, &sym.layout.style) };
       s.length(s.at.size[0], gpui_px(width));
       s.length(s.at.size[1], gpui_px(height));
       s.lengths(&s.at.corner_radii, gpui_px(radius));
@@ -2170,10 +2208,11 @@ fn svg_icon(
          .read_unaligned()
    };
    if !style.is_null() {
-      let s = Style {
-         ptr: style,
-         at:  &b.sym.layout.style,
-      };
+      // SAFETY: `style` is the non-null boxed `StyleRefinement` the live `Svg`
+      // owns, sized by the layout the locator decoded, and the `Svg` outlives
+      // these writes until it moves into the `AnyElement` below. Until then
+      // this thread holds the only reference to it.
+      let s = unsafe { Style::from_ptr(style, &b.sym.layout.style) };
       s.lengths(&s.at.size, size);
       s.float(s.at.flex_shrink, 0.0);
       s.hsla(s.at.text_color, color);

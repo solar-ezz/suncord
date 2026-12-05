@@ -31,9 +31,13 @@ pub fn set_css(css: &str) -> bool {
    crate::mana_theme::set_css(css)
 }
 
-pub fn clear() {
-   crate::mana_theme::forget_saved();
+/// Drops the saved theme and restores what `themes.json` has left. A failed
+/// save leaves the running theme as it is and reports why, so the caller
+/// does not show a cleared theme that the next start would bring back.
+pub fn clear() -> Result<(), String> {
+   crate::mana_theme::forget_saved()?;
    crate::mana_theme::restore_persisted();
+   Ok(())
 }
 
 /// A `.theme.css` or `.theme.json` file in the themes folder.

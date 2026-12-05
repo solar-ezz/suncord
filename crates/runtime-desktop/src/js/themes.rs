@@ -66,7 +66,9 @@ pub fn object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>
    )?;
    themes.set(
       "clear",
-      Function::new(ctx.clone(), looks::clear_theme)?,
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+         looks::clear_theme().map_err(|err| Exception::throw_message(&ctx, &err))
+      })?,
    )?;
    attach_reload(ctx, &themes, plugin)?;
    themes.set(

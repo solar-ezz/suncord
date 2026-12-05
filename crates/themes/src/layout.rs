@@ -546,6 +546,12 @@ impl LayoutLookup {
       self.rules.is_empty()
    }
 
+   /// How many rules are indexed.
+   #[must_use]
+   pub const fn len(&self) -> usize {
+      self.rules.len()
+   }
+
    /// Merges every rule that targets `id` in `mode`, in stylesheet order, and
    /// returns the result. `None` when nothing matches or nothing was set.
    #[must_use]

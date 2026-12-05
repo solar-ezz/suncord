@@ -22,6 +22,7 @@ mod discord;
 mod discord_version;
 mod edge_scroll;
 mod double_click;
+mod element_style;
 mod emoji;
 #[cfg(x86_desktop)]
 mod favorite_media;
@@ -414,6 +415,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
+   feature("element_style", || element_style::locate(&ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "linux")]
@@ -1077,6 +1079,9 @@ impl Platform for Desktop {
       if std::env::var_os("SUNBIRD_DEVTOOLS").is_some() {
          start_shell();
       }
+      // A saved theme's layout rules load before the runtime starts, which is
+      // too early to hook; this is the first point they can be published.
+      mana_theme::republish_layout();
       phoenix_ui_desktop::start_tray(phoenix_ui_desktop::TrayConfig {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),
@@ -1192,6 +1197,7 @@ impl Platform for Desktop {
       phoenix_ui_desktop::toast(&msg);
    }
 
+   #[expect(clippy::too_many_lines, reason = "one arm per debug route")]
    fn route(&self, request: &remote::Request) -> Option<remote::Reply> {
       let html = || {
          (
@@ -1229,6 +1235,29 @@ impl Platform for Desktop {
                (!list.is_empty()).then_some(list)
             });
             Some(remote::ok_json(&mana_theme::debug_tokens(names.as_deref())))
+         },
+         ("GET", "/themes/elements") => {
+            Some(remote::ok_json(&element_style::debug_elements()))
+         },
+         // Element capture is opt-in and separate from the read-only GET: the
+         // detours only reach the render path once an operator asks for them.
+         ("POST", "/themes/elements") => {
+            #[derive(serde::Deserialize)]
+            struct CaptureBody {
+               record: bool,
+               #[serde(default)]
+               reset:  bool,
+            }
+            // The generation that accepted this connection, so a request a
+            // closed shell let in cannot act on the shell that replaced it.
+            let shell = request.generation;
+            let Ok(parsed) = serde_json::from_slice::<CaptureBody>(&request.body) else {
+               return Some(remote::err(
+                  "400 Bad Request",
+                  "expected JSON body {\"record\": true|false, \"reset\": false}",
+               ));
+            };
+            Some(remote::ok_json(&element_style::capture(parsed.record, parsed.reset, shell)))
          },
          ("POST", "/themes/reload") => {
             #[derive(serde::Serialize)]
@@ -1299,11 +1328,12 @@ impl Platform for Desktop {
    fn routes(&self) -> &'static str {
       if cfg!(all(target_os = "macos", debug_assertions)) {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, POST /commands, GET \
-          /themes/tokens, POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css, GET \
-          /ui/screen, POST /ui/input"
+          /themes/tokens, GET /themes/elements, POST /themes/elements, POST /themes/reload, GET \
+          /themes/quick-css, POST /themes/quick-css, GET /ui/screen, POST /ui/input"
       } else {
          ", GET /ui, POST /ui/devtools, POST /ui/{choose,sheet}, GET /health, POST /commands, GET \
-          /themes/tokens, POST /themes/reload, GET /themes/quick-css, POST /themes/quick-css"
+          /themes/tokens, GET /themes/elements, POST /themes/elements, POST /themes/reload, GET \
+          /themes/quick-css, POST /themes/quick-css"
       }
    }
 

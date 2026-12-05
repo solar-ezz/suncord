@@ -27,6 +27,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicBool,
+         AtomicU64,
          Ordering,
       },
    },
@@ -59,6 +60,10 @@ const MAX_EVENTS_LOG: usize = 256;
 static SHELL: Mutex<Shell> = Mutex::new(Shell::Off);
 /// Trace producers read this on every event, so keep the disabled path lock-free.
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Bumped on every on/off transition. Capture sessions remember the value they
+/// started under, so a shell that closed and reopened between two frames still
+/// ends the old session instead of letting it continue unannounced.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static EVENTS: Ring = Ring::new(MAX_EVENTS_LOG);
 
@@ -179,9 +184,18 @@ pub fn enabled() -> bool {
    ENABLED.load(Ordering::Relaxed)
 }
 
+/// Counts the shell's on/off transitions, so a caller that must treat a
+/// shutdown as a boundary can tell that one happened even when the shell was
+/// back on before it next looked.
+#[must_use]
+pub fn generation() -> u64 {
+   GENERATION.load(Ordering::Acquire)
+}
+
 /// Flips the switch without starting a listener.
 pub fn set_flag(on: bool) {
    let mut state = shell();
+   let was = ENABLED.load(Ordering::Relaxed);
    *state = match (on, &*state) {
       (true, Shell::Off | Shell::Armed) => Shell::Armed,
       (true, Shell::Listening(addr) | Shell::Stopping(addr)) => Shell::Listening(*addr),
@@ -189,6 +203,9 @@ pub fn set_flag(on: bool) {
       (false, Shell::Listening(addr) | Shell::Stopping(addr)) => Shell::Stopping(*addr),
    };
    ENABLED.store(on, Ordering::Relaxed);
+   if was != on {
+      GENERATION.fetch_add(1, Ordering::AcqRel);
+   }
    drop(state);
    if !on {
       crate::traffic::clear();
@@ -361,7 +378,8 @@ pub fn ensure_started() {
          drop(state);
          match listener.accept() {
             Ok((stream, _)) => {
-               thread::spawn(move || handle(stream));
+               let generation = generation();
+               thread::spawn(move || handle(stream, generation));
             },
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                thread::sleep(Duration::from_millis(100));
@@ -388,6 +406,10 @@ pub struct Request {
    cookie:         Option<String>,
    token_header:   Option<String>,
    pub body:       Vec<u8>,
+   /// [`generation`] when the listener accepted this connection. A request
+   /// read after the shell was closed, or closed and reopened, still carries
+   /// the generation that let it in, so a route can refuse to act on it.
+   pub generation: u64,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -411,15 +433,16 @@ const fn is_allowed_fetch_site(site: &str) -> bool {
    site.eq_ignore_ascii_case("same-origin") || site.eq_ignore_ascii_case("none")
 }
 
-fn handle(mut stream: TcpStream) {
+fn handle(mut stream: TcpStream, generation: u64) {
    let port = stream.local_addr().map_or(0, |addr| addr.port());
    let _ = stream.set_nonblocking(false);
    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
-   let Ok(req) = read_request(&stream) else {
+   let Ok(mut req) = read_request(&stream) else {
       return;
    };
+   req.generation = generation;
    if req
       .host
       .as_deref()
@@ -548,6 +571,7 @@ fn read_request(stream: &TcpStream) -> std::io::Result<Request> {
       cookie,
       token_header,
       body,
+      generation: 0,
    })
 }
 
@@ -1117,6 +1141,7 @@ mod tests {
             cookie:         cookie.map(str::to_owned),
             token_header:   header.map(str::to_owned),
             body:           Vec::new(),
+            generation:     0,
          }
       };
       let token = "abc123";

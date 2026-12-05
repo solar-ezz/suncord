@@ -121,13 +121,27 @@ with how often each laid out and whether the active rules match it now, which is
 how to find an id to target. Capture is off by default, and opening DevTools or
 the debug shell never installs the hooks that record: `POST /themes/elements`
 with `{"record": true}` starts a capture (add `"reset": true` to clear earlier
-counts), and `{"record": false}` stops it and discards what it recorded. The
-reply reports `supported` when the hooks are in and `degraded` when only the
-plain Div entry could be hooked, in which case ids carry no rules. Ids are
-Discord's own and can change with a Discord update. Some ids print as a template
-such as `active-now-voice-{}-{}`: Discord gives those elements a name plus a
-number, and the name is what a rule matches, so target them with a prefix such as
-`[id^="active-now-voice-"]`.
+counts), and `{"record": false}` stops it and discards what it recorded.
+Stopping the debug shell also ends a capture and discards its counts, so a
+restarted shell reports nothing from the old one and needs a new `POST` to
+record again. The reply reports `plain` and `stateful` for the two Div entries
+the runtime hooks. Ids are read through the stateful one, so `supported` follows
+it: when it is `true`, rules reach elements by id and a capture can record them.
+`degraded` means only one entry is hooked; with only the plain one, ids carry
+no rules.
+
+Layout rules and capture currently need an x86-64 build and a successful
+locator result: the locator only decodes x86-64 `StyleRefinement` layouts, so on
+ARM64, or on a Discord build whose entry it cannot find, no hook is installed.
+On such a build, or when the stateful entry could not be hooked, `supported`
+is `false`, a capture start answers `recording: false` with an empty
+`elements` list because there is nothing to record through, and layout rules
+apply to nothing. That is different from a
+running capture that has not seen an id yet, which reports `recording: true`
+with `elements: []`. Ids are Discord's own and can change with a Discord
+update. Some ids print as a template such as `active-now-voice-{}-{}`: Discord
+gives those elements a name plus a number, and the name is what a rule matches,
+so target them with a prefix such as `[id^="active-now-voice-"]`.
 
 `.theme.json` themes can carry the same rules as a `layout` array, each entry
 holding a `selector` (`{ "exact": "id" }` or `{ "prefix": "member-" }`), an
