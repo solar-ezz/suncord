@@ -661,7 +661,10 @@ impl Platform for Desktop {
    }
 
    fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
-      client_commands::run(request).map_err(|err| {
+      // A command can change what the window shows, like a reply bar, and GPUI otherwise only
+      // draws that on the next input.
+      let ran = client_commands::run(request).inspect(|_| modal::force_redraw());
+      ran.map_err(|err| {
          match err {
             client_commands::Error::Unavailable => DiscordError::NoCommands,
             client_commands::Error::Pending => {
