@@ -661,9 +661,13 @@ impl Platform for Desktop {
    }
 
    fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
+      let ran = client_commands::run(request);
       // A command can change what the window shows, like a reply bar, and GPUI otherwise only
-      // draws that on the next input.
-      let ran = client_commands::run(request).inspect(|_| modal::force_redraw());
+      // draws that on the next input. Reads change nothing, and a plugin can run several a
+      // keypress, each redraw rebuilding every view, so only the rest redraw, coalesced.
+      if ran.is_ok() && !name.starts_with("get_") && !name.starts_with("list_") {
+         accessories::invalidate_discord_windows();
+      }
       ran.map_err(|err| {
          match err {
             client_commands::Error::Unavailable => DiscordError::NoCommands,
