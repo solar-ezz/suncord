@@ -249,13 +249,35 @@ pub struct WasmDecorator {
    pub title:      String,
 }
 
-/// A letter or digit key, `A`-`Z` or `0`-`9`, held with Ctrl or Alt.
+/// A shortcut key held with Ctrl or Alt: a letter or digit, `A`-`Z` or `0`-`9`,
+/// or an arrow as its Windows virtual-key code, as [`shortcut_key`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShortcutSpec {
    pub key:   u8,
    pub ctrl:  bool,
    pub shift: bool,
    pub alt:   bool,
+}
+
+/// The key a plugin names for a shortcut, as platforms match it.
+///
+/// One letter or digit is its uppercase ASCII. `ArrowLeft`, `ArrowUp`,
+/// `ArrowRight` and `ArrowDown`, named as in a browser's `KeyboardEvent.key`,
+/// are their Windows virtual-key codes, which no letter or digit shares.
+#[must_use]
+pub fn shortcut_key(name: &str) -> Option<u8> {
+   match name {
+      "ArrowLeft" => Some(0x25),
+      "ArrowUp" => Some(0x26),
+      "ArrowRight" => Some(0x27),
+      "ArrowDown" => Some(0x28),
+      _ => {
+         match name.as_bytes() {
+            [key] if key.is_ascii_alphanumeric() => Some(key.to_ascii_uppercase()),
+            _ => None,
+         }
+      },
+   }
 }
 
 /// A wasm plugin's profile tab, as platforms see it.
@@ -780,4 +802,28 @@ pub trait Platform: Sync {
    /// Forgets what `decorator` drew for item `id`, or for every item, and
    /// asks it again.
    fn redecorate(&self, _decorator: &WasmDecorator, _id: Option<u64>) {}
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+   use super::shortcut_key;
+
+   #[test]
+   fn shortcut_keys_are_letters_digits_and_arrows() {
+      assert_eq!(shortcut_key("r"), Some(b'R'));
+      assert_eq!(shortcut_key("7"), Some(b'7'));
+      assert_eq!(shortcut_key("ArrowLeft"), Some(0x25));
+      assert_eq!(shortcut_key("ArrowUp"), Some(0x26));
+      assert_eq!(shortcut_key("ArrowRight"), Some(0x27));
+      assert_eq!(shortcut_key("ArrowDown"), Some(0x28));
+      for name in ["", "ab", "-", "arrowup", "Up", "ArrowUP", "é"] {
+         assert_eq!(shortcut_key(name), None, "{name:?}");
+      }
+      // No letter or digit shares an arrow's code.
+      assert!(
+         (b'0'..=b'9')
+            .chain(b'A'..=b'Z')
+            .all(|key| !(0x25..=0x28).contains(&key))
+      );
+   }
 }

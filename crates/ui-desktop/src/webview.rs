@@ -93,11 +93,12 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
 /// Whether a key press is Sunbird's: `Ctrl+Shift+X`, or a plugin's shortcut.
 fn take_key(wparam: usize, lparam: isize) -> bool {
    let repeat = (lparam & 0x4000_0000) != 0;
-   // Virtual key codes for letters and digits are their ASCII.
+   // Virtual key codes for letters and digits are their ASCII, and the
+   // arrows' are what shortcuts use for them everywhere.
    let Ok(key) = u8::try_from(wparam) else {
       return false;
    };
-   if repeat || !key.is_ascii_alphanumeric() {
+   if repeat || !(key.is_ascii_alphanumeric() || crate::ARROWS.contains(&key)) {
       return false;
    }
    // SAFETY: reads the calling thread's keyboard state.

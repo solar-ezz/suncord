@@ -673,10 +673,20 @@ fn take_plugin_key(code: u16, pressed: usize, repeat: bool) -> bool {
    if repeat {
       return TAKEN.load(Ordering::Relaxed) == combo;
    }
-   let Some(&key) = ANSI
-      .get(usize::from(code))
-      .filter(|key| key.is_ascii_alphanumeric())
-   else {
+   // `kVK_LeftArrow` to `kVK_UpArrow`, as the Windows codes shortcuts use.
+   let arrow = match code {
+      0x7B => Some(0x25),
+      0x7E => Some(0x26),
+      0x7C => Some(0x27),
+      0x7D => Some(0x28),
+      _ => None,
+   };
+   let Some(key) = arrow.or_else(|| {
+      ANSI
+         .get(usize::from(code))
+         .copied()
+         .filter(u8::is_ascii_alphanumeric)
+   }) else {
       return false;
    };
    let shortcut = crate::Shortcut {

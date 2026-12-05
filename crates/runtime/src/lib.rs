@@ -91,6 +91,7 @@ pub use platform::{
    ProgressSpec,
    Rendered,
    ShortcutSpec,
+   shortcut_key,
    Space,
    TapModifiers,
    TextStyle,

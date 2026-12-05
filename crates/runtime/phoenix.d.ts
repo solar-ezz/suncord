@@ -1678,8 +1678,9 @@ declare namespace Phoenix {
     /// "Message forwarded!" toast instead. Available on Desktop Phoenix builds with a
     /// recognized forward dialog.
     stayAfterForward?(): Remover;
-    /// Runs `run` when `key` (one letter or digit) is pressed with the given modifiers while
-    /// Discord is focused, and keeps the key from Discord. `ctrl` or `alt` is required.
+    /// Runs `run` when `key` (one letter or digit, or `"ArrowUp"`, `"ArrowDown"`, `"ArrowLeft"` or
+    /// `"ArrowRight"`) is pressed with the given modifiers while Discord is focused, and keeps the
+    /// key from Discord. `ctrl` or `alt` is required.
     /// Desktop Phoenix only. On macOS `ctrl` is Command and `alt` is Option. Linux and macOS
     /// match the key by its place on a US QWERTY keyboard, whatever the layout.
     addShortcut?(options: {

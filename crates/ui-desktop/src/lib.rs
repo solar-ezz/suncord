@@ -220,12 +220,17 @@ pub const DEVTOOLS_SHORTCUT: &str = if cfg!(target_os = "macos") {
 /// is focused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Shortcut {
-   /// `A`-`Z` or `0`-`9`.
+   /// `A`-`Z` or `0`-`9`, or an arrow as its Windows virtual-key code,
+   /// [`ARROWS`].
    pub key:   u8,
    pub ctrl:  bool,
    pub shift: bool,
    pub alt:   bool,
 }
+
+/// The arrows' Windows virtual-key codes, left, up, right and down, which
+/// shortcuts use on every platform.
+pub const ARROWS: std::ops::RangeInclusive<u8> = 0x25..=0x28;
 
 static SHORTCUT_HANDLER: OnceLock<fn(Shortcut) -> bool> = OnceLock::new();
 

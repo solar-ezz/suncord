@@ -2001,8 +2001,8 @@ pub fn press_server_list_button(engine: &Engine, id: u64) {
    });
 }
 
-/// `phoenix.ui.addShortcut`: `run` for a letter or digit pressed with Ctrl or
-/// Alt while Discord is focused, which Discord then never sees.
+/// `phoenix.ui.addShortcut`: `run` for a letter, digit or arrow pressed with
+/// Ctrl or Alt while Discord is focused, which Discord then never sees.
 fn add_shortcut<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -2015,15 +2015,12 @@ fn add_shortcut<'js>(
       Ok(options.get::<_, Option<bool>>(name)?.unwrap_or(false))
    };
    let shortcut = Shortcut {
-      key:   match key.as_bytes() {
-         [key] if key.is_ascii_alphanumeric() => key.to_ascii_uppercase(),
-         _ => {
-            return Err(Exception::throw_type(
-               ctx,
-               &format!("shortcut key {key:?} is not one letter or digit"),
-            ));
-         },
-      },
+      key:   phoenix_runtime::shortcut_key(&key).ok_or_else(|| {
+         Exception::throw_type(
+            ctx,
+            &format!("shortcut key {key:?} is not one letter or digit, or an arrow like \"ArrowUp\""),
+         )
+      })?,
       ctrl:  flag("ctrl")?,
       shift: flag("shift")?,
       alt:   flag("alt")?,

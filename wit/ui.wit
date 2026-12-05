@@ -80,8 +80,8 @@ interface ui {
       invalid,
    }
 
-   /// A letter or digit `key` held with modifiers. It needs `ctrl` or `alt`, or it would take
-   /// typed text.
+   /// A letter or digit `key`, or `ArrowUp`, `ArrowDown`, `ArrowLeft` or `ArrowRight`, held with
+   /// modifiers. It needs `ctrl` or `alt`, or it would take typed text.
    record shortcut {
       key: string,
       ctrl: bool,

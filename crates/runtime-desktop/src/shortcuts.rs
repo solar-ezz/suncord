@@ -221,9 +221,20 @@ pub mod linux {
       if HELD.load(Ordering::Relaxed) == code {
          return true;
       }
-      let Some(key) = ROWS.iter().find_map(|&(first, keys)| {
-         let at = usize::try_from(code.checked_sub(first)?).ok()?;
-         keys.get(at).copied()
+      // evdev's `KEY_UP`, `KEY_LEFT`, `KEY_RIGHT` and `KEY_DOWN`, as the
+      // Windows codes shortcuts use.
+      let arrow = match code {
+         103 => Some(0x26),
+         105 => Some(0x25),
+         106 => Some(0x27),
+         108 => Some(0x28),
+         _ => None,
+      };
+      let Some(key) = arrow.or_else(|| {
+         ROWS.iter().find_map(|&(first, keys)| {
+            let at = usize::try_from(code.checked_sub(first)?).ok()?;
+            keys.get(at).copied()
+         })
       }) else {
          return false;
       };
