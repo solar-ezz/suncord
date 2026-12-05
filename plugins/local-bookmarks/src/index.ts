@@ -140,7 +140,11 @@ async function jumpToBookmark(b: Bookmark): Promise<void> {
         ? { ...item, guildId: resolved.guildId, channelName: resolved.channelName ?? item.channelName }
         : item
     );
-    saveBookmarks(next);
+    try {
+      saveBookmarks(next);
+    } catch (err) {
+      phoenix.log.warn(`failed to persist resolved channel metadata: ${String(err)}`);
+    }
     target = { ...target, guildId: resolved.guildId, channelName: resolved.channelName ?? target.channelName };
   }
   if (phoenix.ui.openUrl) {
@@ -241,7 +245,11 @@ function updateBookmark(id: string, patch: Partial<Pick<Bookmark, "tag" | "note"
     return { ...b, ...patch };
   });
   if (updated) {
-    saveBookmarks(next);
+    try {
+      saveBookmarks(next);
+    } catch (err) {
+      phoenix.log.warn(`failed to persist resolved channel metadata: ${String(err)}`);
+    }
     accessory.update?.(id);
   }
   return updated;
