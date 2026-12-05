@@ -188,7 +188,9 @@ struct CachedSpec {
    dark:   ResolvedPalette,
    light:  ResolvedPalette,
    /// The theme's element layout rules, indexed for per-Div lookup.
-   layout: LayoutLookup,
+   layout:     LayoutLookup,
+   /// Identifies the rules, so a flush can tell a layout edit apart.
+   layout_key: u64,
 }
 
 impl CachedSpec {
@@ -196,10 +198,12 @@ impl CachedSpec {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
       let layout = spec.layout_lookup();
+      let layout_key = layout_key(spec);
       (dark.is_active() || light.is_active() || !layout.is_empty()).then_some(Self {
          dark,
          light,
          layout,
+         layout_key,
       })
    }
 
@@ -261,6 +265,19 @@ struct ThemeState {
    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
    /// radius-only edits still trigger a GPUI window refresh.
    flushed_radius_bits: u32,
+   /// The layout rules last flushed, so layout-only edits refresh too.
+   flushed_layout_key:  Option<u64>,
+}
+
+/// A hash of the theme's layout rules.
+fn layout_key(spec: &ThemeSpec) -> u64 {
+   use std::hash::{
+      Hash,
+      Hasher,
+   };
+   let mut hasher = std::collections::hash_map::DefaultHasher::new();
+   serde_json::to_string(&spec.layout).unwrap_or_default().hash(&mut hasher);
+   hasher.finish()
 }
 
 impl Default for ThemeState {
@@ -279,6 +296,7 @@ impl Default for ThemeState {
          color_ring:          Vec::new(),
          ring_next:           0,
          flushed_radius_bits: f32::NAN.to_bits(),
+         flushed_layout_key:  None,
       }
    }
 }
@@ -1282,9 +1300,13 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          build_active_colors(hooks, base, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
       let radius_changed = radius_bits != state.flushed_radius_bits;
+      let layout_key = state.active_spec.as_ref().map(|cached| cached.layout_key);
+      // Discord caches most views' elements between frames, so new layout
+      // rules only reach a view that renders again, which a theme install does.
+      let layout_changed = layout_key != state.flushed_layout_key;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and did not change radius.
-      if hits == 0 && !state.patched_installed && !radius_changed {
+      if hits == 0 && !state.patched_installed && !radius_changed && !layout_changed {
          refresh_palette_cache(hooks, &colors);
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
@@ -1292,8 +1314,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          return;
       }
       let base_raw = base.raw.clone();
-      if radius_changed {
-         // A redraw request does not show new radii. `force_redraw` and GPUI's
+      if radius_changed || layout_changed {
+         // A redraw request does not show new radii or layout. `force_redraw` and GPUI's
          // `App::refresh_windows` both repaint nothing until some primitive
          // changes. A table one bit off in every color repaints this frame
          // like a color edit, and the next flush installs the real one.
@@ -1303,6 +1325,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          }
          let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
          state.flushed_radius_bits = radius_bits;
+         state.flushed_layout_key = layout_key;
          state.patched_installed = true;
          drop(state);
          PENDING_APPLY.store(true, Ordering::Release);
