@@ -276,15 +276,9 @@ impl State {
       if let Some(quoted) = message.get("referenced_message") {
          self.fill(&quoted);
       }
-      let person = !message
-         .get("author")
-         .and_then(|author| author.get("bot"))
-         .and_then(|bot| bot.boolean())
-         .unwrap_or(false)
-         && message.get("webhook_id").is_none();
       let (mentions, unknown) = self.fill(message);
       self.waiting.remove(&(channel, id));
-      let ask = person && unknown.len() <= ASK_MAX;
+      let ask = unknown.len() <= ASK_MAX;
       let unknown = unknown
          .into_iter()
          .filter(|unknown| self.queue(*unknown, ask))
@@ -377,7 +371,7 @@ struct ValidUser;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Fixes mentions of people Phoenix hasn't loaded showing up as @unknown-user",
-   version: "1.0.0",
+   version: "1.0.1",
    author: "yuax",
    tags: Hook,
 )]
