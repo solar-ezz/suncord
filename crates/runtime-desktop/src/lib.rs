@@ -62,6 +62,8 @@ mod restart;
 mod roles;
 mod rows;
 mod safe_mode;
+#[cfg(windows)]
+mod selection;
 mod selectable;
 mod server_list;
 mod server_tooltip;
@@ -1093,6 +1095,12 @@ impl Platform for Desktop {
       if std::env::var_os("SUNBIRD_DEVTOOLS").is_some() {
          start_shell();
       }
+      #[cfg(windows)]
+      selection::start(Arc::new(|id, text| {
+         if let Some(engine) = phoenix_runtime::engine() {
+            js::ui::run_selection_button(&engine, id, &text);
+         }
+      }));
       phoenix_ui_desktop::start_tray(phoenix_ui_desktop::TrayConfig {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),

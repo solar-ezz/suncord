@@ -2727,7 +2727,76 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          sheet_dialog(&ctx, &sheet_owner, &options)
       })?,
    )?;
+   #[cfg(windows)]
+   {
+      let selection_owner = plugin.to_owned();
+      ui.set(
+         "addSelectionButton",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+            add_selection_button(&ctx, &selection_owner, &options)
+         })?,
+      )?;
+   }
    Ok(ui)
+}
+
+/// `phoenix.ui.addSelectionButton`, a native button beside selected text.
+#[cfg(windows)]
+fn add_selection_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   let icon = options.get::<_, String>("icon")?;
+   let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let icon = crate::selection::icon_from_data_uri(&icon)
+      .map_err(|err| Exception::throw_type(ctx, &err))?;
+   let id = crate::selection::add(icon);
+   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+      registry
+         .selection_buttons
+         .borrow_mut()
+         .push((id, plugin.to_owned(), on_press));
+   } else {
+      crate::selection::remove(id);
+   }
+   Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      crate::selection::remove(id);
+      if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+         registry
+            .selection_buttons
+            .borrow_mut()
+            .retain(|(held, ..)| *held != id);
+      }
+   })
+}
+
+/// Calls the `addSelectionButton` handler `id` registered with `text`.
+#[cfg(windows)]
+pub fn run_selection_button(engine: &Engine, id: u64, text: &str) {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return;
+      };
+      let handler = registry
+         .selection_buttons
+         .borrow()
+         .iter()
+         .find(|(held, ..)| *held == id)
+         .map(|(_, plugin, handler)| (plugin.clone(), handler.clone()));
+      let Some((plugin, handler)) = handler else {
+         return;
+      };
+      let Ok(event) = Object::new(ctx.clone()) else {
+         return;
+      };
+      if event.set("text", text).is_err() {
+         return;
+      }
+      if let Err(err) = handler.call::<_, Value<'_>>((event,)).catch(&ctx) {
+         log::error!("[{plugin}] selection button: {err}");
+      }
+   });
 }
 
 /// `phoenix.ui.choose` as a native Mana modal; the picked index, or -1 when it
