@@ -35,6 +35,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `crates/runtime-mobile/src/picker.rs` | File picker, toasts, clipboard, and links through Phoenix's host modules. |
 | `crates/runtime-mobile/src/install.rs`, `loader.rs` | APK self-update and Android's installer opened through Discord's `FileProvider`. |
 | `crates/runtime-desktop` | Desktop runtime for `Discord.exe`, Linux `discord-phoenix`, and macOS `Discord`: access gate, HTTP transport hooks, Sunbird pages in User Settings, message accessories, and the tray (`os.rs` holds per-OS code). |
+| `crates/rpc` | Discord RPC's local IPC endpoint: named pipes on Windows, Unix domain sockets on Linux and macOS, the handshake and `READY`, `SET_ACTIVITY` and clearing it, and `PING`/`PONG`. The desktop runtime starts it and folds activities into Phoenix's next presence update in `gateway_send.rs`. Other RPC commands answer with Discord's `4002`. |
 | `crates/ui-mobile` | Typed codec for mobile UI-op batches (`src/props.in` is Phoenix's prop table, `templates.json` holds captured layouts, `motion.rs` drives native springs, `mirror.rs` keeps a live view tree for host tests). |
 | `crates/ui-desktop` | Desktop UI host primitives (clipboard, URLs, notifications, tray, GPUI surface hooks), one file per OS. |
 | `crates/wire` | Tagged values and bridge frames (`HostCall`, `DispatchEvent`). |

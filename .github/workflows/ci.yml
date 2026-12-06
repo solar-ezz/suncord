@@ -75,7 +75,7 @@ jobs:
       - name: Tests
         run: >
           cargo +stable-x86_64-pc-windows-msvc test --locked --profile dev-fast
-          -p phoenix-hook -p phoenix-sigs -p phoenix-runtime
+          -p phoenix-hook -p phoenix-sigs -p phoenix-rpc -p phoenix-runtime
           -p phoenix-runtime-desktop -p phoenix-ui-desktop -p phoenix-loader
           -p phoenix-inject -p phoenix-wire -p phoenix-ui-mobile
           -p phoenix-themes
@@ -89,8 +89,18 @@ jobs:
             target/dev-fast/phoenix-inject.exe
           if-no-files-found: error
       - name: Release build
-        if: github.event_name == 'merge_group'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
         run: cargo +stable-x86_64-pc-windows-msvc build --locked --release -p phoenix-loader -p phoenix-inject
+      - name: Upload release build
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x86_64-release
+          path: |
+            target/release/phoenix.dll
+            target/release/phoenix-inject.exe
+          if-no-files-found: error
+          retention-days: 14
 
   windows-clippy:
     name: Windows Clippy
@@ -105,7 +115,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: >
           cargo +stable-x86_64-pc-windows-msvc clippy --locked --all-targets
-          -p phoenix-hook -p phoenix-sigs -p phoenix-runtime
+          -p phoenix-hook -p phoenix-sigs -p phoenix-rpc -p phoenix-runtime
           -p phoenix-runtime-desktop -p phoenix-ui-desktop -p phoenix-loader
           -p phoenix-inject -p phoenix-wire -p phoenix-ui-mobile
           -p phoenix-themes -- -D warnings

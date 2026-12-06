@@ -16,6 +16,10 @@ use std::{
       Mutex,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
    task::Waker,
    time::{
@@ -81,6 +85,11 @@ const FRAME_TTL: Duration = Duration::from_secs(10);
 
 static FRAMES: Mutex<VecDeque<(Instant, String)>> = Mutex::new(VecDeque::new());
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
+
+/// RPC activities to fold into Phoenix's next presence update, as the array
+/// Discord's presence carries.
+static PRESENCE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+static PRESENCE_SET: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize)]
 struct Dispatch<'a, T> {
@@ -221,6 +230,141 @@ pub fn inject(event: &str, data: &impl Serialize) {
    }
 }
 
+/// Replaces the activity list in Phoenix's next outgoing presence update with
+/// `activities`, or with Phoenix's own list again when it is `None`. Discord's
+/// own client sets a third-party application's activity the same way.
+pub fn set_presence_activities(activities: Option<serde_json::Value>) {
+   let present = activities.is_some();
+   *PRESENCE.lock().unwrap_or_else(PoisonError::into_inner) = activities;
+   PRESENCE_SET.store(present, Ordering::Release);
+   refresh_presence();
+}
+
+/// Asks Phoenix to publish the presence it already holds, so the hook folds
+/// the RPC activity list into that op 3. Starting a second `start_send` here
+/// would break its one-message state, so the client's own command does the
+/// send.
+pub fn refresh_presence() {
+   // RPC clients refresh from their own threads, so hold this across the read
+   // and the publish: otherwise an older snapshot can land after a newer one.
+   static REFRESH: Mutex<()> = Mutex::new(());
+   let _refreshing = REFRESH.lock().unwrap_or_else(PoisonError::into_inner);
+   let local = match crate::client_commands::run(r#"{"type":"get_local_presence"}"#) {
+      Ok(local) => local,
+      Err(err) => {
+         log::warn!("rpc: local presence unavailable: {err:?}");
+         return;
+      }
+   };
+   let Ok(reply) = serde_json::from_str::<serde_json::Value>(&local) else {
+      log::warn!("rpc: the local presence reply is not JSON");
+      return;
+   };
+   let Some(presence) = reply.get("ok") else {
+      log::warn!("rpc: the local presence reply has no presence");
+      return;
+   };
+   let request = serde_json::json!({
+      "type": "publish_presence",
+      "presence": presence,
+   })
+   .to_string();
+   match crate::client_commands::run(&request) {
+      Ok(_) => log::debug!("rpc: published the client presence"),
+      Err(err) => log::warn!("rpc: presence publish did not run: {err:?}"),
+   }
+}
+
+/// A cheap prefilter; the caller still parses the frame and checks the number.
+fn has_opcode(text: &str, opcode: &str) -> bool {
+   text.match_indices("\"op\"").any(|(at, _)| {
+      text[at + 4..]
+         .trim_start()
+         .strip_prefix(':')
+         .is_some_and(|rest| rest.trim_start().starts_with(opcode))
+   })
+}
+
+/// `text` with the RPC activity list in its presence update, or `None` when it
+/// is not a presence frame or no RPC activity is set.
+fn presence_frame(text: &str) -> Option<String> {
+   // Skip the parse for frames that are not opcode 3, compact or spaced.
+   if !has_opcode(text, "3") {
+      return None;
+   }
+   let mut frame: serde_json::Value = serde_json::from_str(text).ok()?;
+   if frame.get("op").and_then(serde_json::Value::as_u64) != Some(3) {
+      return None;
+   }
+   if !PRESENCE_SET.load(Ordering::Acquire) {
+      return None;
+   }
+   let activities = PRESENCE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone()?;
+   let rpc = activities.as_array()?;
+   let data = frame.get_mut("d")?.as_object_mut()?;
+   let base = data
+      .get("activities")
+      .and_then(serde_json::Value::as_array)
+      .cloned()
+      .unwrap_or_default();
+   data.insert(
+      "activities".to_owned(),
+      serde_json::Value::Array(merge_activities(base, rpc)),
+   );
+   serde_json::to_string(&frame).ok()
+}
+
+/// The client's own activity for an application carries the asset ids its
+/// profile card draws, so keep those ids while the raw RPC entry supplies the
+/// current details and timestamps. An application the client has not applied
+/// is added whole.
+fn merge_activities(
+   mut base: Vec<serde_json::Value>,
+   rpc: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+   for activity in rpc {
+      let application = activity
+         .get("application_id")
+         .and_then(serde_json::Value::as_str);
+      let Some(index) = application.and_then(|application| {
+         base.iter().position(|existing| {
+            existing
+               .get("application_id")
+               .and_then(serde_json::Value::as_str)
+               == Some(application)
+         })
+      }) else {
+         base.push(activity.clone());
+         continue;
+      };
+      let resolved = base[index].get("assets").cloned();
+      let mut merged = activity.clone();
+      if let (Some(assets), Some(serde_json::Value::Object(resolved))) = (
+         merged
+            .get_mut("assets")
+            .and_then(serde_json::Value::as_object_mut),
+         resolved,
+      ) {
+         for key in ["large_image", "small_image"] {
+            let keyed = assets
+               .get(key)
+               .and_then(serde_json::Value::as_str)
+               .is_some_and(|value| !value.bytes().all(|byte| byte.is_ascii_digit()));
+            if keyed
+               && let Some(id) = resolved.get(key)
+            {
+               assets.insert(key.to_owned(), id.clone());
+            }
+         }
+      }
+      base[index] = merged;
+   }
+   base
+}
+
 unsafe extern "C" fn poll_next_detour<const STREAM: usize>(
    out: *mut RawWsMessage,
    this: *mut c_void,
@@ -320,15 +464,21 @@ unsafe extern "C" fn start_send_detour(
             return;
          }
          match observe_send(text) {
-            SendAction::Pass => {},
+            SendAction::Pass => {
+               if let Some(merged) = presence_frame(text) {
+                  // SAFETY: msg.payload is an owned host String.
+                  unsafe { replace_host_string(&mut msg.payload, merged.as_bytes(), installed) };
+               }
+            },
             SendAction::Drop => {
                // SAFETY: msg.payload is owned by start_send and will not be forwarded.
                unsafe { free_host_vec(&mut msg.payload, installed) };
                dropped = true;
             },
             SendAction::Replace(new_json) => {
+               let outgoing = presence_frame(&new_json).unwrap_or(new_json);
                // SAFETY: msg.payload is an owned host String.
-               unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
+               unsafe { replace_host_string(&mut msg.payload, outgoing.as_bytes(), installed) };
             },
          }
       }))
@@ -388,4 +538,65 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.cap = new_len;
    vec.ptr = new_ptr;
    vec.len = new_len;
+}
+
+#[cfg(test)]
+mod tests {
+   use serde_json::json;
+
+   use super::merge_activities;
+
+   #[test]
+   fn keeps_the_resolved_assets_with_the_new_activity() {
+      let base = vec![json!({
+         "application_id": "1",
+         "name": "App",
+         "type": 0,
+         "details": "Older",
+         "assets": {
+            "large_image": "1551726612939014206",
+            "small_image": "1551726612939014207",
+         },
+      })];
+      let rpc = vec![json!({
+         "application_id": "1",
+         "name": "App",
+         "type": 0,
+         "details": "Newer",
+         "assets": { "large_image": "freebuff", "small_image": "badge" },
+      })];
+      let merged = merge_activities(base, &rpc);
+      assert_eq!(merged.len(), 1);
+      assert_eq!(merged[0]["details"], "Newer");
+      assert_eq!(merged[0]["assets"]["large_image"], "1551726612939014206");
+      assert_eq!(merged[0]["assets"]["small_image"], "1551726612939014207");
+   }
+
+   #[test]
+   fn adds_an_application_the_client_has_not_applied() {
+      let base = vec![json!({ "type": 4, "state": "Busy" })];
+      let rpc = vec![json!({
+         "application_id": "2",
+         "name": "App",
+         "type": 0,
+      })];
+      let merged = merge_activities(base, &rpc);
+      assert_eq!(merged.len(), 2);
+      assert_eq!(merged[1]["application_id"], "2");
+   }
+
+   #[test]
+   fn a_spaced_presence_opcode_still_gets_the_rpc_activity() {
+      // A plugin rewrite can leave a space after the opcode key.
+      super::set_presence_activities(Some(json!([{
+         "application_id": "2",
+         "name": "App",
+         "type": 0,
+      }])));
+      let merged = super::presence_frame(r#"{"op": 3,"d":{"activities":[]}}"#)
+         .expect("the spaced presence frame");
+      let merged: serde_json::Value = serde_json::from_str(&merged).unwrap();
+      assert_eq!(merged["d"]["activities"][0]["application_id"], "2");
+      super::set_presence_activities(None);
+   }
 }

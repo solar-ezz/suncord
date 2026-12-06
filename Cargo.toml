@@ -6,6 +6,7 @@ members  = [
   "crates/patcher",
   "crates/patcher-web",
   "crates/plugin-pack",
+  "crates/rpc",
   "crates/runtime",
   "crates/runtime-desktop",
   "crates/runtime-mobile",
@@ -47,6 +48,7 @@ misstep                 = { features = [ "panic-hook", "pretty" ], version = "0.
 object                  = { default-features = false, features = [ "elf", "macho", "pe", "read_core", "std" ], version = "0.41" }
 patcher                 = { path = "crates/patcher" }
 phoenix-hook            = { path = "crates/hook" }
+phoenix-rpc             = { path = "crates/rpc" }
 phoenix-runtime         = { path = "crates/runtime" }
 phoenix-runtime-desktop = { path = "crates/runtime-desktop" }
 phoenix-runtime-mobile  = { path = "crates/runtime-mobile" }

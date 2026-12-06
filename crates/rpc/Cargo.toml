@@ -1,0 +1,18 @@
+[package]
+name              = "phoenix-rpc"
+description       = "Discord RPC IPC compatibility server for Desktop Phoenix"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+flub       = { workspace = true }
+log        = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

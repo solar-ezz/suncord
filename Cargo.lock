@@ -1192,6 +1192,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "phoenix-rpc"
+version = "0.6.1"
+dependencies = [
+ "flub",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "phoenix-runtime"
 version = "0.7.0"
 dependencies = [
@@ -1221,6 +1232,7 @@ dependencies = [
  "libc",
  "log",
  "phoenix-hook",
+ "phoenix-rpc",
  "phoenix-runtime",
  "phoenix-sigs",
  "phoenix-themes",
