@@ -38,6 +38,8 @@ pub mod gif_picker;
 #[cfg(desktop_locators)]
 pub mod header;
 #[cfg(desktop_locators)]
+pub mod long_messages;
+#[cfg(desktop_locators)]
 pub mod http;
 #[cfg(desktop_locators)]
 pub mod image;
@@ -607,6 +609,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "gif picker",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_picker(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "long messages",
+      families: DESKTOP,
+      run:      |ix| long_messages::long_messages(ix).map(|found| format!("{found:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {

@@ -1717,6 +1717,12 @@ declare namespace Phoenix {
     /// "Message forwarded!" toast instead. Available on Desktop Phoenix builds with a
     /// recognized forward dialog.
     stayAfterForward?(): Remover;
+    /// Stops Desktop Phoenix getting in the way of long text until the returned function runs. A
+    /// paste of more than 4000 characters stays text instead of becoming a `message.txt` upload,
+    /// and a message past the account's limit (2000, 4000 with Nitro) reaches `onSend` without the
+    /// "too long" modal, so a plugin can split it. Phoenix's own counter then shows a positive
+    /// remainder. Available on Desktop Phoenix builds where both limits were found.
+    allowLongMessages?(): Remover;
     /// Runs `run` and consumes the key while Discord is focused. `ctrl` or `alt` is required.
     /// Desktop supports letters and digits. Where the GPUI shortcut hook is available, use
     /// Discord's key names such as `up`, `f9` and `escape`. On macOS `ctrl` is Command and `alt`

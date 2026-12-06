@@ -70,6 +70,7 @@ use crate::{
    double_click,
    emoji,
    forward,
+   long_messages,
    holds::{
       self,
       Hold,
@@ -1558,6 +1559,12 @@ fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Fun
    hold_handle(ctx, plugin, Hold::StayAfterForward)
 }
 
+/// `phoenix.ui.allowLongMessages`: long pastes stay text and a message past
+/// the account's limit reaches `onSend`, while any plugin holds it.
+fn allow_long_messages<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
+   hold_handle(ctx, plugin, Hold::LongMessages)
+}
+
 fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let object = Object::new(ctx.clone())?;
    for (name, tweak) in [
@@ -2633,6 +2640,15 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
          "stayAfterForward",
          Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             stay_after_forward(&ctx, &stay_owner)
+         })?,
+      )?;
+   }
+   if long_messages::ready() {
+      let long_owner = plugin.to_owned();
+      ui.set(
+         "allowLongMessages",
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            allow_long_messages(&ctx, &long_owner)
          })?,
       )?;
    }

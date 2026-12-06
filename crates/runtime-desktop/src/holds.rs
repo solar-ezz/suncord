@@ -24,6 +24,7 @@ use crate::{
       Count,
    },
    forward,
+   long_messages,
    reactions,
    roles,
    sidebar,
@@ -44,6 +45,7 @@ pub enum Hold {
    CollapsedChannels,
    ExpandRoles,
    StayAfterForward,
+   LongMessages,
    QuickReactions(u8),
    HiddenGift,
    HiddenCalls,
@@ -67,6 +69,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::CollapsedChannels => sidebar::collapse(true),
       Hold::ExpandRoles => roles::acquire(),
       Hold::StayAfterForward => forward::acquire(),
+      Hold::LongMessages => long_messages::acquire(),
       #[cfg(target_os = "linux")]
       Hold::WheelLineHeight => wheel::acquire(),
       #[cfg(not(target_os = "linux"))]
@@ -130,6 +133,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
             sidebar::collapse(false);
          },
          Hold::StayAfterForward => forward::release(),
+         Hold::LongMessages => long_messages::release(),
          Hold::ExpandRoles => roles::release(),
          #[cfg(target_os = "linux")]
          Hold::WheelLineHeight => wheel::release(),

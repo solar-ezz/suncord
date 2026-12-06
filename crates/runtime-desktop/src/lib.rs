@@ -29,6 +29,7 @@ mod fetch;
 mod folder_icons;
 mod forward;
 mod gateway_send;
+mod long_messages;
 mod gif_picker;
 mod gpui;
 #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -403,6 +404,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
    feature("forward", || forward::install(&ix));
+   feature("long_messages", || long_messages::install(&ix));
    feature("reactions", || reactions::install(&ix));
    feature("toolbar", || toolbar::install(&image, &ix));
    feature("badges", || badges::install(&image, &ix));
