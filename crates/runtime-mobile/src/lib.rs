@@ -287,6 +287,7 @@ impl Platform for Mobile {
          | Tweak::ExpandProfileRoles
          | Tweak::StayAfterForward
          | Tweak::NoF1
+         | Tweak::SuperReactions
          | Tweak::QuickReactions(_)
          | Tweak::SoundVolume(_)
          | Tweak::SpotifyKeepPlayingInVoice

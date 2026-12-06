@@ -137,6 +137,8 @@ pub enum Tweak {
    NoF1,
    /// Pressing a mention of a user Discord has not loaded fetches their profile.
    OpenUnloadedUsers,
+   /// Every reaction added goes out as a super reaction.
+   SuperReactions,
    NoHaptics,
    SpotifyKeepPlayingInVoice,
    SpotifyKeepActivityWhenIdle,
@@ -176,6 +178,7 @@ impl FromStr for Tweak {
          "stay-after-forward" => Self::StayAfterForward,
          "no-f1" => Self::NoF1,
          "open-unloaded-users" => Self::OpenUnloadedUsers,
+         "super-reactions" => Self::SuperReactions,
          "no-haptics" => Self::NoHaptics,
          "spotify-keep-playing-in-voice" => Self::SpotifyKeepPlayingInVoice,
          "spotify-keep-activity-when-idle" => Self::SpotifyKeepActivityWhenIdle,

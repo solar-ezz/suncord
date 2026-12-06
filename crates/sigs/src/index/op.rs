@@ -269,11 +269,13 @@ impl Op {
    /// This op with accesses through `from` made through `to` instead, `by`
    /// bytes further on.
    #[cfg(desktop_locators)]
-   const fn rebased(mut self, from: Reg, to: Reg, by: isize) -> Self {
+   pub(crate) const fn rebased(mut self, from: Reg, to: Reg, by: isize) -> Self {
       if let Self::Offset { base, offset, .. }
       | Self::Load { base, offset, .. }
       | Self::LoadIndexed { base, offset, .. }
       | Self::Store { base, offset, .. }
+      | Self::LoadPair { base, offset, .. }
+      | Self::StorePair { base, offset, .. }
       | Self::CmpMem { base, offset, .. }
       | Self::TestMem { base, offset, .. }
       | Self::Atomic { base, offset } = &mut self
