@@ -30,6 +30,7 @@ use crate::{
       Value,
       flow::{
          self,
+         Regs,
          Val,
       },
       op,
@@ -639,59 +640,24 @@ fn response_layout(ix: &Index<'_>, steps: Vec<Step>) -> Found<ResponseLayout> {
    };
    let steps = seeded_steps(ix, steps, &[(slot, 0)]);
    let regs = regs_of(ix, &steps);
-   let mut writes = Vec::<(isize, usize, Val)>::new();
-   for copy in copies(ix, &steps, &regs) {
-      if let Some(to) = arg_offset(copy.dest) {
-         writes.push((to, copy.len, Val::Unknown));
+   let spills = result_spills(ix, &steps, &regs);
+   let result_offset = |value: Val| {
+      match value {
+         Val::Spilled { slot, bias } => spills.get(&slot).map(|&at| at + bias),
+         _ => arg_offset(value),
       }
-   }
-   for (at, step) in steps.iter().enumerate() {
-      let into = |base: Reg| arg_offset(regs[at][usize::from(base)]);
-      let value = |reg: Reg| regs[at][usize::from(reg)];
-      match step.op {
-         Op::Store {
-            value: written,
-            base,
-            offset,
-            size,
-         } => {
-            let Some(to) = into(base) else {
-               continue;
-            };
-            let written = match written {
-               Value::Reg(reg) => value(reg),
-               Value::Imm(imm) => Val::Imm(imm),
-            };
-            writes.push((to + offset, usize::from(size), written));
-         },
-         Op::StorePair {
-            values,
-            base,
-            offset,
-            size,
-         } => {
-            let Some(to) = into(base) else {
-               continue;
-            };
-            for (word, reg) in [0, isize::from(size)].into_iter().zip(values) {
-               writes.push((to + offset + word, usize::from(size), value(reg)));
-            }
-         },
-         _ => {
-            if let Some(moved) = vector_move(ix.image, step)
-               && !moved.load
-               && let Some(to) = into(moved.base)
-            {
-               writes.push((to + moved.offset, moved.len, Val::Unknown));
-            }
-         },
-      }
-   }
+   };
+   let writes = writes_into(ix, &steps, &regs, result_offset);
    let size = writes
       .iter()
       .filter_map(|&(at, len, _)| usize::try_from(at).ok().map(|at| at + len))
       .max()
       .unwrap_or(0);
+   // Every result stores at least its tag, so no store means the walk lost
+   // the slot, and guessing a layout would hand Discord a short result.
+   if size == 0 {
+      return Err("poll stores nothing through its result slot".to_owned());
+   }
    if size <= BUFFERED_RESULT_SIZE {
       return Ok(ResponseLayout::Buffered);
    }
@@ -723,6 +689,98 @@ fn response_layout(ix: &Index<'_>, steps: Vec<Step>) -> Found<ResponseLayout> {
          ))
       },
    }
+}
+
+/// Every store, vector store and constant-length copy whose base `to`
+/// places, as `(offset, length, value written)`.
+fn writes_into(
+   ix: &Index<'_>,
+   steps: &[Step],
+   regs: &[Regs],
+   to: impl Fn(Val) -> Option<isize>,
+) -> Vec<(isize, usize, Val)> {
+   let mut writes = Vec::new();
+   for copy in copies(ix, steps, regs) {
+      if let Some(at) = to(copy.dest) {
+         writes.push((at, copy.len, Val::Unknown));
+      }
+   }
+   for (at, step) in steps.iter().enumerate() {
+      let into = |base: Reg| to(regs[at][usize::from(base)]);
+      let value = |reg: Reg| regs[at][usize::from(reg)];
+      match step.op {
+         Op::Store {
+            value: written,
+            base,
+            offset,
+            size,
+         } => {
+            let Some(base) = into(base) else {
+               continue;
+            };
+            let written = match written {
+               Value::Reg(reg) => value(reg),
+               Value::Imm(imm) => Val::Imm(imm),
+            };
+            writes.push((base + offset, usize::from(size), written));
+         },
+         Op::StorePair {
+            values,
+            base,
+            offset,
+            size,
+         } => {
+            let Some(base) = into(base) else {
+               continue;
+            };
+            for (word, reg) in [0, isize::from(size)].into_iter().zip(values) {
+               writes.push((base + offset + word, usize::from(size), value(reg)));
+            }
+         },
+         _ => {
+            if let Some(moved) = vector_move(ix.image, step)
+               && !moved.load
+               && let Some(base) = into(moved.base)
+            {
+               writes.push((base + moved.offset, moved.len, Val::Unknown));
+            }
+         },
+      }
+   }
+   writes
+}
+
+/// The frame slots holding `poll`'s result slot, by the offset into the
+/// result each points at.
+///
+/// x86 macOS's `poll` spills the result slot to its frame on entry and
+/// reloads it before it stores the response, so a reload of a slot that held
+/// nothing else addresses the result too. A slot any other write reaches is
+/// left out.
+fn result_spills(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> HashMap<isize, isize> {
+   let frame = |value: Val| {
+      match value {
+         Val::Stack(at) if arg_offset(value).is_none() => Some(at),
+         _ => None,
+      }
+   };
+   let writes = writes_into(ix, steps, regs, frame);
+   let mut held = HashMap::<isize, isize>::new();
+   for &(to, len, value) in &writes {
+      if len == 8
+         && let Some(into) = arg_offset(value)
+      {
+         held.entry(to).or_insert(into);
+      }
+   }
+   held.retain(|&slot, &mut into| {
+      writes.iter().all(|&(to, len, value)| {
+         let overlaps =
+            to < slot + 8 && isize::try_from(len).ok().is_none_or(|len| slot < to + len);
+         !overlaps || to == slot && len == 8 && arg_offset(value) == Some(into)
+      })
+   });
+   held
 }
 
 /// Whether `vtable` reads as a `dyn Stream`'s: `[drop, size, align,
