@@ -24,6 +24,7 @@ enum Known {
    Profile,
    Badges,
    Relationships,
+   Reaction,
 }
 
 impl Known {
@@ -38,6 +39,7 @@ impl Known {
          Self::Profile => "profile",
          Self::Badges => "badges",
          Self::Relationships => "relationships",
+         Self::Reaction => "reaction",
       }
    }
 }
@@ -56,6 +58,7 @@ impl FromStr for Known {
          Self::Profile,
          Self::Badges,
          Self::Relationships,
+         Self::Reaction,
       ]
       .into_iter()
       .find(|known| known.name() == name)
@@ -88,6 +91,12 @@ impl Parts {
          },
          ["channels", channel, "messages", message] => {
             (Known::Message, Self {
+               message: id(message),
+               ..Self::channel(id(channel))
+            })
+         },
+         ["channels", channel, "messages", message, "reactions", _, "@me"] => {
+            (Known::Reaction, Self {
                message: id(message),
                ..Self::channel(id(channel))
             })
@@ -189,6 +198,7 @@ pub fn filter(method: Option<&str>, endpoint: &Endpoint) -> Option<RequestFilter
             Known::Profile => ("/users/", Some("/profile")),
             Known::Badges => ("/users/", Some("/badges")),
             Known::Relationships => ("/users/@me/relationships", None),
+            Known::Reaction => ("/channels/", Some("/@me")),
          };
          (prefix, suffix, Some(known))
       },

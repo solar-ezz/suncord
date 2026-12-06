@@ -1,6 +1,7 @@
 [workspace]
 members  = [
   "always-expand-roles",
+  "always-super",
   "anonymise-file-names",
   "bigger-stream-preview",
   "block-keywords",

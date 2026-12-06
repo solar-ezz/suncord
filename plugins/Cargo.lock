@@ -16,6 +16,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "always-super"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "anonymise-file-names"
 version = "1.2.0"
 dependencies = [

@@ -167,6 +167,8 @@ names! {
       Badges = "badges",
       /// `/users/@me/relationships`
       Relationships = "relationships",
+      /// `/channels/{channel}/messages/{message}/reactions/{emoji}/@me`
+      Reaction = "reaction",
    }
 }
 
