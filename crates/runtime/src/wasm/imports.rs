@@ -14,6 +14,7 @@ use std::{
    sync::{
       Arc,
       Condvar,
+      LazyLock,
       Mutex,
       PoisonError,
       Weak,
@@ -136,6 +137,21 @@ pub(crate) fn next_id() -> u64 {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The URLs in Discord's replies to plugins' own GETs, which vouch for a
+/// rewrite handing them back, like a message fetched to fill a page.
+static SEEN: LazyLock<Mutex<crate::js::SeenUrls>> = LazyLock::new(Mutex::default);
+
+fn seen(url: &str) -> bool {
+   lock(&SEEN).contains(url)
+}
+
+fn remember(links: &Links) {
+   let mut seen = lock(&SEEN);
+   for url in links.urls() {
+      seen.insert(url);
+   }
 }
 
 fn snowflake(json: Option<&Json>) -> Option<u64> {
@@ -748,7 +764,7 @@ impl Vouched {
       }
       let vouched = self.0.get_or_insert_with(before);
       let proposed = Links::scan(after);
-      let host = permissions.added(vouched, &proposed, |_| false);
+      let host = permissions.added(vouched, &proposed, seen);
       if host.is_none() {
          self.0 = Some(proposed);
       }
@@ -1200,9 +1216,15 @@ async fn api(
    })
    .await
    .ok_or(discord::RequestError::Network)??;
+   let body = String::from_utf8_lossy(&sent.body).into_owned();
+   // Not an error reply, which quotes back whatever the plugin sent, and not a
+   // write's.
+   if method == "GET" && (200..300).contains(&sent.status) {
+      remember(&Links::scan(&body));
+   }
    Ok(discord::Response {
       status: u16::try_from(sent.status).unwrap_or(0),
-      body:   String::from_utf8_lossy(&sent.body).into_owned(),
+      body,
    })
 }
 
@@ -2419,10 +2441,12 @@ mod tests {
       Draft,
       Json,
       Lease,
+      Links,
       PanelButtonId,
       Permissions,
       Vouched,
       button_ids,
+      remember,
       written,
    };
 
@@ -2488,6 +2512,34 @@ mod tests {
          vouched
             .gateway_added(&permissions, before, r#""https://kept.example""#)
             .is_none()
+      );
+   }
+
+   #[test]
+   fn urls_a_plugin_fetched_from_discord_vouch_for_its_rewrite() {
+      let before = r#"[{"content":"https://discord.com/old"}]"#;
+      let after = r#"[{"content":"https://refill.example/page"}]"#;
+      let permissions = Permissions::Declared(std::collections::BTreeSet::new());
+      let mut vouched = Vouched::default();
+      assert!(
+         vouched.gateway_added(&permissions, before, after).is_some(),
+         "a host nothing from Discord carried is refused"
+      );
+      remember(&Links::scan(
+         r#"[{"content":"https://refill.example/page"}]"#,
+      ));
+      let mut vouched = Vouched::default();
+      assert!(vouched.gateway_added(&permissions, before, after).is_none());
+      let mut vouched = Vouched::default();
+      assert!(
+         vouched
+            .gateway_added(
+               &permissions,
+               before,
+               r#"[{"content":"https://refill.example/other"}]"#
+            )
+            .is_some(),
+         "only the exact URL Discord sent is vouched for"
       );
    }
 

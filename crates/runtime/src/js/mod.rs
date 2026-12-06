@@ -138,21 +138,21 @@ const SEEN_URLS: usize = 32_768;
 /// Discord sent. Kept by keyed hash in two generations of [`SEEN_URLS`], so a
 /// flood ages old URLs out without locking new ones out.
 #[derive(Default)]
-struct SeenUrls {
+pub(crate) struct SeenUrls {
    keys:     RandomState,
    current:  HashSet<u64>,
    previous: HashSet<u64>,
 }
 
 impl SeenUrls {
-   fn insert(&mut self, url: &str) {
+   pub(crate) fn insert(&mut self, url: &str) {
       if self.current.len() >= SEEN_URLS {
          self.previous = std::mem::take(&mut self.current);
       }
       self.current.insert(self.keys.hash_one(url));
    }
 
-   fn contains(&self, url: &str) -> bool {
+   pub(crate) fn contains(&self, url: &str) -> bool {
       let key = self.keys.hash_one(url);
       self.current.contains(&key) || self.previous.contains(&key)
    }
