@@ -412,12 +412,12 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
       (settings::Kind::Secret(_), Some(Chosen::Text(text))) => Control::Secret(text.clone()),
       (settings::Kind::Secret(default), _) => Control::Secret(default.clone()),
       (settings::Kind::Select(select), chosen) => {
+         let offered = |value: &str| select.options.iter().any(|option| option.value == value);
          let chosen = match chosen {
-            Some(Chosen::Text(value))
-               if select.options.iter().any(|option| option.value == *value) =>
-            {
-               value.clone()
-            },
+            Some(Chosen::Text(value)) if offered(value) => value.clone(),
+            // A number box turned into a select keeps a saved number its
+            // options offer.
+            Some(Chosen::Number(number)) if offered(&number.to_string()) => number.to_string(),
             _ => select.default.clone(),
          };
          Control::Select {
@@ -2423,8 +2423,46 @@ mod tests {
       Permissions,
       Vouched,
       button_ids,
+      setting_of,
+      settings,
       written,
    };
+   use crate::{
+      Chosen,
+      Control,
+   };
+
+   #[test]
+   fn a_select_keeps_a_saved_number_it_offers() {
+      let spec = settings::Spec {
+         key:         "volume".to_owned(),
+         title:       "Volume".to_owned(),
+         description: None,
+         kind:        settings::Kind::Select(settings::Select {
+            options: ["0", "5", "10"]
+               .map(|value| {
+                  settings::Choice {
+                     value: value.to_owned(),
+                     label: format!("{value}%"),
+                  }
+               })
+               .to_vec(),
+            default: "5".to_owned(),
+         }),
+      };
+      let chosen = |saved: Chosen| {
+         match setting_of(&spec, Some(&saved)).control {
+            Control::Select { chosen, .. } => chosen,
+            _ => unreachable!("a select spec draws a select"),
+         }
+      };
+      assert_eq!(chosen(Chosen::Number(10.0)), "10");
+      assert_eq!(chosen(Chosen::Number(0.0)), "0");
+      assert_eq!(chosen(Chosen::Number(7.0)), "5", "not an option");
+      assert_eq!(chosen(Chosen::Number(10.5)), "5", "not an option");
+      assert_eq!(chosen(Chosen::Text("10".to_owned())), "10");
+      assert_eq!(chosen(Chosen::Text("7".to_owned())), "5", "not an option");
+   }
 
    #[test]
    fn a_response_writer_never_edits_the_tree_an_observer_reads() {

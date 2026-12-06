@@ -19,7 +19,7 @@ use sunbird::plugin::{
    },
 };
 
-/// Kept from the number box, so a volume set there still applies.
+/// Kept from the number box, so a volume saved there still applies.
 const VOLUME: &str = "volume";
 
 thread_local! {
@@ -54,23 +54,11 @@ fn define() {
    }]);
 }
 
-/// The dropdown saves text, and the number box before it saved a number.
 fn volume() -> u8 {
-   let volume = match settings::get(VOLUME) {
-      Value::Number(number) => number,
-      Value::Text(text) => text.trim().parse().unwrap_or(50.0),
-      _ => 50.0,
-   };
-   if volume.is_nan() {
-      return 50;
+   match settings::get(VOLUME) {
+      Value::Text(text) => text.parse::<u8>().map_or(50, |percent| percent.min(100)),
+      _ => 50,
    }
-   #[expect(
-      clippy::cast_possible_truncation,
-      clippy::cast_sign_loss,
-      reason = "clamped to 0..=100 first"
-   )]
-   let percent = volume.round().clamp(0.0, 100.0) as u8;
-   percent
 }
 
 fn apply() {
