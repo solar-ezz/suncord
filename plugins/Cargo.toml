@@ -30,6 +30,7 @@ members  = [
   "no-f1",
   "no-haptics",
   "no-pending-count",
+  "no-telemetry",
   "no-profile-themes",
   "no-reply-mention",
   "permissions-viewer",
