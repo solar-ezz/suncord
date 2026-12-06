@@ -31,6 +31,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/regex.pattern": crate::wasm::regex::Pattern,
       "sunbird:plugin/tweaks.held": crate::wasm::imports::Held,
       "sunbird:plugin/ui.action": crate::wasm::actions::Action,
+      "sunbird:plugin/ui.completions": crate::wasm::completions::Completions,
       "sunbird:plugin/ui.decorator": crate::wasm::decorations::Decorator,
       "sunbird:plugin/ui.gif-action": crate::wasm::actions::GifAction,
       "sunbird:plugin/ui.mounted": crate::wasm::imports::Mounted,

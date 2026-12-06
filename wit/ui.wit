@@ -205,6 +205,17 @@ interface ui {
    /// Dropping it takes the row down.
    resource gif-action;
 
+   /// A row in the message box's `:` autocomplete.
+   record completion {
+      /// What the text after `:` matches by prefix, like `jolly`.
+      name: string,
+      /// What picking it puts in the message box, like `:jolly:`.
+      insert: string,
+   }
+
+   /// Dropping it takes the rows down.
+   resource completions;
+
    /// A bar filled to `value` (0 to 1) in the theme's accent color, with `start` and `end` under
    /// its ends, like a song's elapsed and total time.
    record panel-progress {
@@ -265,6 +276,8 @@ interface ui {
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
+   /// Rows in the message box's `:` autocomplete, matched by name. Desktop only.
+   add-completions: func(rows: list<completion>) -> result<completions, ui-error>;
    add-profile-tab: func(tag: u32, title: string, priority: s32) -> result<profile-tab, ui-error>;
    /// A section headed `title` on phone profiles, drawn through `ui-handler.render` per user id.
    /// Desktop draws none.

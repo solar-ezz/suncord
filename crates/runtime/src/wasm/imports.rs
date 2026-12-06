@@ -2317,6 +2317,13 @@ impl ui::Host for Guest {
       self.add_gif_action(tag, row)
    }
 
+   fn add_completions(
+      &mut self,
+      rows: Vec<ui::Completion>,
+   ) -> Result<Resource<crate::wasm::completions::Completions>, ui::UiError> {
+      self.add_completions(rows)
+   }
+
    fn current_place(&mut self) -> Place {
       place_here()
    }

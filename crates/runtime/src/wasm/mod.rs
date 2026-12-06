@@ -14,6 +14,7 @@
 
 pub mod actions;
 pub mod appearance;
+pub mod completions;
 mod bindings;
 pub mod decorations;
 pub mod endpoint;

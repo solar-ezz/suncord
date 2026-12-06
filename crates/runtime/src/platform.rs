@@ -463,6 +463,23 @@ pub struct PickedGif {
    pub height: u32,
 }
 
+/// A row in the message box's `:` autocomplete.
+#[derive(Clone, Debug)]
+pub struct Completion {
+   /// What the text after `:` matches by prefix, like `jolly`.
+   pub name:   String,
+   /// What picking it puts in the message box, like `:jolly:`.
+   pub insert: String,
+}
+
+/// A wasm plugin's rows in the message box's `:` autocomplete.
+#[derive(Clone, Debug)]
+pub struct WasmCompletions {
+   pub id:     u64,
+   pub plugin: String,
+   pub rows:   Vec<Completion>,
+}
+
 /// Why a theme or font change did not happen.
 #[derive(Clone, Debug)]
 pub enum LookError {
@@ -815,6 +832,13 @@ pub trait Platform: Sync {
    }
 
    fn gif_action_removed(&self, _action: &WasmGifAction) {}
+
+   /// Adds `completions` to the message box's `:` autocomplete.
+   fn completions_added(&self, _completions: &WasmCompletions) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn completions_removed(&self, _completions: &WasmCompletions) {}
 
    fn decorator_added(&self, _decorator: &WasmDecorator) {}
 
