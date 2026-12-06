@@ -2,6 +2,8 @@
 //! every binary of its [`Family`], whatever the ISA.
 
 #[cfg(desktop_locators)]
+pub mod autocomplete;
+#[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
 pub mod build_expiry;
@@ -1280,6 +1282,19 @@ pub const LOCATORS: &[Locator] = &[
          }
          let found = gif_menu::gif_item(ix)?;
          hookable(ix, found.clone)?;
+         Ok(format!("{found:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "autocomplete",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("x86-64 only".to_owned());
+         }
+         let found = autocomplete::autocomplete(ix)?;
+         hookable(ix, found.build)?;
          Ok(format!("{found:x?}"))
       },
    },

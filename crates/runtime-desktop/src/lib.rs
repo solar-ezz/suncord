@@ -13,6 +13,7 @@ mod call_idle;
 mod channels;
 mod client_commands;
 mod commands;
+mod completions;
 mod composer;
 mod config;
 mod context_menu;
@@ -121,6 +122,7 @@ use phoenix_runtime::{
    Tweak,
    UiRefusal,
    WasmAction,
+   WasmCompletions,
    WasmDecorator,
    WasmGifAction,
    WasmTab,
@@ -377,6 +379,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    critical("modal", modal);
    feature("context_menu", || context_menu::install(&image, &ix));
    feature("gif_menu", || gif_menu::install(&image, &ix));
+   feature("completions", || completions::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
    feature("client_commands", || client_commands::install(&image, &ix));
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
@@ -1424,6 +1427,18 @@ impl Platform for Desktop {
 
    fn gif_action_removed(&self, action: &WasmGifAction) {
       gif_menu::removed(action.id);
+   }
+
+   fn completions_added(&self, rows: &WasmCompletions) -> Result<(), UiRefusal> {
+      if completions::added(rows) {
+         Ok(())
+      } else {
+         Err(UiRefusal::NotFoundInThisBuild)
+      }
+   }
+
+   fn completions_removed(&self, rows: &WasmCompletions) {
+      completions::removed(rows.id);
    }
 
    fn decorator_added(&self, decorator: &WasmDecorator) {

@@ -40,6 +40,10 @@ use phoenix_sigs::{
    },
    locate::{
       self,
+      autocomplete::{
+         self,
+         Autocomplete,
+      },
       build_expiry::{
          self,
          BuildExpiry,
@@ -306,6 +310,8 @@ pub static GIF_MENU: Locator<GifMenu> =
    Locator::new("gif_menu::gif_menu", |ix| gif_menu::gif_menu(ix));
 pub static GIF_ITEM: Locator<GifItem> =
    Locator::new("gif_menu::gif_item", |ix| gif_menu::gif_item(ix));
+pub static AUTOCOMPLETE: Locator<Autocomplete> =
+   Locator::new("autocomplete::autocomplete", |ix| autocomplete::autocomplete(ix));
 pub static PENDING_COUNTS: Locator<PendingCounts> =
    Locator::new("counts::pending_counts", |ix| counts::pending_counts(ix));
 pub static SELECTABLE: Locator<Selectable> =
@@ -376,6 +382,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &GIF_MENU,
       #[cfg(x86_desktop)]
       &GIF_ITEM,
+      #[cfg(x86_desktop)]
+      &AUTOCOMPLETE,
       &PENDING_COUNTS,
       &SELECTABLE,
       &RAIL_ITEM,
