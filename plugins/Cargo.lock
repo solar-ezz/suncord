@@ -104,6 +104,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fake-profile-themes"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "fakenitro"
 version = "0.7.0"
 dependencies = [

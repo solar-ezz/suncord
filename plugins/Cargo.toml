@@ -11,6 +11,7 @@ members  = [
   "desktop-themes",
   "disable-call-idle",
   "example",
+  "fake-profile-themes",
   "fakenitro",
   "favorite-anything",
   "fix-embeds",
