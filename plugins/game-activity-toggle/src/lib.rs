@@ -43,7 +43,10 @@ enum Hook {
 }
 
 thread_local! {
-   static SHOWN: Cell<bool> = const { Cell::new(true) };
+   /// None until Discord's value is read, and while a write is in flight.
+   static SHOWN: Cell<Option<bool>> = const { Cell::new(None) };
+   /// Bumped by each write, so a read that started before one is dropped.
+   static WRITES: Cell<u32> = const { Cell::new(0) };
    static STATE: RefCell<Option<(Node, Mounted, Vec<Subscription>)>> = const { RefCell::new(None) };
 }
 
@@ -67,16 +70,21 @@ fn button(shown: bool) -> Component {
 
 /// Redraws from Discord's own copy of the setting.
 async fn refresh() {
+   let writes = WRITES.get();
    let Ok(settings) = command("get_settings".to_owned(), "{}".to_owned()).await else {
       return;
    };
+   // Commands run off-thread and can finish out of order.
+   if WRITES.get() != writes {
+      return;
+   }
    let Some(shown) = Value::parse(&settings)
       .and_then(|settings| settings.get("show_current_game"))
       .and_then(|shown| shown.boolean())
    else {
       return;
    };
-   SHOWN.set(shown);
+   SHOWN.set(Some(shown));
    STATE.with_borrow(|state| {
       if let Some((node, ..)) = state {
          let _ = node.update(&button(shown));
@@ -121,10 +129,18 @@ impl Plugin for GameActivityToggle {
       if !matches!(event, ui_handler::Event::Press) {
          return;
       }
-      let args = format!(r#"{{"key":"status.show_current_game","value":{}}}"#, !SHOWN.get());
+      // Unknown until the first read, and taken until this write is reread.
+      let Some(shown) = SHOWN.take() else {
+         return;
+      };
+      WRITES.set(WRITES.get().wrapping_add(1));
+      let args = format!(r#"{{"key":"status.show_current_game","value":{}}}"#, !shown);
       match command("set_setting".to_owned(), args).await {
          Ok(_) => refresh().await,
-         Err(err) => toast(&format!("Could not change game activity ({err})")),
+         Err(err) => {
+            SHOWN.set(Some(shown));
+            toast(&format!("Could not change game activity ({err})"));
+         },
       }
    }
 }
