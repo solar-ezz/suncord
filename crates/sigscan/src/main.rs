@@ -55,6 +55,7 @@ use phoenix_sigs::{
       LOCATORS,
    },
    registry::GatewayRegistry,
+   voice_gateway::DesktopVoiceGateway,
 };
 
 const USAGE: &str = "usage: sigscan <library.so | Discord.exe | Discord | PhoenixFatClient | \
@@ -307,6 +308,16 @@ fn check(
                   at(gw.start_send_fn),
                   gw.start_send_slots.len(),
                   gw.ok_tag
+               )
+            }),
+         );
+         report(
+            "voice gateway",
+            DesktopVoiceGateway::locate(image).map(|vg| {
+               format!(
+                  "send {}, recv {}",
+                  at(vg.send_fn),
+                  at(vg.recv_fn),
                )
             }),
          );

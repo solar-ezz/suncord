@@ -15,6 +15,8 @@ pub mod layout;
 pub mod ios;
 pub mod locate;
 pub mod registry;
+#[cfg(desktop_locators)]
+pub mod voice_gateway;
 
 /// What a locator found, or why this build does not match it.
 pub type Found<T> = Result<T, String>;

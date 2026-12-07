@@ -16,6 +16,7 @@ use rquickjs::{
 use crate::{
    Error,
    gateway,
+   voice_gateway::{self, Direction},
    js::{
       Before,
       Engine,
@@ -105,6 +106,31 @@ impl Engine {
    }
 
    #[must_use]
+   pub fn intercept_voice_gateway(
+      &self,
+      matched: &[u64],
+      direction: Direction,
+      op: u32,
+      frame_json: &str,
+   ) -> gateway::SendAction {
+      self.with(|ctx| {
+         let Some(registry) = ctx.userdata::<Registry<'_>>() else {
+            return gateway::SendAction::Pass;
+         };
+         let hooks = match direction {
+            Direction::Send => collect_hooks(&registry.voice_send_hooks.borrow(), matched),
+            Direction::Receive => collect_hooks(&registry.voice_recv_hooks.borrow(), matched),
+         };
+         drop(registry);
+         let label = match direction {
+            Direction::Send => "voiceGateway.onSend",
+            Direction::Receive => "voiceGateway.onReceive",
+         };
+         intercept_frame_d(&ctx, &hooks, label, op, frame_json)
+      })
+   }
+
+   #[must_use]
    pub fn intercept_gateway_send(
       &self,
       matched: &[u64],
@@ -115,77 +141,91 @@ impl Engine {
          let Some(registry) = ctx.userdata::<Registry<'_>>() else {
             return gateway::SendAction::Pass;
          };
-         let hooks = {
-            let map = registry.gateway_send_hooks.borrow();
-            matched
-               .iter()
-               .filter_map(|id| {
-                  let (plugin, function) = map.get(id)?;
-                  Some((plugin.clone(), function.clone()))
-               })
-               .collect::<Vec<_>>()
-         };
+         let hooks = collect_hooks(&registry.gateway_send_hooks.borrow(), matched);
          drop(registry);
-         if hooks.is_empty() {
-            return gateway::SendAction::Pass;
-         }
-         let Ok(frame_val) = ctx.json_parse(frame_json).catch(&ctx) else {
-            return gateway::SendAction::Pass;
-         };
-         let Some(frame) = frame_val.as_object() else {
-            return gateway::SendAction::Pass;
-         };
-         let mut payload: Value<'_> = frame
-            .get("d")
-            .unwrap_or_else(|_| Value::new_null(ctx.clone()));
-         let before_d = ctx
-            .json_stringify(payload.clone())
-            .ok()
-            .flatten()
-            .and_then(|s| s.to_string().ok());
-         let mut replaced = false;
-         for (plugin, function) in hooks {
-            restart_budget(&ctx);
-            match function.call::<_, Value<'_>>((payload.clone(),)).catch(&ctx) {
-               Ok(result) if result.as_bool() == Some(false) => {
-                  return gateway::SendAction::Drop;
-               },
-               Ok(result) if result.is_undefined() => {},
-               Ok(result) => {
-                  payload = result;
-                  replaced = true;
-               },
-               Err(err) => log::error!("[{plugin}] gateway.onSend({op}): {err}"),
-            }
-         }
-         let after_d = ctx
-            .json_stringify(payload.clone())
-            .ok()
-            .flatten()
-            .and_then(|s| s.to_string().ok());
-         if replaced && after_d.is_none() {
-            log::error!("gateway.onSend({op}): hook returned no JSON value");
-            return gateway::SendAction::Pass;
-         }
-         if !replaced && before_d == after_d {
-            return gateway::SendAction::Pass;
-         }
-         if frame.set("d", payload).is_err() {
-            return gateway::SendAction::Pass;
-         }
-         ctx.json_stringify(frame_val)
-            .ok()
-            .flatten()
-            .and_then(|s| s.to_string().ok())
-            .map_or_else(
-               || {
-                  log::error!("gateway.onSend({op}): hook returned no JSON value");
-                  gateway::SendAction::Pass
-               },
-               gateway::SendAction::Replace,
-            )
+         intercept_frame_d(&ctx, &hooks, "gateway.onSend", op, frame_json)
       })
    }
+}
+
+fn collect_hooks<'js>(
+   map: &std::collections::HashMap<u64, (String, Function<'js>)>,
+   matched: &[u64],
+) -> Vec<(String, Function<'js>)> {
+   matched
+      .iter()
+      .filter_map(|id| {
+         let (plugin, function) = map.get(id)?;
+         Some((plugin.clone(), function.clone()))
+      })
+      .collect()
+}
+
+fn intercept_frame_d<'js>(
+   ctx: &Ctx<'js>,
+   hooks: &[(String, Function<'js>)],
+   label: &str,
+   op: u32,
+   frame_json: &str,
+) -> gateway::SendAction {
+   if hooks.is_empty() {
+      return gateway::SendAction::Pass;
+   }
+   let Ok(frame_val) = ctx.json_parse(frame_json).catch(ctx) else {
+      return gateway::SendAction::Pass;
+   };
+   let Some(frame) = frame_val.as_object() else {
+      return gateway::SendAction::Pass;
+   };
+   let mut payload: Value<'_> = frame
+      .get("d")
+      .unwrap_or_else(|_| Value::new_null(ctx.clone()));
+   let before_d = ctx
+      .json_stringify(payload.clone())
+      .ok()
+      .flatten()
+      .and_then(|s| s.to_string().ok());
+   let mut replaced = false;
+   for (plugin, function) in hooks {
+      restart_budget(ctx);
+      match function.call::<_, Value<'_>>((payload.clone(),)).catch(ctx) {
+         Ok(result) if result.as_bool() == Some(false) => {
+            return gateway::SendAction::Drop;
+         },
+         Ok(result) if result.is_undefined() => {},
+         Ok(result) => {
+            payload = result;
+            replaced = true;
+         },
+         Err(err) => log::error!("[{plugin}] {label}({op}): {err}"),
+      }
+   }
+   let after_d = ctx
+      .json_stringify(payload.clone())
+      .ok()
+      .flatten()
+      .and_then(|s| s.to_string().ok());
+   if replaced && after_d.is_none() {
+      log::error!("{label}({op}): hook returned no JSON value");
+      return gateway::SendAction::Pass;
+   }
+   if !replaced && before_d == after_d {
+      return gateway::SendAction::Pass;
+   }
+   if frame.set("d", payload).is_err() {
+      return gateway::SendAction::Pass;
+   }
+   ctx.json_stringify(frame_val)
+      .ok()
+      .flatten()
+      .and_then(|s| s.to_string().ok())
+      .map_or_else(
+         || {
+            log::error!("{label}({op}): hook returned no JSON value");
+            gateway::SendAction::Pass
+         },
+         gateway::SendAction::Replace,
+      )
 }
 
 /// Snapshot of one phase's callbacks, so a callback that registers a hook does
@@ -360,6 +400,21 @@ pub fn gateway_object<'js>(
       .call((gateway,))
 }
 
+fn parse_op(ctx: &Ctx<'_>, label: &str, op: f64) -> rquickjs::Result<u32> {
+   if !op.is_finite() || op.fract() != 0.0 || op < 0.0 || op > f64::from(u32::MAX) {
+      return Err(Exception::throw_type(
+         ctx,
+         &format!("{label} expects a non-negative integer opcode"),
+      ));
+   }
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "checked finite, integral, and within 0..=u32::MAX above"
+   )]
+   Ok(op as u32)
+}
+
 pub fn add_gateway_send_api<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -371,22 +426,7 @@ pub fn add_gateway_send_api<'js>(
    let on_send = Function::new(
       ctx.clone(),
       move |ctx: Ctx<'js>, op: f64, handler: Function<'js>| {
-         if !op.is_finite()
-            || op.fract() != 0.0
-            || op < 0.0
-            || op > f64::from(u32::MAX)
-         {
-            return Err(Exception::throw_type(
-               &ctx,
-               "gateway.onSend expects a non-negative integer opcode",
-            ));
-         }
-         #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "checked finite, integral, and within 0..=u32::MAX above"
-         )]
-         let op = op as u32;
+         let op = parse_op(&ctx, "gateway.onSend", op)?;
          if gateway::BLOCKED_SEND_OPS.contains(&op) {
             return Err(Exception::throw_type(
                &ctx,
@@ -425,6 +465,50 @@ pub fn add_gateway_send_api<'js>(
       .get::<_, Function>("defineProperty")?
       .call::<_, ()>((gateway_obj.clone(), "onSend", desc))?;
    Ok(())
+}
+
+pub fn voice_gateway_object<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   permissions: &Arc<Permissions>,
+) -> rquickjs::Result<Object<'js>> {
+   let obj = Object::new(ctx.clone())?;
+   let name = plugin.to_owned();
+   let granted = Arc::clone(permissions);
+   let on_send = Function::new(
+      ctx.clone(),
+      move |ctx: Ctx<'js>, op: f64, handler: Function<'js>| {
+         let op = parse_op(&ctx, "voiceGateway.onSend", op)?;
+         if voice_gateway::BLOCKED_SEND_OPS.contains(&op) {
+            return Err(Exception::throw_type(
+               &ctx,
+               "Identify (0) and Resume (7) carry credentials and cannot be hooked",
+            ));
+         }
+         if !granted.allows(Permission::Hooks) {
+            return Err(Exception::throw_type(
+               &ctx,
+               "add hooks to the plugin's // @permissions line",
+            ));
+         }
+         let id = voice_gateway::register_hook(&name, Direction::Send, op);
+         ctx.userdata::<Registry<'js>>()
+            .ok_or_else(|| Exception::throw_internal(&ctx, "no registry"))?
+            .voice_send_hooks
+            .borrow_mut()
+            .insert(id, (name.clone(), handler));
+         Function::new(ctx, move |ctx: Ctx<'js>| {
+            voice_gateway::unregister_hook(id);
+            if let Some(registry) = ctx.userdata::<Registry<'js>>() {
+               registry.voice_send_hooks.borrow_mut().remove(&id);
+            }
+            Ok::<_, rquickjs::Error>(())
+         })
+      },
+   )?;
+   obj.set("onSend", on_send)?;
+   let object_ctor = ctx.globals().get::<_, Object>("Object")?;
+   object_ctor.get::<_, Function>("freeze")?.call((obj,))
 }
 
 #[cfg(test)]
@@ -518,6 +602,57 @@ mod tests {
 
       for plugin in ["a", "b", "obs", "bad", "dropper", "rem", "t"] {
          gateway::forget_send_hooks(plugin);
+      }
+   }
+
+   #[test]
+   fn voice_gateway_rewrites_drops_and_cleans_up() {
+      let _guard = TEST_LOCK
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+
+      let run_vg = |plugin: &str, code: &str| -> Result<bool, String> {
+         engine.with(|ctx| {
+            let run = || -> rquickjs::Result<bool> {
+               let vg = voice_gateway_object(&ctx, plugin, &Arc::new(Permissions::Console))?;
+               let wrapped = format!("(function (voiceGateway) {{\n{code}\n}})");
+               let val: Value<'_> = ctx.eval::<Function<'_>, _>(wrapped)?.call((vg,))?;
+               Ok(val.as_bool().unwrap_or(true))
+            };
+            run().catch(&ctx).map_err(|e| e.to_string())
+         })
+      };
+
+      assert!(run_vg("vt", "voiceGateway.onSend(0, () => {});").is_err());
+      assert!(run_vg("vt", "voiceGateway.onSend(7, () => {});").is_err());
+      assert!(run_vg("vt", "voiceGateway.onSend(-1, () => {});").is_err());
+      assert_eq!(
+         run_vg("vt", "return Object.isFrozen(voiceGateway);"),
+         Ok(true)
+      );
+
+      run_vg(
+         "va",
+         "voiceGateway.onSend(1, d => ({ ...d, codecs: d.codecs.reverse() }));",
+      )
+      .unwrap();
+
+      let send_frame = r#"{"op":1,"d":{"protocol":"webrtc","codecs":["H264","AV1"]}}"#;
+      let send_matched = voice_gateway::matching_hooks(Direction::Send, 1);
+      match engine.intercept_voice_gateway(&send_matched, Direction::Send, 1, send_frame) {
+         SendAction::Replace(out) => {
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["op"], 1);
+            assert_eq!(v["d"]["codecs"][0], "AV1");
+         },
+         other => panic!("expected Replace, got {other:?}"),
+      }
+
+      engine.unload("va");
+      assert!(voice_gateway::matching_hooks(Direction::Send, 1).is_empty());
+      for plugin in ["va", "vt"] {
+         voice_gateway::forget_hooks(plugin);
       }
    }
 }

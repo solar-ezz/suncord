@@ -46,6 +46,7 @@ pub mod debug;
 pub mod discord;
 pub mod fetch;
 pub mod gateway;
+pub mod voice_gateway;
 pub mod highlight;
 pub mod initial_plugins;
 pub mod installer;
