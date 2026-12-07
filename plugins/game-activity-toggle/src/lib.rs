@@ -13,10 +13,6 @@ use sunbird::plugin::{
       subscribe,
    },
    json::Value,
-   log::{
-      Level,
-      write,
-   },
    types::{
       Icon,
       Place,
@@ -36,105 +32,56 @@ use sunbird_sdk::{
    Slot,
 };
 
-const SETTING_KEY: &str = "status.show_current_game";
-
-const GAMEPAD: &str = concat!(
-   "M7 6h10a5 5 0 0 1 4.9 4l1 5.2a3 3 0 0 1-5.1 2.6L15.6 16H8.4l-2.2 1.8A3 3 0 0 1 1.1 ",
-   "15.2l1-5.2A5 5 0 0 1 7 6Z",
-   "M6 8.5h2V10h1.5v2H8v1.5H6V12H4.5v-2H6Z",
-   "M16 8.9a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z",
-   "M18.5 11.4a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z",
-);
+// Vencord's gameActivityToggle icon.
+const GAMEPAD: &str = "M3.06 20.4q-1.53 0-2.37-1.065T.06 16.74l1.26-9q.27-1.8 1.605-2.97T6.06 3.6h11.88q1.8 0 3.135 1.17t1.605 2.97l1.26 9q.21 1.53-.63 2.595T20.94 20.4q-.63 0-1.17-.225T18.78 19.5l-2.7-2.7H7.92l-2.7 2.7q-.45.45-.99.675t-1.17.225Zm14.94-7.2q.51 0 .855-.345T19.2 12q0-.51-.345-.855T18 10.8q-.51 0-.855.345T16.8 12q0 .51.345 .855T18 13.2Zm-2.4-3.6q.51 0 .855-.345T16.8 8.4q0-.51-.345-.855T15.6 7.2q-.51 0-.855.345T14.4 8.4q0 .51.345 .855T15.6 9.6ZM6.9 13.2h1.8v-2.1h2.1v-1.8h-2.1v-2.1h-1.8v2.1h-2.1v1.8h2.1v2.1Z";
+const SLASH: &str = r##"<mask id="gap"><rect fill="#fff" width="24" height="24"/><path d="M23.27 4.73 19.27 .73 -.27 20.27 3.73 24.27Z"/></mask><path d="M22.7 2.7a1 1 0 0 0-1.4-1.4l-20 20a1 1 0 1 0 1.4 1.4Z"/>"##;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    Press,
-   Ready,
-   SettingsUpdate,
-}
-
-fn draw_glyph(shown: bool) -> String {
-   let (open, line) = if shown {
-      ("<g>", "")
-   } else {
-      (
-         r##"<defs><mask id="cut"><rect width="24" height="24" fill="#fff"/><path d="M3 3 21 21" stroke="#000" stroke-width="5" stroke-linecap="round"/></mask></defs><g mask="url(#cut)">"##,
-         r##"<path d="M3 3 21 21" stroke="#000" stroke-width="2" stroke-linecap="round"/>"##,
-      )
-   };
-   format!(
-      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g>{open}<path fill="#000" fill-rule="evenodd" d="{GAMEPAD}"/></g>{line}</g></svg>"##
-   )
-}
-
-fn build_button(shown: bool) -> Component {
-   let label = if shown {
-      "Hide game activity"
-   } else {
-      "Show game activity"
-   };
-   Component::Button(Button {
-      label:    label.to_owned(),
-      icon:     Some(Icon::Svg(draw_glyph(shown))),
-      style:    ButtonStyle::Icon,
-      active:   false,
-      disabled: false,
-   })
-}
-
-struct Toggle {
-   node:     Node,
-   _mounted: Mounted,
+   Refresh,
 }
 
 thread_local! {
    static SHOWN: Cell<bool> = const { Cell::new(true) };
-   static IS_BUSY: Cell<bool> = const { Cell::new(false) };
-   static BUTTON: RefCell<Option<Toggle>> = const { RefCell::new(None) };
-   static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
+   static STATE: RefCell<Option<(Node, Mounted, Vec<Subscription>)>> = const { RefCell::new(None) };
 }
 
-fn show(shown: bool) {
-   SHOWN.set(shown);
-   BUTTON.with_borrow(|button| {
-      if let Some(button) = button {
-         let _ = button.node.update(&build_button(shown));
-      }
-   });
-}
-
-async fn refresh() {
-   let settings = match command("get_settings".to_owned(), "{}".to_owned()).await {
-      Ok(settings) => settings,
-      Err(err) => {
-         write(Level::Warn, &format!("reading settings: {err}"));
-         return;
-      },
+/// The gamepad, slashed and red (like Vencord's) while activity is hidden.
+fn button(shown: bool) -> Component {
+   let (label, style, slash, mask) = if shown {
+      ("Hide game activity", ButtonStyle::Icon, "", "")
+   } else {
+      ("Show game activity", ButtonStyle::Danger, SLASH, r#" mask="url(#gap)""#)
    };
-   match Value::parse(&settings)
+   Component::Button(Button {
+      label: label.to_owned(),
+      icon: Some(Icon::Svg(format!(
+         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{slash}<path{mask} d="{GAMEPAD}"/></svg>"#
+      ))),
+      style,
+      active: false,
+      disabled: false,
+   })
+}
+
+/// Redraws from Discord's own copy of the setting.
+async fn refresh() {
+   let Ok(settings) = command("get_settings".to_owned(), "{}".to_owned()).await else {
+      return;
+   };
+   let Some(shown) = Value::parse(&settings)
       .and_then(|settings| settings.get("show_current_game"))
       .and_then(|shown| shown.boolean())
-   {
-      Some(shown) => show(shown),
-      None => write(Level::Warn, "reading settings: no show_current_game"),
-   }
-}
-
-async fn toggle() {
-   if IS_BUSY.replace(true) {
+   else {
       return;
-   }
-   let wanted = !SHOWN.get();
-   show(wanted);
-   let args = format!(r#"{{"key":"{SETTING_KEY}","value":{wanted}}}"#);
-   match command("set_setting".to_owned(), args).await {
-      Ok(_) => refresh().await,
-      Err(err) => {
-         show(!wanted);
-         toast(&format!("Could not change game activity ({err})"));
-      },
-   }
-   IS_BUSY.set(false);
+   };
+   SHOWN.set(shown);
+   STATE.with_borrow(|state| {
+      if let Some((node, ..)) = state {
+         let _ = node.update(&button(shown));
+      }
+   });
 }
 
 struct GameActivityToggle;
@@ -149,45 +96,35 @@ struct GameActivityToggle;
 )]
 impl Plugin for GameActivityToggle {
    async fn init() -> Result<(), String> {
-      let node = Node::create(Hook::Press.into(), &build_button(SHOWN.get()))?;
+      let node = Node::create(Hook::Press.into(), &button(true))?;
       let mounted = mount(Slot::AccountActions.name(), &node)?;
-      BUTTON.set(Some(Toggle {
-         node,
-         _mounted: mounted,
-      }));
-
       let all = Filter {
          channel: None,
          guild:   None,
          author:  None,
       };
-      let mut hooks = Vec::new();
-      for (hook, event) in [
-         (Hook::Ready, Event::Ready.name()),
-         (Hook::SettingsUpdate, Event::UserSettingsProtoUpdate.name()),
-      ] {
-         match subscribe(hook.into(), event, all) {
-            Ok(subscription) => hooks.push(subscription),
-            Err(err) => write(Level::Warn, &format!("{event} is not tracked: {err:?}")),
-         }
-      }
-      HOOKS.set(hooks);
-
+      // Builds without USER_SETTINGS_PROTO_UPDATE only catch outside changes at READY.
+      let hooks = [Event::Ready, Event::UserSettingsProtoUpdate]
+         .into_iter()
+         .filter_map(|event| subscribe(Hook::Refresh.into(), event.name(), all).ok())
+         .collect();
+      STATE.set(Some((node, mounted, hooks)));
       refresh().await;
       Ok(())
    }
 
-   async fn gateway_event(tag: Hook, _payload: &Payload) {
-      match tag {
-         Hook::Ready | Hook::SettingsUpdate => refresh().await,
-         Hook::Press => {},
-      }
+   async fn gateway_event(_tag: Hook, _payload: &Payload) {
+      refresh().await;
    }
 
    async fn ui_event(_tag: Hook, event: ui_handler::Event, _place: Place) {
-      if matches!(event, ui_handler::Event::Press) {
-         toggle().await;
+      if !matches!(event, ui_handler::Event::Press) {
+         return;
+      }
+      let args = format!(r#"{{"key":"status.show_current_game","value":{}}}"#, !SHOWN.get());
+      match command("set_setting".to_owned(), args).await {
+         Ok(_) => refresh().await,
+         Err(err) => toast(&format!("Could not change game activity ({err})")),
       }
    }
 }
-
