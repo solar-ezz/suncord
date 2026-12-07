@@ -45,6 +45,7 @@ use phoenix_themes::{
    ThemeConfig,
    ThemeMode,
    ThemeSpec,
+   layout::LayoutLookup,
    load_active_spec,
    load_config,
    read_contained_theme,
@@ -184,15 +185,26 @@ impl AlignedBuf {
 /// Pre-resolved dark and light palettes so the UI-thread detours never parse
 /// CSS or expand `var()` chains under the state lock.
 struct CachedSpec {
-   dark:  ResolvedPalette,
-   light: ResolvedPalette,
+   dark:   ResolvedPalette,
+   light:  ResolvedPalette,
+   /// The theme's element layout rules, indexed for per-Div lookup.
+   layout:     LayoutLookup,
+   /// Identifies the rules, so a flush can tell a layout edit apart.
+   layout_key: u64,
 }
 
 impl CachedSpec {
    fn from_spec(spec: &ThemeSpec) -> Option<Self> {
       let dark = spec.resolve(ThemeMode::Dark);
       let light = spec.resolve(ThemeMode::Light);
-      (dark.is_active() || light.is_active()).then_some(Self { dark, light })
+      let layout = spec.layout_lookup();
+      let layout_key = layout_key(spec);
+      (dark.is_active() || light.is_active() || !layout.is_empty()).then_some(Self {
+         dark,
+         light,
+         layout,
+         layout_key,
+      })
    }
 
    const fn for_mode(&self, base_mode: ThemeMode) -> &ResolvedPalette {
@@ -227,6 +239,13 @@ struct ThemeState {
    /// Monotonic commit counter advanced under `STATE` on every theme/watch
    /// mutation so stale reloads or overlapping applies cannot win out of order.
    generation:        u64,
+   /// Monotonic layout publication counter, advanced under `STATE` when
+   /// `publish_layout` copies its snapshot. Publishing happens outside the
+   /// lock, so the renderer needs this to drop a snapshot that a newer one
+   /// overtook; `generation` cannot serve, because Discord's own theme change
+   /// publishes a new mode without committing a theme, and the hot-reload
+   /// watcher keys off `generation`.
+   layout_generation: u64,
    /// Whether an ephemeral JS override (`setCss`) is
    /// currently displayed on screen instead of the persisted `themes.json`
    /// stack.
@@ -246,6 +265,19 @@ struct ThemeState {
    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
    /// radius-only edits still trigger a GPUI window refresh.
    flushed_radius_bits: u32,
+   /// The layout rules last flushed, so layout-only edits refresh too.
+   flushed_layout_key:  Option<u64>,
+}
+
+/// A hash of the theme's layout rules.
+fn layout_key(spec: &ThemeSpec) -> u64 {
+   use std::hash::{
+      Hash,
+      Hasher,
+   };
+   let mut hasher = std::collections::hash_map::DefaultHasher::new();
+   serde_json::to_string(&spec.layout).unwrap_or_default().hash(&mut hasher);
+   hasher.finish()
 }
 
 impl Default for ThemeState {
@@ -255,6 +287,7 @@ impl Default for ThemeState {
          config:              ThemeConfig::default(),
          active_spec:         None,
          generation:          0,
+         layout_generation:   0,
          ephemeral_active:    false,
          base:                None,
          patched_installed:   false,
@@ -263,11 +296,19 @@ impl Default for ThemeState {
          color_ring:          Vec::new(),
          ring_next:           0,
          flushed_radius_bits: f32::NAN.to_bits(),
+         flushed_layout_key:  None,
       }
    }
 }
 
 static STATE: LazyLock<Mutex<ThemeState>> = LazyLock::new(Mutex::default);
+
+/// Serializes every change to `themes.json` together with the in-memory
+/// `ThemeState::config`, so the file and the running copy change in one
+/// order. A writer takes this before [`STATE`] and holds it across the save,
+/// which keeps file IO out of the lock the UI thread takes while still letting
+/// no other writer change the configuration between a save and its commit.
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
 /// Typed JSON payload returned by `/themes/tokens`.
 #[derive(Serialize)]
@@ -491,6 +532,7 @@ fn read_theme_file_stamped(
       return Err(format!("theme {file} is empty"));
    }
    let spec = ThemeSpec::parse_file(file, &raw)?;
+   log_layout_warnings(&spec);
    Ok((spec, stamp))
 }
 
@@ -619,6 +661,7 @@ fn reload_watched(watched: &WatchedTheme) -> Result<(bool, Option<FileStamp>), S
    sync_radius_scale_for_state(&state, cached.as_ref());
    state.active_spec = cached;
    drop(state);
+   publish_layout();
    request_apply();
    Ok((active, stamp))
 }
@@ -645,6 +688,7 @@ fn make_watch(
 /// Loads `<home>/themes.json` and the active theme file on boot so themes
 /// apply on frame 1 when Discord initializes `ManaTheme`.
 pub fn load_persisted(home: &Path) {
+   let _writing = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
    let config_path = home.join("themes.json");
    let themes_dir = home.join("themes");
    let config = load_config(&config_path);
@@ -653,6 +697,9 @@ pub fn load_persisted(home: &Path) {
       .as_deref()
       .and_then(|file| file_stamp(&themes_dir, file));
    let loaded = load_active_spec(&themes_dir, &config);
+   if let Some(spec) = &loaded {
+      log_layout_warnings(spec);
+   }
    let cached = loaded.as_ref().and_then(CachedSpec::from_spec);
    if loaded.is_some() && cached.is_none() {
       log::warn!(
@@ -671,6 +718,7 @@ pub fn load_persisted(home: &Path) {
       state.active_spec = cached;
       (gen_id, state.base.is_some())
    };
+   publish_layout();
    let watch = active_file
       .as_deref()
       .and_then(|file| make_watch(themes_dir, file, true, gen_id, initial_stamp));
@@ -683,7 +731,9 @@ pub fn load_persisted(home: &Path) {
 /// Applies raw `.theme.css` text live without changing persisted `themes.json`
 /// (used by `phoenix.themes.setCss`).
 pub fn set_css(css: &str) -> bool {
-   let cached = CachedSpec::from_spec(&ThemeSpec::parse_css(css));
+   let parsed = ThemeSpec::parse_css(css);
+   log_layout_warnings(&parsed);
+   let cached = CachedSpec::from_spec(&parsed);
    let active = cached.is_some();
    let gen_id = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -693,6 +743,7 @@ pub fn set_css(css: &str) -> bool {
       state.active_spec = cached;
       gen_id
    };
+   publish_layout();
    publish_watch(gen_id, None);
    request_apply();
    active
@@ -703,57 +754,78 @@ pub fn set_css(css: &str) -> bool {
 /// `phoenix.themes.apply`).
 pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    let (parsed, stamp) = read_theme_file_stamped(themes_dir, file)?;
-   if !parsed.is_active() {
-      return Err(format!("theme {file} sets no supported tokens"));
-   }
-   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-   let combined = if state.config.quick_css.trim().is_empty() {
+   let _writing = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+   let (home, mut config) = {
+      let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      (state.home.clone(), state.config.clone())
+   };
+   config.active = Some(file.to_owned());
+   // Judged with Quick CSS layered on: a file whose only rules take their
+   // colour from a token Quick CSS defines does theme something.
+   let combined = if config.quick_css.trim().is_empty() {
       parsed
    } else {
-      parsed.merge(&ThemeSpec::parse_css(&state.config.quick_css))
+      parsed.merge(&ThemeSpec::parse_css(&config.quick_css))
    };
+   if !combined.is_active() {
+      return Err(format!("theme {file} sets no supported tokens"));
+   }
+   // Saved before anything goes live: the theme can hide or move controls,
+   // and a selection that only reached memory would be replaced by the old
+   // one at the next start. A failed save leaves the running theme alone.
+   if let Some(home) = &home {
+      save_config(&home.join("themes.json"), &config)
+         .map_err(|err| format!("saving themes.json: {err}"))?;
+   }
    let cached = CachedSpec::from_spec(&combined);
-   let gen_id = commit_generation(&mut state);
-   state.ephemeral_active = false;
-   state.config.active = Some(file.to_owned());
-   sync_radius_scale_for_state(&state, cached.as_ref());
-   state.active_spec = cached;
-   let save = state
-      .home
-      .as_ref()
-      .map(|home| (home.join("themes.json"), state.config.clone()));
-   drop(state);
+   let gen_id = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      let gen_id = commit_generation(&mut state);
+      state.ephemeral_active = false;
+      state.config = config;
+      sync_radius_scale_for_state(&state, cached.as_ref());
+      state.active_spec = cached;
+      gen_id
+   };
+   publish_layout();
    let watch = make_watch(themes_dir.to_owned(), file, true, gen_id, stamp);
    publish_watch(gen_id, watch);
    request_apply();
-   if let Some((path, config)) = save {
-      save_config(&path, &config).map_err(|err| format!("saving themes.json: {err}"))?;
-   }
    Ok(true)
 }
 
 /// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
 /// theme a plugin replaced or cleared stays off at the next startup.
-pub fn forget_saved() {
-   let save = {
-      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-      let had = state.config.active.take().is_some();
-      state
-         .home
-         .as_ref()
-         .filter(|_| had)
-         .map(|home| (home.join("themes.json"), state.config.clone()))
+///
+/// The file is written first and memory follows only once it is saved, so a
+/// failed save is reported and the selection stays in place for a retry: a
+/// theme that hides controls must not look cleared while startup would bring
+/// it back.
+pub fn forget_saved() -> Result<(), String> {
+   let _writing = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+   let (home, mut config) = {
+      let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      (state.home.clone(), state.config.clone())
    };
-   if let Some((path, config)) = save
-      && let Err(err) = save_config(&path, &config)
+   if config.active.take().is_none() {
+      return Ok(());
+   }
+   if let Some(home) = &home
+      && let Err(err) = save_config(&home.join("themes.json"), &config)
    {
       log::warn!("mana theme: saving themes.json: {err}");
+      return Err(format!("saving themes.json: {err}"));
    }
+   STATE.lock().unwrap_or_else(PoisonError::into_inner).config.active = None;
+   Ok(())
 }
 
 /// Drops a plugin's ephemeral override and restores whatever `themes.json` has
 /// active (or Discord's unmodified palette if none).
 pub fn restore_persisted() {
+   // Held from the snapshot to the commit, so a Quick CSS save or theme
+   // switch cannot land in between and be overwritten by the older config.
+   let _writing = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
    let (home, cfg) = {
       let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       (state.home.clone(), state.config.clone())
@@ -762,10 +834,13 @@ pub fn restore_persisted() {
       .as_ref()
       .zip(cfg.active.as_deref())
       .and_then(|(h, file)| file_stamp(&h.join("themes"), file));
-   let cached = home
+   let loaded = home
       .as_ref()
-      .and_then(|h| load_active_spec(&h.join("themes"), &cfg))
-      .and_then(|s| CachedSpec::from_spec(&s));
+      .and_then(|h| load_active_spec(&h.join("themes"), &cfg));
+   if let Some(spec) = &loaded {
+      log_layout_warnings(spec);
+   }
+   let cached = loaded.as_ref().and_then(CachedSpec::from_spec);
    let gen_id = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let gen_id = commit_generation(&mut state);
@@ -774,6 +849,7 @@ pub fn restore_persisted() {
       state.active_spec = cached;
       gen_id
    };
+   publish_layout();
    let watch = home
       .as_ref()
       .zip(cfg.active.as_deref())
@@ -785,54 +861,76 @@ pub fn restore_persisted() {
 /// Updates persisted `quick_css` in `themes.json` and re-applies it layered on
 /// top of any active persisted theme. Leaves an active ephemeral JS override
 /// untouched on screen while still persisting `quick_css`.
+///
+/// The file is written before the new CSS goes live, under [`CONFIG_WRITE`],
+/// so no other change to the configuration can land between the snapshot,
+/// the save, and the commit. Quick CSS can carry layout rules, such as one
+/// that brings back a control the installed theme hides, so a correction that
+/// only reached memory would look applied until the next start brought the
+/// old layout back. A failed save therefore leaves the running theme as it was
+/// and reports the error.
 pub fn set_quick_css(css: &str) -> Result<(), String> {
-   for _ in 0..3 {
-      let (home, mut cfg) = {
-         let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-         let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
-         };
-         (home, state.config.clone())
+   let _writing = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+   let (home, mut cfg) = {
+      let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(home) = state.home.clone() else {
+         return Err("sunbird home directory is not initialized".to_owned());
       };
-      css.clone_into(&mut cfg.quick_css);
-      let themes_dir = home.join("themes");
-      let initial_stamp = cfg
+      (home, state.config.clone())
+   };
+   css.clone_into(&mut cfg.quick_css);
+   let themes_dir = home.join("themes");
+   let initial_stamp = cfg
+      .active
+      .as_deref()
+      .and_then(|file| file_stamp(&themes_dir, file));
+   // A selected file that cannot be read or parsed right now must not drop
+   // the running theme, the same reason a hot reload keeps it, so the save is
+   // refused instead of treating the file as absent.
+   let base = match cfg.active.as_deref() {
+      Some(file) => Some(
+         read_theme_file_stamped(&themes_dir, file)
+            .map(|(spec, _)| spec)
+            .map_err(|err| format!("active theme cannot load, Quick CSS not saved: {err}"))?,
+      ),
+      None => None,
+   };
+   let quick =
+      (!cfg.quick_css.trim().is_empty()).then(|| ThemeSpec::parse_css(&cfg.quick_css));
+   let combined = match (base, quick) {
+      (Some(base), Some(quick)) => Some(base.merge(&quick)),
+      (base, quick) => base.or(quick),
+   };
+   let cached = combined.filter(ThemeSpec::is_active).and_then(|s| {
+      log_layout_warnings(&s);
+      CachedSpec::from_spec(&s)
+   });
+   if let Err(err) = save_config(&home.join("themes.json"), &cfg) {
+      log::warn!("mana theme: saving themes.json: {err}");
+      return Err(format!("saving themes.json: {err}"));
+   }
+
+   let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   state.config.quick_css = cfg.quick_css;
+   let apply_now = if state.ephemeral_active {
+      None
+   } else {
+      let gen_id = commit_generation(&mut state);
+      sync_radius_scale_for_state(&state, cached.as_ref());
+      state.active_spec = cached;
+      let watch = cfg
          .active
          .as_deref()
-         .and_then(|file| file_stamp(&themes_dir, file));
-      let cached = load_active_spec(&themes_dir, &cfg).and_then(|s| CachedSpec::from_spec(&s));
-
-      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-      if state.home.as_deref() != Some(home.as_path()) || state.config.active != cfg.active {
-         continue;
-      }
-      css.clone_into(&mut state.config.quick_css);
-      let save = (home.join("themes.json"), state.config.clone());
-      let apply_now = if state.ephemeral_active {
-         None
-      } else {
-         let gen_id = commit_generation(&mut state);
-         sync_radius_scale_for_state(&state, cached.as_ref());
-         state.active_spec = cached;
-         let watch = cfg
-            .active
-            .as_deref()
-            .and_then(|file| make_watch(themes_dir, file, true, gen_id, initial_stamp));
-         Some((gen_id, watch))
-      };
-      drop(state);
-      if let Some((gen_id, watch)) = apply_now {
-         publish_watch(gen_id, watch);
-         request_apply();
-      }
-      if let Err(err) = save_config(&save.0, &save.1) {
-         log::warn!("mana theme: saving themes.json: {err}");
-         return Err(format!("saving themes.json: {err}"));
-      }
-      return Ok(());
+         .and_then(|file| make_watch(themes_dir, file, true, gen_id, initial_stamp));
+      Some((gen_id, watch))
+   };
+   drop(state);
+   if let Some((gen_id, watch)) = apply_now {
+      publish_watch(gen_id, watch);
+      publish_layout();
+      request_apply();
    }
-   log::warn!("mana theme: set_quick_css aborted after concurrent theme switches");
-   Err("concurrent theme switch while saving quick CSS".to_owned())
+   Ok(())
 }
 
 /// Returns the currently persisted `quick_css` string from `themes.json`.
@@ -1111,6 +1209,50 @@ pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
    }
 }
 
+/// Hands the active theme's layout rules to [`crate::element_style`] together
+/// with the mode Discord's own theme is in, so mode-scoped rules follow the
+/// client rather than an `@mode` override in the theme.
+///
+/// The snapshot and its generation are taken together under `STATE`, and the
+/// publish happens after the lock is released. Holding `STATE` across the
+/// publish would run the hook install (and whatever lock the hook crate takes)
+/// inside the theme lock, so instead the generation lets the renderer drop a
+/// snapshot that a newer one already replaced.
+fn publish_layout() {
+   let (generation, lookup, mode) = {
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      state.layout_generation = state.layout_generation.saturating_add(1);
+      let mode = state
+         .base
+         .as_ref()
+         .map_or(state.active_mode, |base| base.base_mode);
+      (
+         state.layout_generation,
+         state
+            .active_spec
+            .as_ref()
+            .map(|cached| cached.layout.clone()),
+         mode,
+      )
+   };
+   crate::element_style::publish(generation, lookup.as_ref(), mode);
+}
+
+/// Publishes the active layout rules again. A theme saved at startup parses
+/// before the runtime exists, so the hooks cannot be installed then; `started`
+/// and the first UI-thread flush call this to retry.
+pub fn republish_layout() {
+   publish_layout();
+}
+
+/// Surfaces the layout parser's warnings through the theme log, where a theme
+/// author sees why a rule was skipped.
+fn log_layout_warnings(spec: &ThemeSpec) {
+   for warning in &spec.layout_warnings {
+      log::warn!("mana theme: {warning}");
+   }
+}
+
 fn request_apply() {
    if HOOKS.get().is_some() {
       PENDING_APPLY.store(true, Ordering::Release);
@@ -1144,6 +1286,10 @@ pub unsafe fn flush_pending(app: *mut c_void) {
 }
 
 fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
+   // Pick up a mode change even when the palette bytes are identical, and
+   // retry installing the layout hooks if a saved theme published them before
+   // the runtime started.
+   publish_layout();
    let built = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let Some(base) = &state.base else {
@@ -1154,9 +1300,13 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          build_active_colors(hooks, base, state.active_spec.as_ref());
       let radius_bits = sync_radius_scale(radius);
       let radius_changed = radius_bits != state.flushed_radius_bits;
+      let layout_key = state.active_spec.as_ref().map(|cached| cached.layout_key);
+      // Discord caches most views' elements between frames, so new layout
+      // rules only reach a view that renders again, which a theme install does.
+      let layout_changed = layout_key != state.flushed_layout_key;
       // Avoid replacing an unmodified theme on a no-op clear or a theme whose
       // custom variables matched zero Mana tokens and did not change radius.
-      if hits == 0 && !state.patched_installed && !radius_changed {
+      if hits == 0 && !state.patched_installed && !radius_changed && !layout_changed {
          refresh_palette_cache(hooks, &colors);
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
@@ -1164,8 +1314,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          return;
       }
       let base_raw = base.raw.clone();
-      if radius_changed {
-         // A redraw request does not show new radii. `force_redraw` and GPUI's
+      if radius_changed || layout_changed {
+         // A redraw request does not show new radii or layout. `force_redraw` and GPUI's
          // `App::refresh_windows` both repaint nothing until some primitive
          // changes. A table one bit off in every color repaints this frame
          // like a color edit, and the next flush installs the real one.
@@ -1175,6 +1325,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          }
          let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
          state.flushed_radius_bits = radius_bits;
+         state.flushed_layout_key = layout_key;
          state.patched_installed = true;
          drop(state);
          PENDING_APPLY.store(true, Ordering::Release);
@@ -1391,6 +1542,12 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
       // SAFETY: forwarding Discord's unmodified `incoming`.
       unsafe { (hooks.orig_set_global)(app, incoming) };
    }
+   // Discord switches its own theme (dark to light or back) through here, and
+   // that moves every mode-scoped rule. `PENDING_APPLY` was cleared above, so
+   // no flush would publish the new mode and dark rules could keep hiding
+   // elements in light mode. Publish after the native commit so the mode the
+   // rules are applied in matches what Discord just installed.
+   publish_layout();
 }
 
 /// Copies the `SemanticColors` table out of `incoming`'s `SemanticColorsRef`.
@@ -1603,8 +1760,10 @@ mod tests {
    use super::{
       STATE,
       WATCH_STATE,
+      active_file,
       apply_file,
       commit_generation,
+      forget_saved,
       load_persisted,
       poll_watched_once,
       publish_watch,
@@ -1721,6 +1880,77 @@ mod tests {
       assert_eq!(radius_scale(), Some(1.1));
       poll_watched_once(&watched());
       assert_eq!(radius_scale(), Some(1.9));
+
+      reset_for_test();
+      let _ = std::fs::remove_dir_all(&tmp);
+   }
+
+   #[test]
+   fn quick_css_keeps_the_running_theme_when_the_selected_file_breaks() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      let tmp = std::env::temp_dir().join(format!("sunbird-qcss-broken-{}", std::process::id()));
+      let themes_dir = tmp.join("themes");
+      let _ = std::fs::remove_dir_all(&tmp);
+      std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
+      std::fs::write(themes_dir.join("base.theme.css"), ":root { --radius-scale: 1.2; }")
+         .expect("write base css");
+      save_config(
+         &tmp.join("themes.json"),
+         &ThemeConfig {
+            active:    Some("base.theme.css".to_owned()),
+            quick_css: String::new(),
+         },
+      )
+      .expect("save initial config");
+      load_persisted(&tmp);
+      assert_eq!(radius_scale(), Some(1.2));
+
+      // A save in progress leaves the file empty for a moment.
+      std::fs::write(themes_dir.join("base.theme.css"), "").expect("truncate base css");
+      assert!(set_quick_css(":root { --radius-scale: 1.8; }").is_err());
+      assert_eq!(radius_scale(), Some(1.2));
+      assert_eq!(quick_css(), "");
+
+      reset_for_test();
+      let _ = std::fs::remove_dir_all(&tmp);
+   }
+
+   #[test]
+   fn a_failed_save_leaves_the_running_theme() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      reset_for_test();
+      let tmp = std::env::temp_dir().join(format!("sunbird-qcss-fail-{}", std::process::id()));
+      let themes_dir = tmp.join("themes");
+      let _ = std::fs::remove_dir_all(&tmp);
+      std::fs::create_dir_all(&themes_dir).expect("create temp themes dir");
+      std::fs::write(themes_dir.join("base.theme.css"), ":root { --radius-scale: 1.2; }")
+         .expect("write base css");
+      save_config(
+         &tmp.join("themes.json"),
+         &ThemeConfig {
+            active:    Some("base.theme.css".to_owned()),
+            quick_css: String::new(),
+         },
+      )
+      .expect("save initial config");
+      load_persisted(&tmp);
+      assert_eq!(radius_scale(), Some(1.2));
+
+      // A directory where themes.json belongs makes the atomic rename fail.
+      std::fs::remove_file(tmp.join("themes.json")).expect("remove config");
+      std::fs::create_dir(tmp.join("themes.json")).expect("block config");
+      assert!(set_quick_css(":root { --radius-scale: 1.8; }").is_err());
+      assert_eq!(quick_css(), "");
+      assert_eq!(radius_scale(), Some(1.2));
+      // Switching themes is saved first the same way.
+      std::fs::write(themes_dir.join("other.theme.css"), ":root { --radius-scale: 2.2; }")
+         .expect("write other css");
+      assert!(apply_file(&themes_dir, "other.theme.css").is_err());
+      assert_eq!(radius_scale(), Some(1.2));
+      // Clearing keeps the selection when it cannot be saved, so it can retry.
+      assert!(forget_saved().is_err());
+      assert_eq!(active_file().as_deref(), Some("base.theme.css"));
 
       reset_for_test();
       let _ = std::fs::remove_dir_all(&tmp);

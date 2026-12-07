@@ -200,9 +200,25 @@ pub fn follow(
    isa: Isa,
    steps: &[Step],
    entry: Reg,
-   mut visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
+   visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
 ) {
-   let mut copies = 1_u32 << entry;
+   follow_from(isa, steps, 1_u32 << entry, visit);
+}
+
+/// [`follow`] for a value several registers carry on entry.
+///
+/// `carriers` has a bit per [`Reg`]. Returns the registers that still carry
+/// the value after the last step, so a walk can resume where a straight-line
+/// run of code ends.
+///
+/// Spill slots do not carry over: a resumed walk only sees the registers.
+pub fn follow_from(
+   isa: Isa,
+   steps: &[Step],
+   carriers: u32,
+   mut visit: impl FnMut(&Step, &dyn Fn(Reg) -> bool),
+) -> u32 {
+   let mut copies = carriers;
    let mut spills = Vec::<(Reg, isize)>::new();
    for (index, step) in steps.iter().enumerate() {
       let holds = |reg: Reg| copies & 1 << reg != 0;
@@ -253,10 +269,51 @@ pub fn follow(
          copies &= !isa.caller_saved();
       }
       spills.retain(|&(base, _)| step.writes & 1 << base == 0);
+
+      // A store over a tracked slot replaces what it held, so a later reload
+      // from it must not count as the value. This runs before the new spill
+      // is recorded, so a store of the value itself still tracks its slot.
+      if let Some((base, at, len)) = stored_span(step.op) {
+         spills.retain(|&(slot_base, slot)| {
+            slot_base != base || slot + 8 <= at || at + len <= slot
+         });
+      }
       spills.extend(spill);
+      // A push, pop, or pre- or post-indexed access moves its base without
+      // listing it in `writes`. The slot stays where it was, so its offset
+      // from the moved base shifts by the same amount; a reload from the old
+      // offset reads a different slot. Offsets above are relative to the base
+      // before this step, so the shift comes last.
+      if let Some((moved, by)) = step.writeback {
+         for (base, offset) in &mut spills {
+            if *base == moved {
+               *offset -= by;
+            }
+         }
+      }
       if let Some(dst) = alias {
          copies |= 1 << dst;
       }
+   }
+   copies
+}
+
+/// The bytes a store writes: its base register, offset, and length.
+fn stored_span(op: Op) -> Option<(Reg, isize, isize)> {
+   match op {
+      Op::Store {
+         base,
+         offset,
+         size,
+         ..
+      } => Some((base, offset, isize::from(size))),
+      Op::StorePair {
+         base,
+         offset,
+         size,
+         ..
+      } => Some((base, offset, 2 * isize::from(size))),
+      _ => None,
    }
 }
 
@@ -280,4 +337,94 @@ pub(crate) fn probes_stack(isa: Isa, steps: &[Step], index: usize) -> bool {
 #[cfg(not(desktop_locators))]
 pub(crate) const fn probes_stack(_isa: Isa, _steps: &[Step], _index: usize) -> bool {
    false
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn step(op: Op, writes: u32) -> Step {
+      Step {
+         at: 0,
+         len: 4,
+         op,
+         writeback: None,
+         writes,
+         native: Native::Thumb(0),
+      }
+   }
+
+   fn spill(value: Reg) -> Step {
+      step(
+         Op::Store {
+            value: Value::Reg(value),
+            base: 13,
+            offset: 0x10,
+            size: 8,
+         },
+         0,
+      )
+   }
+
+   fn reload(reg: Reg) -> Step {
+      step(
+         Op::Load {
+            reg,
+            base: 13,
+            offset: 0x10,
+            size: 8,
+         },
+         1 << reg,
+      )
+   }
+
+   #[test]
+   fn a_reload_from_an_untouched_spill_carries_the_value() {
+      let steps = [spill(1), step(Op::Imm { reg: 1, value: 0 }, 1 << 1), reload(3)];
+      let carried = follow_from(Isa::Thumb2, &steps, 1 << 1, |_, _| {});
+      assert_eq!(carried, 1 << 3);
+   }
+
+   #[test]
+   fn a_moved_base_shifts_the_spill_slot() {
+      let mut moved = step(Op::Other, 0);
+      moved.writeback = Some((13, -0x10));
+      // The same offset after the move is a different slot.
+      let steps = [spill(1), moved, reload(3)];
+      let carried = follow_from(Isa::Thumb2, &steps, 1 << 1, |_, _| {});
+      assert_eq!(carried & 1 << 3, 0);
+      // The slot itself, now 0x10 further from the base, still holds it.
+      let shifted = step(
+         Op::Load {
+            reg:    3,
+            base:   13,
+            offset: 0x20,
+            size:   8,
+         },
+         1 << 3,
+      );
+      let steps = [spill(1), moved, shifted];
+      let carried = follow_from(Isa::Thumb2, &steps, 1 << 1, |_, _| {});
+      assert_eq!(carried, 1 << 1 | 1 << 3);
+   }
+
+   #[test]
+   fn a_store_over_the_spill_slot_ends_it() {
+      let steps = [spill(1), spill(2), reload(3)];
+      let carried = follow_from(Isa::Thumb2, &steps, 1 << 1, |_, _| {});
+      assert_eq!(carried & 1 << 3, 0);
+      // A store that only touches a neighbouring slot leaves it alone.
+      let beside = step(
+         Op::Store {
+            value: Value::Reg(2),
+            base: 13,
+            offset: 0x18,
+            size: 8,
+         },
+         0,
+      );
+      let steps = [spill(1), beside, reload(3)];
+      let carried = follow_from(Isa::Thumb2, &steps, 1 << 1, |_, _| {});
+      assert_ne!(carried & 1 << 3, 0);
+   }
 }

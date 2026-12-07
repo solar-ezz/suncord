@@ -54,13 +54,19 @@ pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
 /// Shows `css` until something replaces it. Returns whether it themes anything.
 pub fn set_css(owner: Owner, css: &str) -> bool {
    *THEME.lock().unwrap_or_else(PoisonError::into_inner) = Some(Theme { owner, file: None });
-   mana_theme::forget_saved();
+   if let Err(err) = mana_theme::forget_saved() {
+      log::warn!("looks: the saved theme stays selected for the next start: {err}");
+   }
    gpui_theme::set_css(css)
 }
 
-pub fn clear_theme() {
+/// Removes the theme and its saved selection. Owner bookkeeping only changes
+/// once the selection is gone from `themes.json`, so a failed clear can be
+/// retried.
+pub fn clear_theme() -> Result<(), String> {
+   gpui_theme::clear()?;
    *THEME.lock().unwrap_or_else(PoisonError::into_inner) = None;
-   gpui_theme::clear();
+   Ok(())
 }
 
 /// The file showing, whether a plugin applied it or Discord started with it.
@@ -97,8 +103,8 @@ pub fn release(owner: &Owner) {
       .unwrap_or_else(PoisonError::into_inner)
       .as_ref()
       .is_some_and(|theme| &theme.owner == owner);
-   if theme {
-      clear_theme();
+   if theme && let Err(err) = clear_theme() {
+      log::warn!("looks: releasing the theme: {err}");
    }
    let fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner).as_ref() == Some(owner);
    if fonts {

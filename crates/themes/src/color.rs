@@ -1,7 +1,12 @@
 //! Canonical sRGB/HSLA color types, CSS color parsing, and WCAG contrast helpers.
 
+use serde::{
+   Deserialize,
+   Serialize,
+};
+
 /// 8-bit sRGB color with alpha.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Color {
    pub r: u8,
    pub g: u8,

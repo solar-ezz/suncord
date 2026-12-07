@@ -11,6 +11,8 @@ use serde::{
    Serialize,
 };
 
+use crate::layout::LayoutRule;
+
 /// Whether a theme or block targets Discord's dark or light mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,17 +40,24 @@ pub struct ThemeMeta {
 }
 
 /// Raw custom properties extracted from a `.theme.css` stylesheet, split by
-/// `:root` vs `.theme-dark` vs `.theme-light` selector blocks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `:root` vs `.theme-dark` vs `.theme-light` selector blocks, plus every
+/// element layout rule and the warnings collected while parsing.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParsedCss {
-   pub meta:  ThemeMeta,
-   pub root:  BTreeMap<String, String>,
-   pub dark:  BTreeMap<String, String>,
-   pub light: BTreeMap<String, String>,
+   pub meta:            ThemeMeta,
+   pub root:            BTreeMap<String, String>,
+   pub dark:            BTreeMap<String, String>,
+   pub light:           BTreeMap<String, String>,
+   pub layout:          Vec<LayoutRule>,
+   pub layout_warnings: Vec<String>,
+   /// The comment-free stylesheet the layout rules came from, kept when it
+   /// produced any rule or warning so a merge can parse them again against
+   /// the merged token maps.
+   pub layout_source:   Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(crate) enum Scope {
    Both,
    Dark,
    Light,
@@ -76,7 +85,7 @@ fn is_global_token(token: &str) -> bool {
 /// Splits a compound selector (like `:root.theme-dark` or `html.theme-light`)
 /// into its constituent simple tokens and classifies its scope, or returns
 /// `None` if it targets a component (such as `.sidebar` or `.chat`).
-fn classify_single_selector(selector: &str) -> Option<Scope> {
+pub(crate) fn classify_single_selector(selector: &str) -> Option<Scope> {
    let trimmed = selector.trim();
    if trimmed.is_empty() {
       return None;
@@ -125,7 +134,7 @@ fn classify_single_selector(selector: &str) -> Option<Scope> {
 
 /// Classifies a comma-separated selector list by unioning the scopes of all
 /// global/theme selectors in the list (skipping component-only rules).
-fn classify_selector(selector_list: &str) -> Option<Scope> {
+pub(crate) fn classify_selector(selector_list: &str) -> Option<Scope> {
    let mut want_dark = false;
    let mut want_light = false;
    for part in selector_list.split(',') {
@@ -151,49 +160,83 @@ fn classify_selector(selector_list: &str) -> Option<Scope> {
 fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
    let mut clean = String::with_capacity(css.len());
    let mut meta = ThemeMeta::default();
-   let mut rest = css;
-   while let Some(start) = rest.find("/*") {
-      clean.push_str(&rest[..start]);
-      let Some(len) = rest[start + 2..].find("*/") else {
-         return (clean, meta);
-      };
-      let comment = &rest[start + 2..start + 2 + len];
-      for raw_line in comment.lines() {
-         let line = raw_line.trim().trim_start_matches('*').trim();
-         let Some(tagged) = line.strip_prefix('@') else {
-            continue;
-         };
-         let (tag, value) = tagged
-            .split_once(|c: char| c.is_ascii_whitespace())
-            .unwrap_or((tagged, ""));
-         let value = value.trim();
-         if value.is_empty() {
+   let bytes = css.as_bytes();
+   let mut copied = 0usize;
+   let mut at = 0usize;
+   // `/*` inside a quoted string is text, not a comment: a selector such as
+   // `[id^="room/*old*/"]` must reach the layout parser whole, or it would
+   // match a shorter prefix than the one written.
+   let mut quote: Option<u8> = None;
+   while at < bytes.len() {
+      let byte = bytes[at];
+      if let Some(open) = quote {
+         if byte == b'\\' {
+            at += 2;
             continue;
          }
-         match tag.to_ascii_lowercase().as_str() {
-            "name" if meta.name.is_empty() => value.clone_into(&mut meta.name),
-            "description" if meta.description.is_none() => {
-               meta.description = Some(value.to_owned());
-            },
-            "author" if meta.author.is_none() => meta.author = Some(value.to_owned()),
-            "version" if meta.version.is_none() => meta.version = Some(value.to_owned()),
-            "source" | "website" if meta.source.is_none() => {
-               meta.source = Some(value.to_owned());
-            },
-            "mode" if meta.mode.is_none() => {
-               meta.mode = match value.to_ascii_lowercase().as_str() {
-                  "dark" => Some(ThemeMode::Dark),
-                  "light" => Some(ThemeMode::Light),
-                  _ => None,
-               };
-            },
-            _ => {},
+         // An unescaped newline ends a CSS string, so a stray quote cannot
+         // hide the comments of the rest of the file.
+         if byte == open || byte == b'\n' {
+            quote = None;
          }
+         at += 1;
+         continue;
       }
-      rest = &rest[start + 2 + len + 2..];
+      match byte {
+         b'"' | b'\'' => {
+            quote = Some(byte);
+            at += 1;
+         },
+         b'/' if bytes.get(at + 1) == Some(&b'*') => {
+            clean.push_str(&css[copied..at]);
+            let Some(len) = css[at + 2..].find("*/") else {
+               return (clean, meta);
+            };
+            read_meta(&css[at + 2..at + 2 + len], &mut meta);
+            at += 2 + len + 2;
+            copied = at;
+         },
+         _ => at += 1,
+      }
    }
-   clean.push_str(rest);
+   clean.push_str(&css[copied..]);
    (clean, meta)
+}
+
+/// Reads `@name`, `@author` and the other header tags out of one comment.
+fn read_meta(comment: &str, meta: &mut ThemeMeta) {
+   for raw_line in comment.lines() {
+      let line = raw_line.trim().trim_start_matches('*').trim();
+      let Some(tagged) = line.strip_prefix('@') else {
+         continue;
+      };
+      let (tag, value) = tagged
+         .split_once(|c: char| c.is_ascii_whitespace())
+         .unwrap_or((tagged, ""));
+      let value = value.trim();
+      if value.is_empty() {
+         continue;
+      }
+      match tag.to_ascii_lowercase().as_str() {
+         "name" if meta.name.is_empty() => value.clone_into(&mut meta.name),
+         "description" if meta.description.is_none() => {
+            meta.description = Some(value.to_owned());
+         },
+         "author" if meta.author.is_none() => meta.author = Some(value.to_owned()),
+         "version" if meta.version.is_none() => meta.version = Some(value.to_owned()),
+         "source" | "website" if meta.source.is_none() => {
+            meta.source = Some(value.to_owned());
+         },
+         "mode" if meta.mode.is_none() => {
+            meta.mode = match value.to_ascii_lowercase().as_str() {
+               "dark" => Some(ThemeMode::Dark),
+               "light" => Some(ThemeMode::Light),
+               _ => None,
+            };
+         },
+         _ => {},
+      }
+   }
 }
 
 /// Extracts `--name: value` declarations from a single declaration block body.
@@ -257,7 +300,7 @@ fn parse_declarations(body: &str, out: &mut BTreeMap<String, String>) {
 
 /// Strips a trailing `!important` token only when it appears outside quotes at
 /// the end of `value`.
-fn strip_important(value: &str) -> &str {
+pub(crate) fn strip_important(value: &str) -> &str {
    let trimmed = value.trim();
    let bytes = trimmed.as_bytes();
    let mut quote: Option<u8> = None;
@@ -289,7 +332,7 @@ fn strip_important(value: &str) -> &str {
    trimmed
 }
 
-fn classify_media(selector: &str) -> Option<Scope> {
+pub(crate) fn classify_media(selector: &str) -> Option<Scope> {
    let lower = selector.to_ascii_lowercase();
    let rest = lower.strip_prefix("@media")?;
    if !rest.contains("prefers-color-scheme") {
@@ -320,6 +363,14 @@ pub fn parse_css(css: &str) -> ParsedCss {
    if !found_block {
       parse_declarations(&clean, &mut parsed.root);
    }
+
+   let (layout, layout_warnings) =
+      crate::layout::parse(&clean, &parsed.root, &parsed.dark, &parsed.light);
+   if !layout.is_empty() || !layout_warnings.is_empty() {
+      parsed.layout_source = Some(clean);
+   }
+   parsed.layout = layout;
+   parsed.layout_warnings = layout_warnings;
 
    parsed
 }
@@ -581,7 +632,7 @@ fn split_balanced_paren(s: &str) -> Option<(&str, &str)> {
    None
 }
 
-fn split_top_level_comma(s: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_top_level_comma(s: &str) -> (&str, Option<&str>) {
    let bytes = s.as_bytes();
    let mut depth = 0usize;
    let mut quote: Option<u8> = None;
