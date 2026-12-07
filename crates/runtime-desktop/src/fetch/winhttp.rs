@@ -5,6 +5,10 @@ use std::{
    ffi::c_void,
    io,
    ptr,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use phoenix_runtime::fetch::{
@@ -27,6 +31,7 @@ const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_OPTION_IPV6_FAST_FALLBACK: u32 = 140;
 const INTERNET_SCHEME_HTTP: i32 = 1;
 const INTERNET_SCHEME_HTTPS: i32 = 2;
+const STALL: Duration = Duration::from_secs(30);
 
 #[repr(C)]
 struct UrlComponents {
@@ -189,6 +194,13 @@ fn last_error() -> String {
       )
 }
 
+fn content_length(headers: &[(String, String)]) -> Option<u64> {
+   headers
+      .iter()
+      .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+      .and_then(|(_, value)| value.trim().parse().ok())
+}
+
 #[expect(
    clippy::too_many_lines,
    reason = "one WinHTTP request, opened to closed"
@@ -261,8 +273,9 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       return Err(os_err(url, "WinHttpOpen"));
    }
    // SAFETY: `session.0` is a live session handle.
-   unsafe {
-      WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
+   if unsafe { WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) } == 0
+   {
+      return Err(os_err(url, "WinHttpSetTimeouts"));
    }
    let fast_fallback = 1u32;
    // Older Windows rejects the option, so the result is ignored.
@@ -399,15 +412,32 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       return Err(os_err(url, "WinHttpQueryHeaders"));
    }
    raw.truncate(raw_size as usize / 2);
-   let headers = String::from_utf16_lossy(&raw)
+   let headers: Vec<(String, String)> = String::from_utf16_lossy(&raw)
       .split("\r\n")
       .skip(1)
       .filter_map(|line| line.split_once(':'))
       .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
       .collect();
 
+   let expected = if request.method.eq_ignore_ascii_case("HEAD")
+      || matches!(status, 204 | 304)
+      || headers.iter().any(|(name, value)| {
+         name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity")
+      })
+   {
+      None
+   } else {
+      content_length(&headers)
+   };
    let mut body = Vec::new();
+   let mut last_progress = Instant::now();
    loop {
+      if last_progress.elapsed() > STALL {
+         return Err(FetchError::Platform {
+            url:     url.to_owned(),
+            message: "response stalled".to_owned(),
+         });
+      }
       let mut available = 0u32;
       // SAFETY: `req.0` has a received response.
       if unsafe { WinHttpQueryDataAvailable(req.0, &raw mut available) } == 0 {
@@ -437,10 +467,22 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
       {
          return Err(os_err(url, "WinHttpReadData"));
       }
-      body.truncate(start + read as usize);
+      let read = (read as usize).min(chunk_len);
+      body.truncate(start + read);
       if read == 0 {
          break;
       }
+      last_progress = Instant::now();
+   }
+   if expected.is_some_and(|len| len != body.len() as u64) {
+      return Err(FetchError::Platform {
+         url:     url.to_owned(),
+         message: format!(
+            "truncated body: got {} of {} bytes",
+            body.len(),
+            expected.unwrap_or_default()
+         ),
+      });
    }
 
    Ok(Response {

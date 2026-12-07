@@ -10,11 +10,13 @@ use std::{
       MutexGuard,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicU32,
          Ordering,
       },
    },
    thread,
+   time::Duration,
 };
 
 use crate::{
@@ -68,12 +70,15 @@ const DIB_RGB_COLORS: u32 = 0;
 
 static TRAY: Mutex<Tray> = Mutex::new(Tray::Idle(Vec::new()));
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+static BALLOON_SEND: Mutex<()> = Mutex::new(());
+static CLAIM_LINKS: AtomicBool = AtomicBool::new(false);
+static CLAIM_STARTUP: AtomicBool = AtomicBool::new(false);
 
 /// Balloons wait in `Idle` and `Starting` until the icon is up. The handles
 /// are kept as addresses so the state is `Send`.
 enum Tray {
    Idle(Vec<(String, String)>),
-   Starting(Vec<(String, String)>),
+   Starting { pending: Vec<(String, String)>, icon: usize },
    Ready { hwnd: usize, icon: usize },
    Gone,
 }
@@ -180,7 +185,6 @@ unsafe extern "system" {
       instance: *mut c_void,
       param: *mut c_void,
    ) -> *mut c_void;
-   fn DestroyWindow(hwnd: *mut c_void) -> i32;
    fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
    fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
    fn TranslateMessage(msg: *const Msg) -> i32;
@@ -244,6 +248,8 @@ unsafe extern "system" {
       name: *const u16,
    ) -> *mut c_void;
    fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+   fn CloseHandle(handle: *mut c_void) -> i32;
+   fn SetLastError(code: u32);
 }
 
 #[link(name = "shell32")]
@@ -441,13 +447,48 @@ fn empty_nid(hwnd: *mut c_void) -> NotifyIconDataW {
    }
 }
 
-unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
+unsafe fn notify_tray_icon(hwnd: *mut c_void, icon: *mut c_void, message: u32) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
    fill_wide(&mut nid.sz_tip, "Sunbird — Click for DevTools");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
-   unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
+   unsafe { Shell_NotifyIconW(message, &raw mut nid) != 0 }
+}
+
+unsafe fn ensure_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
+   for message in [NIM_ADD, NIM_MODIFY, NIM_ADD] {
+      // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
+      if unsafe { notify_tray_icon(hwnd, icon, message) } {
+         return true;
+      }
+   }
+   false
+}
+
+fn flush_pending(hwnd: *mut c_void, icon: *mut c_void) {
+   let pending = {
+      let mut state = tray();
+      if matches!(*state, Tray::Gone) {
+         return;
+      }
+      let before = std::mem::replace(
+         &mut *state,
+         Tray::Ready {
+            hwnd: hwnd as usize,
+            icon: icon as usize,
+         },
+      );
+      let pending = match before {
+         Tray::Idle(pending) | Tray::Starting { pending, .. } => pending,
+         Tray::Ready { .. } | Tray::Gone => Vec::new(),
+      };
+      drop(state);
+      pending
+   };
+   for (title, body) in pending {
+      send_balloon(hwnd, icon, &title, &body);
+   }
 }
 
 fn start_tray() {
@@ -457,7 +498,10 @@ fn start_tray() {
       let Tray::Idle(pending) = &mut *state else {
          return;
       };
-      *state = Tray::Starting(std::mem::take(pending));
+      *state = Tray::Starting {
+         pending: std::mem::take(pending),
+         icon: 0,
+      };
    }
    let _ = thread::Builder::new()
       .name("sunbird-tray".to_owned())
@@ -519,31 +563,24 @@ fn run_tray_loop() {
       }
 
       let icon = create_sunbird_icon();
+      let registered = !icon.is_null() && ensure_tray_icon(hwnd, icon);
       if icon.is_null() {
          log::warn!("tray: could not create or copy a system icon");
-         *tray() = Tray::Gone;
-         DestroyWindow(hwnd);
-         return;
+      } else if !registered {
+         log::warn!("tray: Shell_NotifyIconW failed");
       }
-      if !add_tray_icon(hwnd, icon) {
-         log::warn!("tray: Shell_NotifyIconW(NIM_ADD) failed");
-         *tray() = Tray::Gone;
-         DestroyWindow(hwnd);
-         DestroyIcon(icon);
-         return;
-      }
-
-      // Flush any startup notifications queued before the tray HWND was ready.
-      let before = std::mem::replace(&mut *tray(), Tray::Ready {
-         hwnd: hwnd as usize,
-         icon: icon as usize,
-      });
-      let pending = match before {
-         Tray::Idle(pending) | Tray::Starting(pending) => pending,
-         Tray::Ready { .. } | Tray::Gone => Vec::new(),
-      };
-      for (t, b) in pending {
-         send_balloon(hwnd, icon, &t, &b);
+      if registered {
+         flush_pending(hwnd, icon);
+      } else {
+         let mut state = tray();
+         let pending = match &mut *state {
+            Tray::Idle(pending) | Tray::Starting { pending, .. } => std::mem::take(pending),
+            Tray::Ready { .. } | Tray::Gone => Vec::new(),
+         };
+         *state = Tray::Starting {
+            pending,
+            icon: icon as usize,
+         };
       }
 
       let mut msg = Msg {
@@ -562,7 +599,9 @@ fn run_tray_loop() {
       *tray() = Tray::Gone;
       let mut del = empty_nid(hwnd);
       Shell_NotifyIconW(NIM_DELETE, &raw mut del);
-      DestroyIcon(icon);
+      if !icon.is_null() {
+         DestroyIcon(icon);
+      }
    }
 }
 
@@ -573,16 +612,20 @@ fn send_balloon(hwnd: *mut c_void, icon: *mut c_void, title: &str, body: &str) {
    nid.h_balloon_icon = icon;
    fill_wide(&mut nid.sz_info_title, title);
    fill_wide(&mut nid.sz_info, body);
+   let _send = BALLOON_SEND.lock().unwrap_or_else(PoisonError::into_inner);
    // SAFETY: `hwnd` is a live tray window registered via NIM_ADD.
-   unsafe {
-      Shell_NotifyIconW(NIM_MODIFY, &raw mut nid);
+   if unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw mut nid) } == 0 {
+      log::warn!(
+         "tray: balloon failed: {}",
+         std::io::Error::last_os_error()
+      );
    }
 }
 
 fn balloon(title: &str, body: &str) {
    let mut state = tray();
    let (hwnd, icon) = match &mut *state {
-      Tray::Idle(pending) | Tray::Starting(pending) => {
+      Tray::Idle(pending) | Tray::Starting { pending, .. } => {
          if pending.len() < 8 {
             pending.push((title.to_owned(), body.to_owned()));
          }
@@ -616,12 +659,35 @@ unsafe extern "system" fn tray_wnd_proc(
 ) -> isize {
    let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Acquire);
    if taskbar_msg != 0 && msg == taskbar_msg {
-      let icon = match *tray() {
-         Tray::Ready { icon, .. } => icon as *mut c_void,
-         Tray::Idle(_) | Tray::Starting(_) | Tray::Gone => return 0,
+      let current = match &*tray() {
+         Tray::Ready { icon, .. } | Tray::Starting { icon, .. } => *icon as *mut c_void,
+         Tray::Idle(_) | Tray::Gone => return 0,
       };
+      let icon = if current.is_null() {
+         // SAFETY: `hwnd` is a live tray window on the tray thread.
+         let created = unsafe { create_sunbird_icon() };
+         let mut state = tray();
+         match &mut *state {
+            Tray::Ready { icon: slot, .. } | Tray::Starting { icon: slot, .. } => {
+               *slot = created as usize;
+            },
+            Tray::Idle(_) | Tray::Gone => {},
+         }
+         drop(state);
+         created
+      } else {
+         current
+      };
+      if icon.is_null() {
+         log::warn!("tray: could not create or copy a system icon");
+         return 0;
+      }
       // SAFETY: re-registering tray icon after explorer.exe restart.
-      unsafe { add_tray_icon(hwnd, icon) };
+      if unsafe { ensure_tray_icon(hwnd, icon) } {
+         flush_pending(hwnd, icon);
+      } else {
+         log::warn!("tray: Shell_NotifyIconW failed");
+      }
       return 0;
    }
 
@@ -706,13 +772,16 @@ fn copy(text: &str) -> Result<(), Error> {
    // SAFETY: Win32 clipboard APIs with checked return values; memory is freed
    // on any error before SetClipboardData takes ownership.
    unsafe {
-      if OpenClipboard(ptr::null_mut()) == 0 {
-         return Err(os_err("OpenClipboard"));
+      let mut opened = false;
+      for _ in 0..30 {
+         if OpenClipboard(ptr::null_mut()) != 0 {
+            opened = true;
+            break;
+         }
+         thread::sleep(Duration::from_millis(10));
       }
-      if EmptyClipboard() == 0 {
-         let err = os_err("EmptyClipboard");
-         CloseClipboard();
-         return Err(err);
+      if !opened {
+         return Err(os_err("OpenClipboard"));
       }
       let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
       if mem.is_null() {
@@ -728,7 +797,24 @@ fn copy(text: &str) -> Result<(), Error> {
          return Err(err);
       }
       ptr::copy_nonoverlapping(units.as_ptr(), locked.cast::<u16>(), units.len());
-      GlobalUnlock(mem);
+      SetLastError(0);
+      if GlobalUnlock(mem) == 0 {
+         let err = std::io::Error::last_os_error();
+         if err.raw_os_error().is_some_and(|code| code != 0) {
+            let err = Error::Platform {
+               message: format!("GlobalUnlock: {err}"),
+            };
+            GlobalFree(mem);
+            CloseClipboard();
+            return Err(err);
+         }
+      }
+      if EmptyClipboard() == 0 {
+         let err = os_err("EmptyClipboard");
+         GlobalFree(mem);
+         CloseClipboard();
+         return Err(err);
+      }
       if SetClipboardData(CF_UNICODETEXT, mem).is_null() {
          let err = os_err("SetClipboardData");
          GlobalFree(mem);
@@ -991,14 +1077,23 @@ fn set_autostart(mode: Autostart) -> Result<(), Error> {
 /// is closed would open it without Sunbird. Registrations naming another exe,
 /// like the Electron client's, stay untouched.
 fn claim_links() -> Result<(), Error> {
-   let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
-   let phoenix = phoenix_exe()?;
-   let watched = open_key(PROTOCOL_KEY, KEY_NOTIFY)?;
-   spawn_watch("discord links", watched, move || {
-      let reclaim = read_value(LINK_KEY, "")
-         .is_none_or(|current| current != command && current.to_lowercase().contains(&phoenix));
-      if reclaim { write_value(LINK_KEY, "", Some(&command)) } else { Ok(()) }
-   })
+   if CLAIM_LINKS.swap(true, Ordering::AcqRel) {
+      return Ok(());
+   }
+   let result = (|| -> Result<(), Error> {
+      let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
+      let phoenix = phoenix_exe()?;
+      let watched = open_key(PROTOCOL_KEY, KEY_NOTIFY)?;
+      spawn_watch("discord links", watched, move || {
+         let reclaim = read_value(LINK_KEY, "")
+            .is_none_or(|current| current != command && current.to_lowercase().contains(&phoenix));
+         if reclaim { write_value(LINK_KEY, "", Some(&command)) } else { Ok(()) }
+      })
+   })();
+   if result.is_err() {
+      CLAIM_LINKS.store(false, Ordering::Release);
+   }
+   result
 }
 
 /// Sends Discord's own start-at-login entry through the launcher. Discord's
@@ -1006,28 +1101,37 @@ fn claim_links() -> Result<(), Error> {
 /// at login without Sunbird, behind the access gate. Where Sunbird's own entry
 /// exists the value is deleted instead, so login never starts Discord twice.
 fn claim_startup() -> Result<(), Error> {
-   let launcher = installed_launcher()?.display().to_string();
-   let launcher_lower = launcher.to_lowercase();
-   let phoenix = phoenix_exe()?;
-   let watched = open_key(RUN_KEY, KEY_NOTIFY)?;
-   spawn_watch("discord startup", watched, move || {
-      let ours = read_value(RUN_KEY, RUN_VALUE).is_some();
-      for (name, command) in string_values(RUN_KEY)? {
-         if name == RUN_VALUE {
-            continue;
+   if CLAIM_STARTUP.swap(true, Ordering::AcqRel) {
+      return Ok(());
+   }
+   let result = (|| -> Result<(), Error> {
+      let launcher = installed_launcher()?.display().to_string();
+      let launcher_lower = launcher.to_lowercase();
+      let phoenix = phoenix_exe()?;
+      let watched = open_key(RUN_KEY, KEY_NOTIFY)?;
+      spawn_watch("discord startup", watched, move || {
+         let ours = read_value(RUN_KEY, RUN_VALUE).is_some();
+         for (name, command) in string_values(RUN_KEY)? {
+            if name == RUN_VALUE {
+               continue;
+            }
+            let lower = command.to_lowercase();
+            if ours && (lower.contains(&phoenix) || lower.contains(&launcher_lower)) {
+               write_value(RUN_KEY, &name, None)?;
+            } else if let Some(args) =
+               lower.find(&phoenix).and_then(|at| command.get(at + phoenix.len()..))
+            {
+               let rerouted = format!("\"{launcher}\"{}", args.trim_start_matches('"'));
+               write_value(RUN_KEY, &name, Some(&rerouted))?;
+            }
          }
-         let lower = command.to_lowercase();
-         if ours && (lower.contains(&phoenix) || lower.contains(&launcher_lower)) {
-            write_value(RUN_KEY, &name, None)?;
-         } else if let Some(args) =
-            lower.find(&phoenix).and_then(|at| command.get(at + phoenix.len()..))
-         {
-            let rerouted = format!("\"{launcher}\"{}", args.trim_start_matches('"'));
-            write_value(RUN_KEY, &name, Some(&rerouted))?;
-         }
-      }
-      Ok(())
-   })
+         Ok(())
+      })
+   })();
+   if result.is_err() {
+      CLAIM_STARTUP.store(false, Ordering::Release);
+   }
+   result
 }
 
 /// This Discord's exe path, lowercased for matching registry commands.
@@ -1042,7 +1146,7 @@ fn phoenix_exe() -> Result<String, Error> {
 }
 
 /// Runs `check` now and again after every change under `watched`, on a thread
-/// of its own, until it fails.
+/// of its own.
 fn spawn_watch(
    what: &'static str,
    watched: isize,
@@ -1053,11 +1157,11 @@ fn spawn_watch(
       let changed = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
       if changed.is_null() {
          log::warn!("{what}: CreateEventW: {}", std::io::Error::last_os_error());
+         // SAFETY: `watched` was opened by the caller for this watcher.
+         unsafe { RegCloseKey(watched) };
          return;
       }
       loop {
-         // Armed before the check, so a write between the check and the wait
-         // still signals.
          // SAFETY: `watched` is open with KEY_NOTIFY and `changed` is a live
          // event.
          let armed =
@@ -1065,14 +1169,18 @@ fn spawn_watch(
          if armed != 0 {
             let err = std::io::Error::from_raw_os_error(armed);
             log::warn!("{what}: RegNotifyChangeKeyValue: {err}");
-            return;
+            break;
          }
          if let Err(err) = check() {
             log::warn!("{what}: {err}");
-            return;
          }
          // SAFETY: `changed` is a live event handle.
          unsafe { WaitForSingleObject(changed, INFINITE) };
+      }
+      // SAFETY: both handles are owned by this watcher and closed once here.
+      unsafe {
+         CloseHandle(changed);
+         RegCloseKey(watched);
       }
    };
    thread::Builder::new()
@@ -1091,25 +1199,34 @@ fn spawn_watch(
 fn read_value(sub_key: &str, name: &str) -> Option<String> {
    let sub_key = wide(sub_key);
    let name = (!name.is_empty()).then(|| wide(name));
-   let mut buf = [0u16; 1024];
-   let mut len = u32::try_from(size_of_val(&buf)).unwrap_or(u32::MAX);
-   // SAFETY: `sub_key` and `name` are NUL-terminated and `len` is `buf`'s size
-   // in bytes.
-   let read = unsafe {
-      RegGetValueW(
-         HKEY_CURRENT_USER,
-         sub_key.as_ptr(),
-         name.as_ref().map_or(ptr::null(), Vec::as_ptr),
-         RRF_RT_REG_SZ,
-         ptr::null_mut(),
-         buf.as_mut_ptr().cast(),
-         &raw mut len,
-      )
-   };
-   if read != 0 {
-      return None;
+   let mut buf = vec![0u16; 1024];
+   loop {
+      let mut len = u32::try_from(size_of_val(buf.as_slice())).unwrap_or(u32::MAX);
+      // SAFETY: `sub_key` and `name` are NUL-terminated and `len` is `buf`'s size
+      // in bytes.
+      let read = unsafe {
+         RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_key.as_ptr(),
+            name.as_ref().map_or(ptr::null(), Vec::as_ptr),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+         )
+      };
+      match read {
+         0 => return Some(utf16_text(&buf[..len as usize / 2])),
+         ERROR_MORE_DATA => {
+            let needed = (len as usize).div_ceil(2).max(buf.len() * 2);
+            if needed > 1_048_576 {
+               return None;
+            }
+            buf.resize(needed, 0);
+         },
+         _ => return None,
+      }
    }
-   Some(utf16_text(&buf[..len as usize / 2]))
 }
 
 /// The string values of `HKEY_CURRENT_USER\{sub_key}` as names and data.

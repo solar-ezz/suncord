@@ -29,6 +29,7 @@ use std::{
 use misstep::ResultExt as _;
 
 const ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+const ACCESS_TYPE_NAMED_PROXY: u32 = 3;
 const FLAG_SECURE: u32 = 0x0080_0000;
 const FLAG_ASYNC: u32 = 0x1000_0000;
 const QUERY_STATUS_CODE_NUMBER: u32 = 0x13 | 0x2000_0000;
@@ -104,6 +105,46 @@ unsafe extern "system" {
       flags: u32,
       reserved: usize,
    ) -> usize;
+   fn WinHttpGetDefaultProxyConfiguration(config: *mut ProxyConfig) -> i32;
+   fn WinHttpGetIEProxyConfigForCurrentUser(config: *mut IeProxyConfig) -> i32;
+}
+
+#[repr(C)]
+struct ProxyConfig {
+   access_type: u32,
+   proxy:       *mut u16,
+   bypass:      *mut u16,
+}
+
+#[repr(C)]
+struct IeProxyConfig {
+   auto_detect:      i32,
+   auto_config_url:  *mut u16,
+   proxy:            *mut u16,
+   bypass:           *mut u16,
+   reserved:         u32,
+}
+
+fn current_user_auto_proxy() -> bool {
+   let mut config = IeProxyConfig {
+      auto_detect:     0,
+      auto_config_url: ptr::null_mut(),
+      proxy:           ptr::null_mut(),
+      bypass:          ptr::null_mut(),
+      reserved:        0,
+   };
+   // SAFETY: `config` holds the values the call writes.
+   let ok = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&raw mut config) } != 0;
+   let auto = ok && (config.auto_detect != 0 || !config.auto_config_url.is_null());
+   if ok {
+      // SAFETY: the strings came from the configuration call above.
+      unsafe {
+         GlobalFree(config.auto_config_url.cast());
+         GlobalFree(config.proxy.cast());
+         GlobalFree(config.bypass.cast());
+      }
+   }
+   auto
 }
 
 #[repr(C)]
@@ -116,6 +157,7 @@ type StatusCallback = unsafe extern "system" fn(*mut c_void, usize, u32, *mut c_
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+   fn GlobalFree(memory: *mut c_void) -> *mut c_void;
    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
    fn FormatMessageW(
       flags: u32,
@@ -262,7 +304,7 @@ fn note_status(state: &CallbackState, status: u32, info: *mut c_void, len: u32) 
          if status == CALLBACK_READ_COMPLETE {
             // READ_COMPLETE reports the byte count in `len`; the bytes are
             // already in the buffer handed to WinHttpReadData.
-            inner.read = len as usize;
+            inner.read = (len as usize).min(READ_CHUNK);
          }
          inner.seen |= status;
       },
@@ -406,19 +448,34 @@ fn get(
    let deadline = Instant::now() + limit;
    let target = Target::parse(url)?;
    let agent = wide("Sunbird");
-   // SAFETY: `agent` is NUL-terminated.
-   let session = Handle::new(
+   let mut config = ProxyConfig {
+      access_type: 0,
+      proxy:       ptr::null_mut(),
+      bypass:      ptr::null_mut(),
+   };
+   // SAFETY: `config` holds the values the call writes.
+   let configured = unsafe { WinHttpGetDefaultProxyConfiguration(&raw mut config) } != 0;
+   let (access_type, proxy, bypass) = if !current_user_auto_proxy()
+      && configured
+      && config.access_type == ACCESS_TYPE_NAMED_PROXY
+      && !config.proxy.is_null()
+   {
+      (ACCESS_TYPE_NAMED_PROXY, config.proxy, config.bypass)
+   } else {
+      (ACCESS_TYPE_AUTOMATIC_PROXY, ptr::null_mut(), ptr::null_mut())
+   };
+   // SAFETY: `agent` is NUL-terminated and the proxy strings outlive the call.
+   let raw_session = unsafe {
+      WinHttpOpen(agent.as_ptr(), access_type, proxy, bypass, FLAG_ASYNC)
+   };
+   if configured {
+      // SAFETY: the strings came from the configuration call above.
       unsafe {
-         WinHttpOpen(
-            agent.as_ptr(),
-            ACCESS_TYPE_AUTOMATIC_PROXY,
-            ptr::null(),
-            ptr::null(),
-            FLAG_ASYNC,
-         )
-      },
-      "WinHttpOpen",
-   )?;
+         GlobalFree(config.proxy.cast());
+         GlobalFree(config.bypass.cast());
+      }
+   }
+   let session = Handle::new(raw_session, "WinHttpOpen")?;
    // SAFETY: a live session and a callback with the documented signature.
    if unsafe { WinHttpSetStatusCallback(session.0, Some(on_status), CALLBACK_ALL_NOTIFICATIONS, 0) }
       == usize::MAX

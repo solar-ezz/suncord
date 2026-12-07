@@ -14,6 +14,7 @@ use std::{
    ptr,
    sync::atomic::{
       AtomicBool,
+      AtomicUsize,
       Ordering,
    },
    thread,
@@ -38,6 +39,7 @@ const VK_RMENU: i32 = 0xA5;
 const VK_F1: usize = 0x70;
 
 static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+static HOOK_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -68,6 +70,7 @@ unsafe extern "system" {
    fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
    fn GetKeyState(vk: i32) -> i16;
    fn SetWindowsHookExW(id: i32, proc: HookProc, module: *mut c_void, thread: u32) -> *mut c_void;
+   fn UnhookWindowsHookEx(hook: *mut c_void) -> i32;
    fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
 }
 
@@ -88,7 +91,14 @@ unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> i
       }
    }
    // SAFETY: passes the message on to the rest of the thread's hooks.
-   unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+   unsafe {
+      CallNextHookEx(
+         HOOK_HANDLE.load(Ordering::Acquire) as *mut c_void,
+         code,
+         wparam,
+         lparam,
+      )
+   }
 }
 
 /// Whether a key press is Sunbird's: `Ctrl+Shift+X`, a plugin's shortcut, or F1
@@ -119,8 +129,9 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
       shift: down(VK_SHIFT),
       alt: down(VK_MENU),
    };
-   if key == b'X' && shortcut.ctrl && shortcut.shift && !shortcut.alt {
-      crate::open_devtools();
+   if key == b'X' && shortcut.ctrl && shortcut.shift && !shortcut.alt && crate::config().is_some()
+   {
+      crate::spawn_dispatch("sunbird-devtools", crate::open_devtools);
       return true;
    }
    (shortcut.ctrl || shortcut.alt) && crate::take_shortcut(shortcut)
@@ -149,12 +160,13 @@ unsafe extern "system" fn enum_discord_windows(hwnd: *mut c_void, lparam: isize)
       }
       let mut cls = [0u16; 128];
       let len = GetClassNameW(hwnd, cls.as_mut_ptr(), 128);
-      if len > 0 {
-         #[expect(clippy::cast_sign_loss, reason = "GetClassNameW length checked > 0")]
-         let name = String::from_utf16_lossy(&cls[..len as usize]);
-         if name == "SunbirdTrayWindow" {
-            return 1;
-         }
+      if len <= 0 {
+         return 1;
+      }
+      #[expect(clippy::cast_sign_loss, reason = "GetClassNameW length checked > 0")]
+      let name = String::from_utf16_lossy(&cls[..len as usize]);
+      if name != "Zed::Window" {
+         return 1;
       }
       let mut rect = Rect {
          left:   0,
@@ -191,14 +203,24 @@ fn hook_window_thread() -> bool {
    }
    // SAFETY: `found` is a live window of this process, and a null module is
    // what a thread hook in this process's own code takes.
-   let hooked = unsafe {
+   let handle = unsafe {
       let thread = GetWindowThreadProcessId(found, ptr::null_mut());
-      thread != 0 && !SetWindowsHookExW(WH_GETMESSAGE, key_hook, ptr::null_mut(), thread).is_null()
+      if thread != 0 {
+         SetWindowsHookExW(WH_GETMESSAGE, key_hook, ptr::null_mut(), thread)
+      } else {
+         ptr::null_mut()
+      }
    };
-   if hooked {
-      log::info!("devtools: Ctrl+Shift+X and plugin shortcuts hooked on Discord's window thread");
+   if handle.is_null() {
+      return false;
    }
-   hooked
+   let old = HOOK_HANDLE.swap(handle as usize, Ordering::AcqRel);
+   if old != 0 {
+      // SAFETY: `old` is a previously stored hook handle.
+      unsafe { UnhookWindowsHookEx(old as *mut c_void) };
+   }
+   log::info!("devtools: Ctrl+Shift+X and plugin shortcuts hooked on Discord's window thread");
+   true
 }
 
 /// Starts a background watcher that hooks Discord's main window thread as
@@ -210,7 +232,7 @@ pub fn start_window_hook() {
    let _ = thread::Builder::new()
       .name("sunbird-hwnd".to_owned())
       .spawn(|| {
-         for _ in 0..240 {
+         loop {
             if hook_window_thread() {
                // Windows drops a hook when the thread that set it exits, so
                // this one stays, asleep, for as long as Discord runs.
@@ -220,6 +242,5 @@ pub fn start_window_hook() {
             }
             thread::sleep(Duration::from_millis(250));
          }
-         log::warn!("devtools: Discord's window never appeared, Ctrl+Shift+X stays off");
       });
 }

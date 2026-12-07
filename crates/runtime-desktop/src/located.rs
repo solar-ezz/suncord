@@ -434,7 +434,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
 }
 
 /// The saved results, as `locators.json` holds them.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Saved {
    key:     String,
    /// The image's address range the addresses were found in.
@@ -524,19 +524,34 @@ pub fn get<T: Serialize + DeserializeOwned>(
 /// Writes what changed for the next start, and logs how many results were
 /// reused.
 pub fn save() {
-   let Some(cache) = cache().take() else {
-      return;
+   let (path, saved, reused, found) = {
+      let guard = cache();
+      let Some(cache) = guard.as_ref() else {
+         return;
+      };
+      if !cache.changed {
+         return;
+      }
+      let values = (
+         cache.path.clone(),
+         cache.saved.clone(),
+         cache.reused,
+         cache.found,
+      );
+      drop(guard);
+      values
    };
-   log::info!(
-      "locators: {} reused, {} found on this build",
-      cache.reused,
-      cache.found
-   );
-   if !cache.changed {
-      return;
-   }
-   if let Err(err) = write_cache(&cache.path, &cache.saved) {
-      log::warn!("locators: could not save {}: {err}", cache.path.display());
+   log::info!("locators: {reused} reused, {found} found on this build");
+   match write_cache(&path, &saved) {
+      Ok(()) => {
+         let mut guard = cache();
+         if let Some(current) = guard.as_mut()
+            && current.saved.results == saved.results
+         {
+            current.changed = false;
+         }
+      },
+      Err(err) => log::warn!("locators: could not save {}: {err}", path.display()),
    }
 }
 

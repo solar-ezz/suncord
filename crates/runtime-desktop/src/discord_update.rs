@@ -73,6 +73,14 @@ const CHANNELS: [&str; 4] = ["canary", "development", "ptb", "stable"];
 /// bypasses the launcher's downgrade guard (`crates/inject/src/discord.rs`).
 const MANUAL: &str = "manual";
 const MANUAL_LABEL: &str = "manual.label";
+const CLIENTS: [&str; 6] = [
+   "Discord.exe",
+   "DiscordDevelopment.exe",
+   "DiscordCanary.exe",
+   "DiscordPTB.exe",
+   "Discord",
+   "discord-phoenix",
+];
 /// Under [`fetch::LIMIT`], which caps one response.
 const CHUNK: u64 = 4 << 20;
 const RETRIES: u32 = 3;
@@ -300,13 +308,52 @@ pub fn check() {
    thread::spawn(|| set(pinned().unwrap_or_else(State::Failed)));
 }
 
+fn staged_ready(dir: &Path) -> bool {
+   packaged_client(dir).is_some()
+      || CLIENTS
+         .iter()
+         .any(|name| dir.join(name).is_file() || dir.join("bin").join(name).is_file())
+}
+
+fn packaged_client(dir: &Path) -> Option<PathBuf> {
+   let json = fs::read_to_string(dir.join("discord-packaging.json")).ok()?;
+   let (_, rest) = json.split_once("\"runtime_executable\"")?;
+   let name = rest
+      .trim_start()
+      .strip_prefix(':')?
+      .trim_start()
+      .strip_prefix('"')?;
+   let name = &name[..name.find('"')?];
+   let exe = dir.join(name);
+   let inside = Path::new(name)
+      .components()
+      .all(|part| matches!(part, std::path::Component::Normal(_)));
+   (inside && exe.is_file()).then_some(exe)
+}
+
+fn retryable_status(status: i32) -> bool {
+   matches!(status, 408 | 429) || (500..600).contains(&status)
+}
+
+fn retryable(err: &fetch::FetchError) -> bool {
+   match err {
+      fetch::FetchError::Platform { .. } => true,
+      fetch::FetchError::Status { status, .. } => retryable_status(*status),
+      fetch::FetchError::TooLarge { .. }
+      | fetch::FetchError::NotHttp { .. }
+      | fetch::FetchError::NotStarted { .. }
+      | fetch::FetchError::Redirected { .. }
+      | fetch::FetchError::Backend(_) => false,
+   }
+}
+
 fn pinned() -> Result<State, String> {
    #[cfg(target_os = "linux")]
    if managed_root().is_none() {
       return Ok(State::Unmanaged);
    }
    let dir = staging()?;
-   if dir.join(MANUAL).is_dir() {
+   if staged_ready(&dir.join(MANUAL)) {
       let label = fs::read_to_string(dir.join(MANUAL_LABEL))
          .ok()
          .map(|text| text.trim().to_owned())
@@ -325,7 +372,7 @@ fn pinned() -> Result<State, String> {
    if installed.is_some_and(|installed| installed >= pinned) {
       return Ok(State::Current);
    }
-   if dir.join(&pinned_distro.version).is_dir() {
+   if staged_ready(&dir.join(&pinned_distro.version)) {
       return Ok(State::Ready(format!("Discord {}", pinned_distro.version)));
    }
    Ok(State::Available(Distro {
@@ -645,8 +692,6 @@ pub fn cancel() {
 /// Restarts Discord through the launcher, which installs the staged build
 /// while Discord is closed.
 pub fn restart() {
-   // An older launcher would start Discord without installing it.
-   crate::recovery::refresh_launcher();
    if let Err(err) = crate::recovery::restart() {
       phoenix_ui_desktop::toast(&format!("Couldn't restart Discord: {err}"));
    }
@@ -763,16 +808,37 @@ fn fetch_package(distro: &Distro, to: &Path) -> Result<(), String> {
       }
       let range = format!("bytes={done}-{}", (done + CHUNK).min(distro.size) - 1);
       let mut tries = 1..=RETRIES;
-      let chunk = loop {
-         match fetch::get_with(&distro.url, vec![("Range".to_owned(), range.clone())]) {
-            Err(fetch::FetchError::Platform { message, .. }) if tries.next().is_some() => {
-               log::warn!("discord update: at {done}: {message}, retrying");
+      let response = loop {
+         let result = fetch::send(&fetch::Request {
+            url:              distro.url.clone(),
+            method:           "GET".to_owned(),
+            headers:          vec![("Range".to_owned(), range.clone())],
+            body:             None,
+            follow_redirects: true,
+         });
+         match result {
+            Err(err) if retryable(&err) && tries.next().is_some() => {
+               log::warn!("discord update: at {done}: {err}, retrying");
+               thread::sleep(RETRY_WAIT);
+            },
+            Ok(response) if retryable_status(response.status) && tries.next().is_some() => {
+               log::warn!(
+                  "discord update: at {done}: HTTP {}, retrying",
+                  response.status
+               );
                thread::sleep(RETRY_WAIT);
             },
             result => break result,
          }
       }
       .map_err(|err| format!("Discord's package didn't download: {err}"))?;
+      if response.status != 206 && !(done == 0 && response.status == 200) {
+         return Err(format!(
+            "Discord's package didn't download: HTTP {} at {done}",
+            response.status
+         ));
+      }
+      let chunk = response.body;
       let len = chunk.len() as u64;
       if len == 0 || done + len > distro.size {
          return Err(format!("Discord's server sent {len} bytes at {done}"));

@@ -215,7 +215,11 @@ pub fn sync(local: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> 
    ];
    if remove {
       for (lnk, ..) in &links {
-         let _ = fs::remove_file(lnk);
+         if let Err(err) = fs::remove_file(lnk)
+            && err.kind() != std::io::ErrorKind::NotFound
+         {
+            return Err(err.into());
+         }
       }
       return Ok(());
    }

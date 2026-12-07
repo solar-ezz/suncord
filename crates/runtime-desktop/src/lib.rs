@@ -1018,12 +1018,16 @@ impl Platform for Desktop {
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       let drawn = None::<u64>;
       let meta = |key| store::meta(&database, key).ok().flatten();
+      let stored = meta("selected")
+         .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
+         .map(|selected| selected.channel_id);
+      let drawn = drawn.map(|channel| channel.to_string());
+      #[cfg(windows)]
+      let channel = stored.or(drawn);
+      #[cfg(not(windows))]
+      let channel = drawn.or(stored);
       Here {
-         channel: drawn.map(|channel| channel.to_string()).or_else(|| {
-            meta("selected")
-               .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
-               .map(|selected| selected.channel_id)
-         }),
+         channel,
          guild:   None,
          me:      meta("me")
             .and_then(|raw| serde_json::from_str::<Me>(&raw).ok())
@@ -1145,7 +1149,14 @@ impl Platform for Desktop {
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       phoenix_ui_desktop::open_url(url).map_err(|err| {
-         log::warn!("open {url}: {err}");
+         let origin = match url.split_once("://") {
+            Some((scheme, rest)) => format!(
+               "{scheme}://{}",
+               rest.split(['/', '?', '#']).next().unwrap_or_default()
+            ),
+            None => "<no scheme>".to_owned(),
+         };
+         log::warn!("open {origin}: {err}");
          UiRefusal::Failed
       })
    }

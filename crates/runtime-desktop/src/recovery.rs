@@ -42,9 +42,13 @@ pub fn start() {
    if RUNNING.swap(true, Ordering::AcqRel) {
       return;
    }
-   let _ = std::thread::Builder::new()
+   if let Err(err) = std::thread::Builder::new()
       .name("sunbird-recovery".to_owned())
-      .spawn(run);
+      .spawn(run)
+   {
+      log::warn!("recovery: {err}");
+      RUNNING.store(false, Ordering::Release);
+   }
 }
 
 fn run() {
@@ -107,9 +111,6 @@ fn run() {
          failed_plugins.join("; ")
       );
    }
-   // An old Windows launcher ignores `--wait-pid` and would find this
-   // Discord still running.
-   refresh_launcher();
    log::info!("recovery: installed Sunbird {version}, restarting");
    if let Err(err) = restart() {
       alert(
@@ -125,6 +126,7 @@ fn run() {
 /// Spawns the launcher to start Discord again once this process exits, then
 /// exits. Returns only when it could not.
 pub fn restart() -> Result<(), String> {
+   refresh_launcher();
    let launcher = phoenix_ui_desktop::launcher().ok_or("the Sunbird launcher is not installed")?;
    spawn_after_exit(&launcher, std::process::id())
       .map_err(|err| format!("{}: {err}", launcher.display()))?;

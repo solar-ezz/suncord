@@ -515,11 +515,14 @@ pub fn arg_use(abi: Abi, index: usize, code: &[u8], ip: usize) -> ArgUse {
       OpKind,
    };
 
+   let Some(arg) = abi.arg_regs().get(index).copied() else {
+      return ArgUse::default();
+   };
    let mut decoder = Decoder::with_ip(64, code, ip as u64, DecoderOptions::NONE);
    let mut factory = InstructionInfoFactory::new();
    let mut constants = Constants::default();
    let mut tracker = ArgTracker {
-      held:     vec![(abi.arg(index), Holds::Pointer(0))],
+      held:     vec![(arg, Holds::Pointer(0))],
       constant: Vec::new(),
       spilled:  Vec::new(),
       found:    ArgUse::default(),
@@ -836,6 +839,7 @@ pub struct Regs {
    pub r8:  u64,
    pub rdx: u64,
    pub rcx: u64,
+   pub rax: u64,
    /// The caller's return address.
    pub ret: u64,
 }
@@ -948,18 +952,18 @@ fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
    code
 }
 
-/// Saves the argument registers, calls `observer(ctx, &regs)` on a 16-byte
-/// aligned stack with its shadow space and restores them.
+/// Saves the argument registers and `rax`, calls `observer(ctx, &regs)` on a
+/// 16-byte aligned stack with its shadow space and restores them.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
    let mut code = vec![
-      0x51, 0x52, 0x41, 0x50, 0x41, 0x51, // push rcx, rdx, r8, r9
-      0x48, 0x83, 0xEC, 0x68, // sub rsp, 0x68
+      0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, // push rax, rcx, rdx, r8, r9
+      0x48, 0x83, 0xEC, 0x70, // sub rsp, 0x70
       0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20, // movdqu [rsp+0x20], xmm0
       0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqu [rsp+0x30], xmm1
       0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqu [rsp+0x40], xmm2
       0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50, // movdqu [rsp+0x50], xmm3
-      0x48, 0x8D, 0x54, 0x24, 0x68, // lea rdx, [rsp+0x68]
+      0x48, 0x8D, 0x54, 0x24, 0x70, // lea rdx, [rsp+0x70]
       0x48, 0xB9, // mov rcx, imm64
    ];
    code.extend(ctx.to_le_bytes());
@@ -971,8 +975,8 @@ fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
       0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30, // movdqu xmm1, [rsp+0x30]
       0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40, // movdqu xmm2, [rsp+0x40]
       0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50, // movdqu xmm3, [rsp+0x50]
-      0x48, 0x83, 0xC4, 0x68, // add rsp, 0x68
-      0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, // pop r9, r8, rdx, rcx
+      0x48, 0x83, 0xC4, 0x70, // add rsp, 0x70
+      0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, // pop r9, r8, rdx, rcx, rax
    ]);
    code
 }
@@ -1100,25 +1104,27 @@ mod tests {
       let stub = stub(ignore, 7);
       let lines = disasm(&stub, 0, 64);
       let text = lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
-      assert_eq!(text[..6], [
+      assert_eq!(text[..7], [
+         "push rax",
          "push rcx",
          "push rdx",
          "push r8",
          "push r9",
-         "sub rsp,68h",
+         "sub rsp,70h",
          "movdqu [rsp+20h],xmm0"
       ]);
-      assert!(text.contains(&"lea rdx,[rsp+68h]".to_owned()));
+      assert!(text.contains(&"lea rdx,[rsp+70h]".to_owned()));
       assert!(text.contains(&"mov rcx,7".to_owned()));
       assert!(text.contains(&"call rax".to_owned()));
       // Win64 hands the observer its shadow space, so `rsp` comes back before
       // the argument registers do.
-      assert_eq!(text[text.len() - 5..], [
-         "add rsp,68h",
+      assert_eq!(text[text.len() - 6..], [
+         "add rsp,70h",
          "pop r9",
          "pop r8",
          "pop rdx",
-         "pop rcx"
+         "pop rcx",
+         "pop rax"
       ]);
       assert_eq!(stub.len(), lines.iter().map(|line| line.len).sum::<usize>());
    }

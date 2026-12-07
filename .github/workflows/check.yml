@@ -61,8 +61,11 @@ jobs:
           if [ -n "$DESKTOP" ]; then
             curl -fsSL "$DESKTOP" -o Discord.exe
             check windows Discord.exe
-          else
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             echo "::notice::DISCORD_EXE_URL is unset, windows skipped"
+          else
+            echo "::error::DISCORD_EXE_URL is unset"
+            missed=1
           fi
           if [ -n "$LINUX" ]; then
             appimage "$LINUX" linux

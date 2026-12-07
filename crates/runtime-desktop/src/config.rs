@@ -137,6 +137,35 @@ static SAVE: Mutex<()> = Mutex::new(());
 /// overwrite a file whose contents were never seen.
 static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The defaults an unreadable load handed out, so a later save can tell the
+/// edits made since from the values the file actually holds.
+static FAILED_BASE: Mutex<Option<LauncherConfig>> = Mutex::new(None);
+
+fn overlay(mut disk: LauncherConfig, failed: LauncherConfig, current: LauncherConfig) -> LauncherConfig {
+   if current.onboarded != failed.onboarded {
+      disk.onboarded = current.onboarded;
+   }
+   if current.auto_start != failed.auto_start {
+      disk.auto_start = current.auto_start;
+   }
+   if current.start_minimized != failed.start_minimized {
+      disk.start_minimized = current.start_minimized;
+   }
+   if current.auto_update != failed.auto_update {
+      disk.auto_update = current.auto_update;
+   }
+   if current.patch_build_expiry != failed.patch_build_expiry {
+      disk.patch_build_expiry = current.patch_build_expiry;
+   }
+   if current.developer_mode != failed.developer_mode {
+      disk.developer_mode = current.developer_mode;
+   }
+   if current.channel != failed.channel {
+      disk.channel = current.channel;
+   }
+   disk
+}
+
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
    *CURRENT
@@ -153,7 +182,9 @@ fn load_from_disk() -> LauncherConfig {
          Err(err) => {
             log::warn!("launcher.conf could not be read: {err}");
             UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
-            LauncherConfig::default()
+            let fallback = LauncherConfig::default();
+            *FAILED_BASE.lock().unwrap_or_else(PoisonError::into_inner) = Some(fallback);
+            fallback
          },
       }
    })
@@ -168,11 +199,28 @@ pub fn update(change: impl FnOnce(&mut LauncherConfig)) {
 /// Writes the current config and updates the OS login entry to match it.
 fn save() -> Result<(), String> {
    let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
-   let config = load();
-   if UNREADABLE.load(std::sync::atomic::Ordering::Relaxed) {
-      return Err("launcher.conf could not be read, leaving it untouched".to_owned());
-   }
+   let mut config = load();
    let path = path().ok_or("the runtime has not started")?;
+   if UNREADABLE.load(std::sync::atomic::Ordering::Relaxed) {
+      match std::fs::read_to_string(&path) {
+         Ok(text) => {
+            let mut guard = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
+            let latest = *guard.get_or_insert_with(load_from_disk);
+            let failed = FAILED_BASE
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .unwrap_or_default();
+            config = overlay(LauncherConfig::parse(&text), failed, latest);
+            *guard = Some(config);
+            drop(guard);
+            *FAILED_BASE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            UNREADABLE.store(false, std::sync::atomic::Ordering::Relaxed);
+         },
+         Err(_) => {
+            return Err("launcher.conf could not be read, leaving it untouched".to_owned());
+         },
+      }
+   }
    // Written aside and moved, so a crash mid-write never leaves a partial
    // config a next start would read without its keys.
    let tmp = path.with_extension("conf.tmp");

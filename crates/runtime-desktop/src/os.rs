@@ -140,6 +140,10 @@ mod windows {
          unsafe { EnumWindows(redraw_zed_window, (&raw const target).addr().cast_signed()) };
       }
 
+      fn request_frames() {
+         crate::modal::force_redraw();
+      }
+
       fn current_thread_id() -> u32 {
          // SAFETY: no preconditions.
          unsafe { GetCurrentThreadId() }

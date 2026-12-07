@@ -17,11 +17,16 @@ use std::{
    path::PathBuf,
    sync::{
       Arc,
+      Mutex,
       OnceLock,
       atomic::{
          AtomicBool,
          Ordering,
       },
+   },
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -118,10 +123,20 @@ impl TrayAction {
          return;
       };
       match self {
-         Self::OpenDevtools => open_devtools(),
+         Self::OpenDevtools => {
+            spawn_dispatch("sunbird-devtools", open_devtools);
+         },
          Self::ReloadAll => {
-            if let Some(reload) = &config.on_reload_all {
-               reload();
+            if let Some(reload) = config.on_reload_all.clone()
+               && !RELOAD_RUNNING.swap(true, Ordering::AcqRel)
+            {
+               let spawned = spawn_dispatch("sunbird-reload", move || {
+                  reload();
+                  RELOAD_RUNNING.store(false, Ordering::Release);
+               });
+               if !spawned {
+                  RELOAD_RUNNING.store(false, Ordering::Release);
+               }
             }
          },
          Self::CheckUpdates => {
@@ -133,13 +148,14 @@ impl TrayAction {
             if let Some(restart) = config.on_safe_restart.clone() {
                // Restarting exits the process, so it runs off the menu's
                // thread.
-               std::thread::spawn(move || restart());
+               spawn_dispatch("sunbird-restart", move || restart());
             }
          },
          Self::CopyUrl => {
             let url = (config.devtools_url)();
-            if copy(&url).is_ok() {
-               Os::notify("Sunbird", &format!("Copied {url}"));
+            match copy(&url) {
+               Ok(()) => Os::notify("Sunbird", "Copied DevTools URL"),
+               Err(err) => log::warn!("tray: could not copy the DevTools URL: {err}"),
             }
          },
          Self::OpenPlugins => {
@@ -348,15 +364,46 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
+fn has_allowed_scheme(url: &str) -> bool {
+   ["https://", "http://", "discord://"].iter().any(|scheme| {
+      url.get(..scheme.len())
+         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+   })
+}
+
+static RELOAD_RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn spawn_dispatch<F: FnOnce() + Send + 'static>(name: &str, work: F) -> bool {
+   match std::thread::Builder::new().name(name.to_owned()).spawn(work) {
+      Ok(_) => true,
+      Err(err) => {
+         log::warn!("{name}: {err}");
+         false
+      },
+   }
+}
+
+static LAST_OPEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
 /// Opens `url` in the system's default browser / handler.
 pub fn open_url(url: &str) -> Result<(), Error> {
-   if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
-   {
+   if !has_allowed_scheme(url) {
       return Err(Error::Platform {
          message: format!("refusing to open non-web URL: {url}"),
       });
    }
-   Os::open(url)
+   let mut last = LAST_OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+   let duplicate = last
+      .as_ref()
+      .is_some_and(|(seen, at)| seen == url && at.elapsed() < Duration::from_millis(250));
+   if duplicate {
+      return Ok(());
+   }
+   let result = Os::open(url);
+   if result.is_ok() {
+      *last = Some((url.to_owned(), Instant::now()));
+   }
+   result
 }
 
 type InApp = Box<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;

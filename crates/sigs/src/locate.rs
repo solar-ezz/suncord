@@ -2324,6 +2324,53 @@ pub fn entry_moved(image: &Image<'_>, func: usize) -> Found<usize> {
       .map_err(|err| format!("{func:#x}: {err}"))
 }
 
+fn stack_reads(op: Op) -> ([(Reg, isize); 2], usize) {
+   match op {
+      Op::Load { base, offset, .. }
+      | Op::CmpMem { base, offset, .. }
+      | Op::TestMem { base, offset, .. }
+      | Op::Offset { base, offset, .. }
+      | Op::Atomic { base, offset } => ([(base, offset), (0, 0)], 1),
+      Op::LoadPair {
+         base,
+         offset,
+         size,
+         ..
+      } => ([(base, offset), (base, offset + isize::from(size))], 2),
+      _ => ([(0, 0), (0, 0)], 0),
+   }
+}
+
+fn highest_stack_read(
+   ix: &Index<'_>,
+   steps: &mut [Step],
+   first: isize,
+   width: isize,
+) -> Option<isize> {
+   const MOST: isize = 32;
+   for step in steps.iter_mut() {
+      if let Native::Arm64(Insn::Writeback { rn, imm, .. }) = step.native {
+         step.writeback = Some((rn, imm));
+      }
+   }
+   let mut highest = None::<isize>;
+   crate::index::flow::walk(ix.isa, steps, |_, step, vals| {
+      if matches!(step.op, Op::Offset { reg, .. } if reg == ix.isa.sp()) {
+         return;
+      }
+      let (reads, count) = stack_reads(step.op);
+      for &(base, offset) in &reads[..count] {
+         if let crate::index::flow::Val::Stack(at) = vals[usize::from(base)] {
+            let slot = at + offset - first;
+            if slot >= 0 && slot % width == 0 && slot < MOST * width {
+               highest = highest.max(Some(slot / width));
+            }
+         }
+      }
+   });
+   highest
+}
+
 /// How many integer arguments `func` takes, from the highest incoming stack
 /// slot it reads.
 ///
@@ -2331,7 +2378,6 @@ pub fn entry_moved(image: &Image<'_>, func: usize) -> Found<usize> {
 /// Detours forward this many, as builds add arguments silently.
 #[must_use]
 pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
-   const MOST: isize = 32;
    let regs = (0..16).take_while(|&n| ix.isa.arg(n).is_some()).count();
    // Win64 callers reserve 32 bytes of home space under the stack arguments.
    let first: isize = match ix.isa {
@@ -2343,24 +2389,8 @@ pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
    };
    let width = isize::try_from(ix.image.pointer_width).ok()?;
    let mut steps = func.steps();
-   // An arm64 opening can move `sp` with a single pre-indexed `str`, which
-   // `Op` leaves out.
-   for step in &mut steps {
-      if let Native::Arm64(Insn::Writeback { rn, imm, .. }) = step.native {
-         step.writeback = Some((rn, imm));
-      }
-   }
-   let mut highest = None::<isize>;
-   crate::index::flow::walk(ix.isa, &steps, |_, step, vals| {
-      if let Op::Load { base, offset, .. } = step.op
-         && let crate::index::flow::Val::Stack(at) = vals[usize::from(base)]
-      {
-         let slot = at + offset - first;
-         if slot >= 0 && slot % width == 0 && slot < MOST * width {
-            highest = highest.max(Some(slot / width));
-         }
-      }
-   });
+   let highest = highest_stack_read(ix, &mut steps, first, width)
+      .or_else(|| highest_stack_read(ix, &mut func.flat_steps(), first, width));
    Some(regs + 1 + usize::try_from(highest?).ok()?)
 }
 

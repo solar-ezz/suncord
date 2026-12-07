@@ -12,7 +12,7 @@ Fast build, patch, install, hot-reload, and live debug CLI for Phoenix Unlock.
 .\scripts\dev.ps1 -Events view        # Inspect recent view/host events
 .\scripts\dev.ps1 -Tree               # Dump live Phoenix view tree from root
 .\scripts\dev.ps1 -Eval "phoenix.ui.root()"
-.\scripts\dev.ps1 -Test               # Run fast desktop Rust unit tests (phoenix-ui-mobile, phoenix-ui-desktop, phoenix-wire)
+.\scripts\dev.ps1 -Test               # Run fast desktop Rust unit tests (phoenix-ui-mobile, phoenix-ui-desktop, phoenix-wire, phoenix-inject)
 .\scripts\dev.ps1 -Desktop            # Same loop for Desktop Phoenix: build, copy plugins, restart Discord through the injector
 .\scripts\dev.ps1 -Desktop -Logs      # Any debug-shell command above, against Desktop Phoenix (no adb)
 .\scripts\dev.ps1 -Desktop -Events MESSAGE  # Gateway events, Discord's API requests and native hook hits on desktop
@@ -47,8 +47,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSBoundParameters.ContainsKey("Eval") -and [string]::IsNullOrWhiteSpace($Eval)) { throw "-Eval needs a non-empty expression" }
+if ($PSBoundParameters.ContainsKey("HotReload") -and [string]::IsNullOrWhiteSpace($HotReload)) { throw "-HotReload needs a plugin name" }
+if ($PSBoundParameters.ContainsKey("Pr") -and $Pr -le 0) { throw "-Pr needs a PR number greater than 0" }
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "E:\phoenix-build\target" }
+$DiscordProcesses = @("Discord", "DiscordDevelopment", "DiscordCanary", "DiscordPTB")
+$TargetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath([IO.Path]::Combine($RepoRoot, $env:CARGO_TARGET_DIR)) } elseif (Test-Path "E:\") { "E:\phoenix-build\target" } else { Join-Path $RepoRoot "target" }
 $OutApk = if ($env:PHOENIX_OUT_APK) { $env:PHOENIX_OUT_APK } else { "E:\phoenix-build\phoenix-updated.apk" }
 $SplitDir = if ($env:PHOENIX_SPLITS) { $env:PHOENIX_SPLITS } else { Join-Path (Split-Path $RepoRoot -Parent) "arm64\dl" }
 
@@ -72,6 +76,17 @@ function Forward-DebugShell {
    if ($Desktop) { return }
    adb start-server | Out-Null
    adb forward tcp:4242 tcp:4242 | Out-Null
+}
+
+function Stop-DiscordPhoenix {
+   $procs = Get-Process $DiscordProcesses -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -like "*DiscordPhoenix*" }
+   if (-not $procs) { return }
+   $procs | Stop-Process -Force
+   $procs | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+   $left = Get-Process $DiscordProcesses -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -like "*DiscordPhoenix*" }
+   if ($left) { throw "Discord did not exit" }
 }
 
 # Desktop's shell is always on, so it wants the per-start token it writes
@@ -98,7 +113,7 @@ if ($Test) {
    Push-Location $RepoRoot
    try {
       $env:CARGO_TARGET_DIR = $TargetDir
-      cargo +stable-x86_64-pc-windows-gnu test -p phoenix-ui-mobile -p phoenix-ui-desktop -p phoenix-wire
+      cargo +stable-x86_64-pc-windows-gnu test -p phoenix-ui-mobile -p phoenix-ui-desktop -p phoenix-wire -p phoenix-inject
       exit $LASTEXITCODE
    } finally {
       Pop-Location
@@ -185,6 +200,7 @@ if ($HotReload) {
 # plugins. Only the run for the PR's current head counts, so a push after review
 # can't swap in a binary nobody read.
 if ($Pr) {
+   if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { throw "Desktop Phoenix is not supported on ARM64 Windows: the loader and injector are x86_64" }
    $repo = "sunbird-tools/sunbird"
    $head = gh pr view $Pr --repo $repo --json headRefOid -q .headRefOid
    if (-not $head) { throw "PR $Pr not found" }
@@ -198,10 +214,7 @@ if ($Pr) {
       if ($LASTEXITCODE -ne 0) { throw "no windows-x86_64-ci artifact in run $run (still building?)" }
    }
    Write-Host "PR $Pr at $($head.Substring(0, 8)), CI run $run"
-   Get-Process Discord -ErrorAction SilentlyContinue |
-      Where-Object { $_.Path -like "*DiscordPhoenix*" } |
-      Stop-Process -Force
-   Start-Sleep -Milliseconds 500
+   Stop-DiscordPhoenix
    $env:SUNBIRD_DEVTOOLS = "1"
    & (Join-Path $outDir "phoenix-inject.exe") (Join-Path $outDir "phoenix.dll")
    exit $LASTEXITCODE
@@ -210,6 +223,7 @@ if ($Pr) {
 # Desktop Phoenix: build the loader and injector, copy plugins to its home and
 # restart Discord through the injector.
 if ($Desktop) {
+   if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -and (-not $SkipBuild -or -not $NoLaunch)) { throw "Desktop Phoenix is not supported on ARM64 Windows: the loader and injector are x86_64" }
    Push-Location $RepoRoot
    try {
       $profileName = if ($Release) { "release" } else { "dev-fast" }
@@ -221,6 +235,7 @@ if ($Desktop) {
          if (-not (Test-Path (Join-Path $tools "as.exe"))) {
             New-Item -ItemType Directory -Force $tools | Out-Null
             $sysroot = rustup run stable-x86_64-pc-windows-gnu rustc --print sysroot
+            if ($LASTEXITCODE -ne 0) { throw "rustup sysroot lookup failed" }
             Copy-Item (Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained\dlltool.exe") $tools -Force
             Copy-Item (Get-Command as.exe).Source $tools -Force
          }
@@ -246,10 +261,7 @@ if ($Desktop) {
          ForEach-Object { Copy-Item (Resolve-Path (Join-Path $RepoRoot "web\plugins\$($_.name).*") | Where-Object { $_.Path -match '\.(js|wasm)$' }) $pluginDir -Force }
 
       if (-not $NoLaunch) {
-         Get-Process Discord, DiscordDevelopment -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -like "*DiscordPhoenix*" } |
-            Stop-Process -Force
-         Start-Sleep -Milliseconds 500
+         Stop-DiscordPhoenix
          $outDir = Join-Path $TargetDir $profileName
          $injectArgs = @()
          if ($NoRuntime) { $injectArgs += "--no-runtime" }

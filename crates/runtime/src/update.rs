@@ -88,7 +88,7 @@ impl Channel {
    pub fn parse(name: &str) -> Option<Self> {
       Self::ALL
          .into_iter()
-         .find(|channel| channel.name() == name.trim())
+         .find(|channel| channel.name().eq_ignore_ascii_case(name.trim()))
    }
 
    /// The channel's base URL, ending in `/`.

@@ -8,7 +8,8 @@ use std::{
       NonNull,
    },
    sync::{
-      OnceLock,
+      Mutex,
+      PoisonError,
       atomic::AtomicPtr,
    },
 };
@@ -48,10 +49,19 @@ fn errmsg(errno: i32) -> String {
 }
 
 pub fn init() -> Result<(), Error> {
-   static INIT: OnceLock<i32> = OnceLock::new();
+   static INIT: Mutex<Option<i32>> = Mutex::new(None);
 
-   // SAFETY: shadowhook serializes init internally.
-   let errno = *INIT.get_or_init(|| unsafe { shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false) });
+   let errno = {
+      let mut state = INIT.lock().unwrap_or_else(PoisonError::into_inner);
+      let errno = *state.get_or_insert_with(|| {
+         // SAFETY: shadowhook serializes init internally.
+         unsafe { shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false) }
+      });
+      if errno != 0 {
+         *state = None;
+      }
+      errno
+   };
 
    if errno == 0 {
       Ok(())
