@@ -175,17 +175,22 @@ const releases: { repo: string; tag: string; sha256: string }[] = JSON.parse(
 );
 const needExternals = !dev || only.some((name) => !existsSync(`${root}plugins/${name}`));
 const externals: ExternalPin[] = [];
-for (const { repo, tag, sha256 } of needExternals ? releases : []) {
+// A stalled connection would otherwise hang the build until the CI job times out.
+const fetchBytes = async (label: string, url: string) => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`${label}: ${url} answered ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
+};
+// Downloads run together, but results are read back in pin order so the index keeps its order.
+const lists = await Promise.all((needExternals ? releases : []).map(async ({ repo, tag, sha256 }) => {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[\w.-]+$/.test(tag)) throw new Error(`invalid external release: ${repo} ${tag}`);
   const assets = `https://github.com/${repo}/releases/download/${tag}/`;
-  const response = await fetch(`${assets}external.json`);
-  if (!response.ok) throw new Error(`${repo}: ${assets}external.json answered ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const bytes = await fetchBytes(repo, `${assets}external.json`);
   const hash = sha256Hex(bytes);
   if (hash !== sha256) throw new Error(`${repo}: ${assets}external.json has sha256 ${hash}, web/external.json pins ${sha256}`);
   const items: unknown = JSON.parse(bytes.toString('utf8'));
   if (!Array.isArray(items)) throw new Error(`${repo}: ${assets}external.json is not a JSON array`);
-  for (const item of items) {
+  return items.map((item) => {
     if (
       typeof item !== 'object' || item === null
       || typeof item.name !== 'string' || typeof item.sha256 !== 'string'
@@ -193,18 +198,21 @@ for (const { repo, tag, sha256 } of needExternals ? releases : []) {
     ) {
       throw new Error(`${repo}: ${assets}external.json has an invalid plugin entry`);
     }
-    externals.push({ name: item.name, url: item.url, sha256: item.sha256 });
-  }
-}
+    return { name: item.name, url: item.url, sha256: item.sha256 } as ExternalPin;
+  });
+}));
+externals.push(...lists.flat());
 const seenExternals = new Set<string>();
-for (const { name, url, sha256 } of externals) {
-  if (dev && !only.includes(name)) continue;
+const wanted = externals.filter(({ name }) => {
+  if (dev && !only.includes(name)) return false;
   if (seenExternals.has(name)) throw new Error(`${name} appears more than once in web/external.json`);
   seenExternals.add(name);
   if (existsSync(`${root}plugins/${name}`)) throw new Error(`${name} is in both web/external.json and plugins/`);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${name}: ${url} answered ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  return true;
+});
+const downloaded = await Promise.all(wanted.map(({ name, url }) => fetchBytes(name, url)));
+for (const [at, { name, url, sha256 }] of wanted.entries()) {
+  const bytes = downloaded[at];
   const hash = sha256Hex(bytes);
   if (hash !== sha256.toLowerCase()) throw new Error(`${name}: ${url} has sha256 ${hash}, external.json lists ${sha256}`);
   const isWasm = bytes.subarray(0, 4).equals(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
