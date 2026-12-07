@@ -10,6 +10,7 @@ members  = [
   "dearrow",
   "desktop-themes",
   "disable-call-idle",
+  "emoji-spam",
   "example",
   "favorite-anything",
   "fix-embeds",
