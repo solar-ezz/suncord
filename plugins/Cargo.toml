@@ -14,6 +14,7 @@ members  = [
   "favorite-anything",
   "fix-embeds",
   "font-changer",
+  "game-activity-toggle",
   "gif-names",
   "global-badges",
   "hide-composer-buttons",

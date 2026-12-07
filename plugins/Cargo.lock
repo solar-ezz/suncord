@@ -137,6 +137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-activity-toggle"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "gif-names"
 version = "1.0.0"
 dependencies = [
