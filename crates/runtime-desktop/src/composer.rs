@@ -132,9 +132,11 @@ pub mod buttons {
       pub id:    u64,
       pub label: String,
       /// The plugin's ARGB tint.
-      pub tint:  Option<u32>,
+      pub tint:       Option<u32>,
+      /// An ARGB box behind the icon, like the account row's muted mic.
+      pub background: Option<u32>,
       /// The SVG the plugin passed as its icon, registered for drawing.
-      pub icon:  Option<&'static str>,
+      pub icon:       Option<&'static str>,
    }
 
    /// Where a plugin button goes.
@@ -258,6 +260,7 @@ pub mod buttons {
    const ACCOUNT_ANCHOR: &[u8] = b"account-input-pair";
    /// The account row's buttons are 2rem boxes around 1.25rem icons.
    const ACCOUNT_PAD_REMS: f32 = 0.375;
+   const ACCOUNT_GAP_REMS: f32 = 0.5;
    /// The chat bar's icons sit 2.5rem apart, so they follow Discord's zoom:
    /// 1.25rem boxes with 1.25rem between ours, and less before the emoji
    /// button, whose element is wider than its icon.
@@ -374,6 +377,11 @@ pub mod buttons {
       let Some(mut ours) = h_row(0.0, false) else {
          return;
       };
+      // Apart from each other and from Mute, so a boxed button reads as its own.
+      style_div(&mut ours, |s| {
+         s.lengths(&s.at.gap, gpui_rems(ACCOUNT_GAP_REMS));
+         s.length(s.at.padding[1], gpui_rems(ACCOUNT_GAP_REMS));
+      });
       for button in buttons.iter() {
          if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
             ours = push_cell(ours, cell, button, "sunbird-account");
@@ -507,6 +515,10 @@ pub mod buttons {
          s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
          if pad_rems > 0.0 {
             s.lengths(&s.at.padding, gpui_rems(pad_rems));
+         }
+         if let Some(background) = button.background {
+            s.solid_background(gpui::argb_to_hsla(background));
+            s.lengths(&s.at.corner_radii, gpui_rems(0.5));
          }
       });
       if let Some(mut icon) = button

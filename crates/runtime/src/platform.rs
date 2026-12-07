@@ -64,6 +64,8 @@ pub enum IconSpec {
 pub struct ButtonSpec {
    pub label:    String,
    pub icon:     Option<IconSpec>,
+   /// `Danger` draws an icon button in the theme's danger color.
+   pub style:    ButtonStyle,
    /// Drawn in the accent tint, like a toggle that is on.
    pub active:   bool,
    pub disabled: bool,

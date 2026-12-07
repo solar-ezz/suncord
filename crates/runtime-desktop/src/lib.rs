@@ -764,6 +764,10 @@ impl Platform for Desktop {
 
    fn update_button(&self, id: u64, button: &ButtonSpec) {
       const ACCENT: u32 = 0xFF58_65F2;
+      // Danger looks like the account row's muted mic: a `status-danger` icon
+      // on a box that darkens the panel by about 22% (measured, no Mana token
+      // holds it).
+      const DIMMED: u32 = 0x3800_0000;
 
       let slot = MOUNTED
          .lock()
@@ -771,6 +775,16 @@ impl Platform for Desktop {
          .get(&id)
          .copied();
       let label = button.label.clone();
+      let danger = button.style == ButtonStyle::Danger;
+      let tint = if danger {
+         Some(mana_theme::color_to_argb(
+            mana_theme::read_token("status-danger")
+               .unwrap_or_else(|| mana_theme::sunbird_palette().danger),
+         ))
+      } else {
+         button.active.then_some(ACCENT)
+      };
+      let background = danger.then_some(DIMMED);
       match slot {
          Some(slot @ (MountSlot::ComposerActions | MountSlot::AccountActions)) => {
             let place = if slot == MountSlot::AccountActions {
@@ -782,7 +796,8 @@ impl Platform for Desktop {
             buttons::set(place, buttons::Button {
                id,
                label,
-               tint: button.active.then_some(ACCENT),
+               tint,
+               background,
                icon,
             });
          },
@@ -803,7 +818,8 @@ impl Platform for Desktop {
             buttons::Button {
                id,
                label,
-               tint: button.active.then_some(ACCENT),
+               tint,
+               background,
                icon: button.icon.as_ref().and_then(icons::path),
             },
             button.menu.clone(),
