@@ -50,6 +50,8 @@ pub mod image;
 #[cfg(desktop_locators)]
 pub mod macos;
 #[cfg(desktop_locators)]
+pub mod media_loop;
+#[cfg(desktop_locators)]
 pub mod media_viewer;
 #[cfg(desktop_locators)]
 pub mod message;
@@ -94,6 +96,10 @@ pub mod user_link;
 pub mod user_panel;
 #[cfg(desktop_locators)]
 pub mod video;
+#[cfg(desktop_locators)]
+pub mod video_decode;
+#[cfg(desktop_locators)]
+pub mod video_encode;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
@@ -836,6 +842,56 @@ pub const LOCATORS: &[Locator] = &[
             Ok("not a Linux build".to_owned())
          }
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video decode hw",
+      families: DESKTOP,
+      // Windows hardware decoder support callback (`Media Foundation`).
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            video_decode::hw_decode_supported(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("not a Windows build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video decode dxva",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            video_decode::dxva_h265_branch(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("not a Windows build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video encode hw",
+      families: DESKTOP,
+      // Windows hardware video encoder backend/vendor compatibility gate.
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            video_encode::hw_encode_vendor(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("not a Windows build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "video loop",
+      families: DESKTOP,
+      run:      |ix| media_loop::video_loop(ix).map(|patch| format!("{patch:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice loop",
+      families: DESKTOP,
+      run:      |ix| media_loop::voice_loop(ix).map(|voice| format!("{voice:x?}")),
    },
    #[cfg(desktop_locators)]
    Locator {
