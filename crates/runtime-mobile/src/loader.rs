@@ -109,11 +109,10 @@ fn listed(version: &str, update: &Update) -> Result<patcher::Library, String> {
    library(bytes)
 }
 
-/// The site's loader for this phone's ABI, whatever version it is.
+/// The site's loader for this phone's ABI, unless it is older than this one.
 pub fn download() -> Result<patcher::Library, String> {
-   let url = format!("{}plugins/{LOADER_ASSET}", update::assets());
-   let bytes =
-      phoenix_runtime::fetch::get(&url).map_err(|err| format!("Download failed: {err}"))?;
+   let bytes = update::download_listed_loader(LOADER_ASSET)
+      .map_err(|err| format!("Download failed: {err}"))?;
    if !bytes.starts_with(ELF) || memmem::find(&bytes, b"phoenix-version:").is_none() {
       return Err("Downloaded loader is invalid".to_owned());
    }

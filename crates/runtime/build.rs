@@ -51,4 +51,9 @@ fn main() {
       _ => version,
    };
    println!("cargo:rustc-env=PHOENIX_VERSION={version}");
+   // Release builds pass their version in, and only they keep the rollback
+   // floor (`update::RELEASED`).
+   if std::env::var("SUNBIRD_VERSION").is_ok_and(|version| !version.is_empty()) {
+      println!("cargo:rustc-env=PHOENIX_STAMPED=1");
+   }
 }

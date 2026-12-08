@@ -2659,6 +2659,7 @@ mod tests {
          loader_crcs: BTreeMap::new(),
          plugins:     vec!["example".to_owned()],
          plugin_crcs: [("example".to_owned(), 42)].into(),
+         sha256:      BTreeMap::new(),
          wasm:        BTreeSet::new(),
          origins:     BTreeMap::new(),
       };

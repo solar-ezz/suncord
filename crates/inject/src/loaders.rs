@@ -12,7 +12,6 @@ pub struct Mapped<'a> {
    pub release: &'a str,
    /// Its `phoenix-version:` marker, which `version.txt` records.
    pub version: &'a str,
-   pub crc:     u32,
 }
 
 /// `build`'s entry for `platform` (`windows-x86_64`), or `None` when the
@@ -39,13 +38,10 @@ pub fn mapped<'a>(manifest: &'a str, build: &str, platform: &str) -> Option<Mapp
    {
       return None;
    }
-   let crc = value_after(crcs, &format!("\"{platform}\""))?;
-   let end = crc.find(|c: char| !c.is_ascii_digit()).unwrap_or(crc.len());
-   Some(Mapped {
-      release,
-      version,
-      crc: crc[..end].parse().ok()?,
-   })
+   // A release without a loader for `platform` keeps none for it. Its bytes
+   // are checked against the `sha256` map instead of this CRC-32.
+   value_after(crcs, &format!("\"{platform}\""))?;
+   Some(Mapped { release, version })
 }
 
 /// What follows `key` and its colon.
@@ -121,7 +117,6 @@ mod tests {
          Some(Mapped {
             release: "v0.6.2",
             version: "2026.12.02.2308-0123456",
-            crc:     22,
          })
       );
       assert_eq!(

@@ -6,8 +6,10 @@ license.workspace = true
 version.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-crc32fast = { workspace = true }
-misstep   = { workspace = true }
+base64          = { workspace = true }
+ed25519-compact = { workspace = true }
+misstep         = { workspace = true }
+sha2            = { default-features = false, version = "0.11" }
 
 [lints]
 workspace = true

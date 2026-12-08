@@ -21,6 +21,11 @@
 set -eu
 
 site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
+# The launcher takes version.json only with a signature from one of these, the
+# CI key and then the standby kept offline (AGENTS.md, "Update signing").
+# crates/runtime/src/signed.rs trusts the same two.
+signers='sunbird namespaces="sunbird-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAZ08BJBp0Tt0NdeL/GCHX3qlnwLDOSX1HcfIOIkG8js
+sunbird namespaces="sunbird-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL4c1K4MZ2Kqb0JXnTRQkf9+vZgHnCQ7SIy+GP3ZfquZ'
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 home=$data/sunbird
 # Discord rewrites this entry on every start while it has X-Discord-AppImage.
@@ -67,6 +72,11 @@ fi
 # this machine for testing.
 case $site in
    https://*) proto='=https' ;;
+   # curl reads "localhost:" in http://localhost:@example.com as a user name.
+   http://*@*)
+      echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
+      exit 1
+      ;;
    http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) proto='=http' ;;
    *)
       echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
@@ -150,7 +160,15 @@ fi
 # Single-quotes a value for the generated launcher.
 q() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 
+if [ -z "$launcher_only" ] && [ "$proto" = =https ] && ! command -v ssh-keygen >/dev/null 2>&1; then
+   echo "Sunbird checks its downloads with ssh-keygen (OpenSSH 8.1 or later). Install your" >&2
+   echo "distribution's OpenSSH client (openssh, openssh-client or openssh-clients), then run this again." >&2
+   exit 1
+fi
+
 mkdir -p "$home" "$data/applications"
+# Written on every run, so a launcher refresh brings a key rotation along.
+printf '%s\n' "$signers" >"$home/update-signers"
 # The launcher brings the loader up to the site's version before each start,
 # and keeps the one it has when offline. Each run downloads to its own file, so
 # two starts at once never load a half-written one. It is written beside and
@@ -163,8 +181,33 @@ discord=$(q "$discord")
 loader=$(q "$loader")
 platform=$(q "$platform")
 fetch() { curl -fsSL --proto $proto --proto-redir =https "\$@" 2>/dev/null; }
-# CRC-32 as version.json lists it: gzip's trailer holds it, little-endian.
-crc32() { gzip -c <"\$1" | tail -c8 | od -An -N4 -tu4 | tr -d ' \\n'; }
+sha256() { sha256sum <"\$1" | cut -c1-64; }
+# The SHA-256 that the checked version.json lists for a file.
+listed() { printf '%s\\n' "\$manifest" | sed -n "s|.*\"\$1\": *\"\([0-9a-f]\{64\}\)\".*|\1|p"; }
+# Versions are <UTC date>-<hash>, so the date as a number orders them.
+built() { printf '%s' "\${1%%-*}" | tr -d .; }
+# The installed loader's version: the phoenix-version marker built into it,
+# then the stamp written after it, which lags when a start stopped between the
+# two.
+installed() {
+   LC_ALL=C grep -aoE 'phoenix-version:[0-9][A-Za-z0-9.-]*;' "\$home/libphoenix.so" 2>/dev/null |
+      sed 's/^phoenix-version://; s/;\$//'
+   cat "\$home/version" 2>/dev/null
+}
+# Whether version.json's loader \$1 is older than the installed one, which
+# would roll it back. One from the other channel may be older (back from
+# prerelease), and so may a stamp left from it.
+rolls_back() {
+   [ "\$have" = "\$channel" ] || return 1
+   for v in \$(installed); do
+      case \$v in
+         *-pre.*) [ "\$have" = prerelease ] || continue ;;
+         *) [ "\$have" = stable ] || continue ;;
+      esac
+      [ "\$(built "\$1")" -lt "\$(built "\$v")" ] 2>/dev/null && return 0
+   done
+   return 1
+}
 # "<release> <version> <crc>" of the loader version.json's discord_loaders
 # keeps for Discord build \$1 on platform \$2, the last release that ran on a
 # build the newest no longer does. The map comes last in version.json and
@@ -208,15 +251,47 @@ base=\$site
 [ "\$channel" = prerelease ] && base=\$site/prerelease
 # Prerelease loaders carry -pre. in their version, so a loader from the other
 # channel is replaced even with updates off.
-case \$(cat "\$home/version" 2>/dev/null) in
+case \$(installed | head -n 1) in
    *-pre.*) have=prerelease ;;
    *) have=stable ;;
 esac
 manifest= version=
 if [ "\${1:-}" = --update ] || [ ! -f "\$home/libphoenix.so" ] || [ "\$have" != "\$channel" ] ||
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null; then
-   manifest=\$(fetch --max-time 5 "\$base/version.json")
-   version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+   # Checked as a file: command substitution drops the last newline, which the
+   # signature covers. A localhost test site serves no signature.
+   m=\$(mktemp "\$home/version.json.XXXXXX")
+   if fetch --max-time 5 -o "\$m" "\$base/version.json"; then
+      if [ $proto = =http ] || { fetch --max-time 5 -o "\$m.sig" "\$base/version.json.sig" &&
+         ssh-keygen -Y verify -f "\$home/update-signers" -I sunbird -n sunbird-update \\
+            -s "\$m.sig" <"\$m" >/dev/null 2>&1; }; then
+         manifest=\$(cat "\$m")
+         version=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"loader": *"\([^"]*\)".*/\1/p')
+         # Both channels are signed with the same key, so the other channel's
+         # version.json, served in place of this one's, is refused by its
+         # loader's channel. An older one served again would roll Sunbird back.
+         case \$version in
+            *-pre.*) listed_on=prerelease ;;
+            *) listed_on=stable ;;
+         esac
+         if [ "\$listed_on" != "\$channel" ]; then
+            echo "Sunbird skipped an update: version.json lists \$version, a \$listed_on loader." >&2
+            manifest= version=
+         elif rolls_back "\$version"; then
+            echo "Sunbird skipped an update: version.json lists \$version, older than the installed loader." >&2
+            manifest= version=
+         fi
+      else
+         echo "Sunbird skipped an update: version.json has no valid signature, or ssh-keygen (OpenSSH 8.1 or later) is missing." >&2
+         # Started from the app menu, nobody sees stderr, so this is shown once.
+         if ! command -v ssh-keygen >/dev/null 2>&1 && [ ! -e "\$home/no-ssh-keygen" ]; then
+            touch "\$home/no-ssh-keygen"
+            msg="Sunbird can't check its updates without ssh-keygen, so it keeps the version it has. Install your distribution's OpenSSH client (openssh, openssh-client or openssh-clients)."
+            command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
+         fi
+      fi
+   fi
+   [ -z "\$m" ] || rm -f "\$m" "\$m.sig"
 fi
 # A changed installer on the site rewrites this launcher, and the new one
 # carries on with this start. Any failure keeps this one.
@@ -226,7 +301,8 @@ if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:
    [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
    if fetch --max-time 30 -o "\$tmp" "\$base/plugins/sunbird-linux.sh" &&
-      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(crc32 "\$tmp")" = "\$crc" ] &&
+      [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && want=\$(listed sunbird-linux.sh) &&
+      [ -n "\$want" ] && [ "\$(sha256 "\$tmp")" = "\$want" ] &&
       SUNBIRD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
       rm -f "\$tmp"
       exec env SUNBIRD_SELF_UPDATED=1 "\$home/sunbird" "\$@"
@@ -258,7 +334,8 @@ case \$build in *[!0-9.]* | .* | *.) build= ;; esac
 # A build the newest loader no longer runs on gets the last one that did,
 # which the site keeps at its root for every channel.
 from=\$base/plugins/\$loader
-want=\$(printf '%s\\n' "\$manifest" | sed -n "s/.*\"\$loader\": *\([0-9]*\).*/\1/p")
+want=\$(listed "\$loader")
+newest=\$version
 old=
 [ -n "\$build" ] && [ -n "\$version" ] && old=\$(mapped "\$build" "\$platform")
 case \$old in
@@ -267,19 +344,23 @@ case \$old in
       case \$release\${rest%% *} in
          *[!A-Za-z0-9.-]*) ;;
          *)
-            version=\${rest%% *} want=\${rest#* }
+            version=\${rest%% *} want=\$(listed "loaders/\$release/\$loader")
             from=\$site/loaders/\$release/\$loader
             ;;
       esac
       ;;
 esac
-if [ -n "\$version" ] && [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; then
+# A reinstall fetches the loader again, and the version it had stays the floor.
+if [ -n "\$version" ] && { [ "\${1:-}" = --update ] ||
+   [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
    # A captive portal's page would otherwise replace the loader, and ld.so
    # skips a preload it can't map, starting Discord without Sunbird.
    tmp=\$(mktemp "\$home/libphoenix.so.XXXXXX")
+   # The floor is checked again just before the swap, since another start may
+   # have installed a newer loader during the download.
    if fetch --max-time 60 -o "\$tmp" "\$from" &&
-      [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
-      mv "\$tmp" "\$home/libphoenix.so"
+      [ -n "\$want" ] && [ "\$(sha256 "\$tmp")" = "\$want" ] && ! rolls_back "\$newest" &&
+      mv "\$tmp" "\$home/libphoenix.so"; then
       echo "\$version" >"\$home/version"
    else
       rm -f "\$tmp"
@@ -288,7 +369,7 @@ fi
 [ "\${1:-}" = --update ] && exit 0
 # Without the loader Discord would only show its access gate.
 if [ ! -f "\$home/libphoenix.so" ]; then
-   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
+   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again. It also needs ssh-keygen from OpenSSH 8.1 or later to check the download."
    command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
    echo "\$msg" >&2
    exit 1
@@ -393,7 +474,6 @@ fi
 # First download now, so a missing network shows up here rather than as a
 # Discord without Sunbird.
 echo "Downloading Sunbird${channel:+ ($channel)}..."
-rm -f "$home/version"
 SUNBIRD_CHANNEL=$channel "$home/sunbird" --update
 if [ -f "$home/libphoenix.so" ]; then
    echo "Sunbird is installed. Open \"Sunbird\" from your app menu to start Discord with it."

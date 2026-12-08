@@ -59,6 +59,7 @@ mod platform;
 mod plugin_platform;
 pub mod remote;
 pub mod repos;
+mod signed;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -185,6 +186,8 @@ pub enum Error {
       expected: String,
       actual:   String,
    },
+   #[error("{0}")]
+   Update(String),
 }
 
 pub struct State {
