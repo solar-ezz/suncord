@@ -44,6 +44,73 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    install_dxva(image, ix);
 }
 
+/// Removes H.265 from the decoder capabilities Discord cached on disk.
+///
+/// 100825 and later build the pinned decoder list from `hw-caps-v1.json`,
+/// which `video-codec-probe.exe` writes from its own process, so a patch in
+/// Discord's code never reaches it. The probe runs again in the background
+/// each start, after this loads, which is why this runs before Discord's media
+/// engine reads the file. `home` is Sunbird's, beside Phoenix's `cache`.
+pub(crate) fn suppress_cached_h265(home: &std::path::Path) {
+   if allow_hw_h265() {
+      return;
+   }
+   let root = home.parent().unwrap_or(home);
+   let path = root.join("cache").join("hw-caps-v1.json");
+   let Ok(text) = std::fs::read_to_string(&path) else {
+      return;
+   };
+   let Ok(mut caps) = serde_json::from_str::<serde_json::Value>(&text) else {
+      log::warn!("video decode cache: {} is not JSON", path.display());
+      return;
+   };
+   let mut removed = 0_usize;
+   if let Some(decoders) = caps
+      .get_mut("decoders")
+      .and_then(serde_json::Value::as_array_mut)
+   {
+      for entry in decoders {
+         let Some(inner) = entry
+            .get_mut("value")
+            .and_then(|value| value.get_mut("decoders"))
+            .and_then(serde_json::Value::as_array_mut)
+         else {
+            continue;
+         };
+         for decoder in inner {
+            let Some(codecs) = decoder
+               .get_mut("codecs")
+               .and_then(serde_json::Value::as_array_mut)
+            else {
+               continue;
+            };
+            let before = codecs.len();
+            codecs.retain(|codec| codec.as_str() != Some("H265"));
+            removed += before - codecs.len();
+         }
+      }
+   }
+   if removed == 0 {
+      return;
+   }
+   let Ok(out) = serde_json::to_string(&caps) else {
+      return;
+   };
+   let temporary = path.with_extension("json.sunbird");
+   if std::fs::write(&temporary, out).is_err() {
+      return;
+   }
+   if let Err(err) = std::fs::rename(&temporary, &path) {
+      let _ = std::fs::remove_file(&temporary);
+      log::warn!("video decode cache: {err}");
+      return;
+   }
+   log::info!(
+      "video decode cache: dropped {removed} H265 decoder entries from {}",
+      path.display()
+   );
+}
+
 fn install_mf(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let func = match crate::located::get("video_decode::hw_decode_supported", || {
       phoenix_sigs::locate::video_decode::hw_decode_supported(ix)
