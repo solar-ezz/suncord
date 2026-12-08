@@ -813,6 +813,29 @@ mod windows {
       // Discord's own shortcuts start it at the access gate while this fails.
       let _ = crate::shortcuts::route(local, &launcher);
       let dll = home.join("phoenix.dll");
+      // A phoenix.dll built beside the launcher is this checkout's loader:
+      // install that one and keep it, rather than the site's.
+      let stamp = home.join("version.txt");
+      let sibling = me.with_file_name("phoenix.dll");
+      if copied && sibling.is_file() {
+         let bytes = fs::read(&sibling).context("reading local phoenix.dll")?;
+         if is_loader(&bytes, crc32fast::hash(&bytes)) {
+            let fresh = home.join(format!("phoenix.dll.{}.new", std::process::id()));
+            fs::copy(&sibling, &fresh).context("copying local phoenix.dll")?;
+            if let Err(err) = replace(&dll, &fresh) {
+               let _ = fs::remove_file(&fresh);
+               if !dll.is_file() {
+                  misstep::bail!("installing local phoenix.dll failed: {err}");
+               }
+            } else {
+               fs::write(&stamp, "local")?;
+            }
+            return Ok(Some(dll));
+         }
+      }
+      if dll.is_file() && fs::read_to_string(&stamp).is_ok_and(|have| have.trim() == "local") {
+         return Ok(Some(dll));
+      }
       let auto = auto_update(local);
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       let switching = Channel::of_version(installed.trim()) != channel;
