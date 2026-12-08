@@ -961,6 +961,7 @@ impl Platform for Desktop {
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
          Tweak::SpotifyKeepPlayingInVoice => Hold::Spotify(spotify::Tweak::NoAutoPause),
          Tweak::SpotifyKeepActivityWhenIdle => Hold::Spotify(spotify::Tweak::IdleActivity),
+         Tweak::SpotifyFreeListenAlong => Hold::Spotify(spotify::Tweak::FreeListenAlong),
          Tweak::UnlockStreamQuality => Hold::StreamQuality,
          Tweak::WheelLineHeight if cfg!(all(target_os = "linux", x86_desktop)) => {
             Hold::WheelLineHeight

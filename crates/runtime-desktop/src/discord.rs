@@ -25,6 +25,7 @@ use std::{
       Arc,
       OnceLock,
       atomic::{
+         AtomicBool,
          AtomicPtr,
          Ordering,
       },
@@ -67,6 +68,7 @@ use crate::{
       ChoiceOption,
       ModalSection,
    },
+   spotify,
 };
 
 /// Standard HTTP/1.x `http::header::StandardHeader` names in discriminant
@@ -344,6 +346,8 @@ struct Installed {
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
+/// Whether the poll detour that runs a `rewrite` on a response is in place.
+static REWRITES_RESPONSES: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Allocator-isolated `bytes::Bytes` vtable for replaced request bodies.
@@ -560,6 +564,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // `poll_fn`, and the detour matches its Rust ABI and result.
    match unsafe { image.swap_words(&polls) } {
       Ok(_) => {
+         REWRITES_RESPONSES.store(true, Ordering::Release);
          log::info!(
             "discord desktop: hooked HTTP send and {} poll vtable slots",
             found.poll_slots.len(),
@@ -567,6 +572,24 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
       Err(err) => log::error!("discord desktop: failed to hook HTTP transport: {err}"),
    }
+}
+
+/// Whether a response `rewrite` can replace and grow a response body on this
+/// build, so a tweak that needs one does not advertise itself where growth
+/// would fail.
+pub fn rewrites_responses() -> bool {
+   if !REWRITES_RESPONSES.load(Ordering::Acquire) {
+      return false;
+   }
+   INSTALLED.get().is_some_and(|installed| {
+      match installed.poll {
+         Some(Poll::Buffered(_)) => {
+            installed.host_alloc.is_some() && installed.host_dealloc.is_some()
+         },
+         Some(Poll::Streamed { .. }) => true,
+         None => false,
+      }
+   })
 }
 
 /// # Safety
@@ -774,6 +797,7 @@ unsafe fn finish(
                &sent.headers,
                sent.body,
                commands::watch(&sent.method, &sent.url)
+                  .or_else(|| spotify::watch(&sent.method, &sent.url))
                   .or_else(|| watch_response(&sent.method, &sent.url)),
             );
          }

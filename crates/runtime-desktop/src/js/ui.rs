@@ -1566,19 +1566,28 @@ fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Fun
 
 fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let object = Object::new(ctx.clone())?;
+   let load = granted(ctx, plugin);
    for (name, tweak) in [
       ("keepPlayingInVoice", Tweak::NoAutoPause),
       ("keepActivityWhenIdle", Tweak::IdleActivity),
+      ("freeListenAlong", Tweak::FreeListenAlong),
    ] {
-      if spotify::ready(tweak) {
-         let owner = plugin.to_owned();
-         object.set(
-            name,
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-               hold_handle(&ctx, &owner, Hold::Spotify(tweak))
-            })?,
-         )?;
+      if tweak != Tweak::FreeListenAlong && !spotify::ready(tweak) {
+         continue;
       }
+      let owner = plugin.to_owned();
+      let load = load.clone();
+      object.set(
+         name,
+         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            if !load.as_ref().is_some_and(|load| {
+               granted(&ctx, &owner).is_some_and(|current| Arc::ptr_eq(&current, load))
+            }) {
+               return noop_handle(&ctx);
+            }
+            hold_handle(&ctx, &owner, Hold::Spotify(tweak))
+         })?,
+      )?;
    }
    Ok(object)
 }
