@@ -50,7 +50,7 @@ fn install_mf(image: &Image<'static>, ix: &LazyIndex<'_>) {
    }) {
       Ok(func) => func,
       Err(err) => {
-         log::warn!("video decode hw: {err}, H265 Media Foundation decode stays on");
+         log::info!("video decode hw: {err}; H265 falls back to the DXVA gate");
          return;
       },
    };

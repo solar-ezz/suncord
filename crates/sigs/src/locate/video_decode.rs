@@ -5,19 +5,14 @@ use crate::{
    Found,
    index::{
       Index,
-      Isa,
-      Native,
       Op,
    },
    locate::CodePatch,
 };
 
-/// `VideoCodec::H265` discriminant tested inside DXVA `supports_codec`.
-const CODEC_H265: u64 = 1;
-/// `VideoCodec::VP9` variant tested inside `hw_decode_supported`.
-const CODEC_VP9: u64 = 4;
-/// Offset in `DecoderFactory` vtable from `supports_codec` (`+0x20`) to
-/// `open_decoder` (`+0x38`).
+/// Offset in `DecoderFactory` vtable from `supports_codec` to `open_decoder`.
+/// On 100825 and later `open_decoder` sits three pointer slots after
+/// `supports_codec`.
 const OPEN_TO_SUPPORTS_SLOTS: usize = 3;
 
 /// Host callback queried for each `VideoCodec` (`0 = AV1, 1 = H265, 2 = H264,
@@ -42,7 +37,7 @@ pub fn hw_decode_supported(ix: &Index<'_>) -> Found<usize> {
       let checks_vp9 = caller
          .steps()
          .iter()
-         .any(|step| matches!(step.op, Op::Cmp { value: CODEC_VP9, .. }));
+         .any(|step| matches!(step.op, Op::Cmp { value: 4, .. }));
       if checks_vp9 {
          candidates.push(caller.start);
       }
@@ -52,17 +47,27 @@ pub fn hw_decode_supported(ix: &Index<'_>) -> Found<usize> {
    Ok(func)
 }
 
-/// The `codec != H265` branch inside Windows DXVA `DecoderFactory::supports_codec`,
-/// patched unconditionally to return `false` so `dxva-decode-h265` is never offered.
+/// The decoder's own `supports_codec`, which answers `codec == H265` and then
+/// asks the real DXVA check, patched to answer false always:
 ///
-/// Located from `"dxva-decode-h265"` -> `open_decoder` -> vtable slot `- 0x18`
-/// (`supports_codec`), then the unique `cmp reg, 1` + `jne` pair inside it.
+/// ```text
+/// cmp dl, 1
+/// jne  <false>     ->  jmp <false>   (75 xx -> eb xx, or 0f 85 -> 90 e9)
+/// ```
+///
+/// The factory builds one of these per DXVA decoder (`"dxva-decode-h265"` is
+/// the H.265 one's open function) and calls it before offering the decoder, so
+/// patching it keeps `dxva-decode-h265` out of the host's decoder list.
+///
+/// The instruction is read as bytes rather than decoded through the index:
+/// these shims are leaf functions, and a leaf missing from the unwind tables
+/// is not always in the index.
 pub fn dxva_h265_branch(ix: &Index<'_>) -> Found<CodePatch> {
    let open = ix
       .literal(b"dxva-decode-h265")
       .one("DXVA H.265 decoder open")?;
    let offset = OPEN_TO_SUPPORTS_SLOTS * ix.image.pointer_width;
-   let mut funcs = Vec::new();
+   let mut patches = Vec::new();
    for slot in ix.image.pointers_to(open.start) {
       let Some(supports_slot) = slot.checked_sub(offset) else {
          continue;
@@ -70,50 +75,30 @@ pub fn dxva_h265_branch(ix: &Index<'_>) -> Found<CodePatch> {
       let Some(addr) = ix.image.read_usize(supports_slot) else {
          continue;
       };
-      let Some(func) = ix.function(addr) else {
-         continue;
-      };
-      let has_h265_check = func.steps().windows(2).any(|pair| {
-         matches!(
-            (pair[0].op, pair[1].op),
-            (Op::Cmp { value: CODEC_H265, .. }, Op::Branch(_))
-         )
-      });
-      if has_h265_check {
-         funcs.push(func.start);
+      if let Some(patch) = h265_false_branch(ix, addr) {
+         patches.push(patch);
       }
    }
-   funcs.sort_unstable();
-   funcs.dedup();
-   let supports_addr = crate::one("DXVA H.265 support check", &funcs)?;
-   let supports = ix
-      .function(supports_addr)
-      .ok_or_else(|| format!("{supports_addr:#x} not indexed"))?;
-   let steps = supports.steps();
-   let mut branches = steps
-      .windows(2)
-      .filter_map(|pair| match (pair[0].op, pair[1].op) {
-         (Op::Cmp { value: CODEC_H265, .. }, Op::Branch(_)) => Some(pair[1]),
-         _ => None,
-      })
-      .collect::<Vec<_>>();
-   branches.dedup_by_key(|step| step.at);
-   let branch = crate::one("DXVA H.265 support branch", &branches)?;
-   match ix.isa {
-      #[cfg(desktop_locators)]
-      Isa::X86_64 { .. } => {
-         let Native::X86(mnemonic) = branch.native else {
-            return Err(format!("{:#x} is not x86", branch.at));
-         };
-         if mnemonic != iced_x86::Mnemonic::Jne {
-            return Err(format!("{:#x} is {mnemonic:?}, expected Jne", branch.at));
-         }
-         match ix.image.read(branch.at, 2) {
-            Some(&[0x75, _]) => CodePatch::at(ix, branch.at, &[0xEB]),
-            Some(&[0x0F, 0x85]) => CodePatch::at(ix, branch.at, &[0x90, 0xE9]),
-            _ => Err(format!("{:#x} has unexpected Jne encoding", branch.at)),
-         }
-      },
-      _ => Err("DXVA H.265 branch is only supported on x86-64 Windows builds".into()),
+   patches.sort_by_key(|patch| patch.site);
+   patches.dedup_by_key(|patch| patch.site);
+   crate::one("DXVA H.265 support branch", &patches)
+}
+
+/// The `jne` that skips `supports_codec`'s H.265 check, rewritten to always take
+/// its false path. `None` when `addr` does not open with `cmp reg, 1`.
+fn h265_false_branch(ix: &Index<'_>, addr: usize) -> Option<CodePatch> {
+   let bytes = ix.image.read(addr, 16)?;
+   let cmp_len = 3;
+   let compare = bytes.get(..cmp_len)?;
+   let compares_one = matches!(compare, [op, modrm, 1] if (op == &0x80 || op == &0x83) && (modrm >> 3) & 7 == 7);
+   if !compares_one {
+      return None;
+   }
+   let branch = &bytes[cmp_len..];
+   let site = addr + cmp_len;
+   match branch {
+      [0x75, ..] => CodePatch::at(ix, site, &[0xEB]).ok(),
+      [0x0F, 0x85, ..] => CodePatch::at(ix, site, &[0x90, 0xE9]).ok(),
+      _ => None,
    }
 }
