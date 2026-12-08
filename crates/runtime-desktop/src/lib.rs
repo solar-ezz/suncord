@@ -46,6 +46,8 @@ mod gpui;
 mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
+#[cfg(windows)]
+mod gpu_guard;
 mod headers;
 mod health;
 mod holds;
@@ -55,6 +57,7 @@ mod located;
 mod looks;
 pub mod mana_theme;
 mod managed;
+mod media_loop;
 mod members;
 mod message;
 #[cfg(x86_desktop)]
@@ -95,6 +98,8 @@ mod user_panel;
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;
+#[cfg(windows)]
+mod video_decode;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 
 use std::{
@@ -481,6 +486,12 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
+   #[cfg(windows)]
+   feature("gpu_guard", || gpu_guard::install(&image, &ix));
+   #[cfg(windows)]
+   feature("video_decode", || video_decode::install(&image, &ix));
+   feature("video_loop", || media_loop::install_video(&ix));
+   feature("voice_loop", || media_loop::install_voice(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
