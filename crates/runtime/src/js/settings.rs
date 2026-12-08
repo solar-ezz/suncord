@@ -310,8 +310,11 @@ fn choose(ctx: &Ctx<'_>, plugin: &str, key: &str, value: String) -> rquickjs::Re
    let known = registry.defined.borrow().get(plugin).is_some_and(|list| {
       list.iter().any(|definition| {
          definition.key == key
-            && matches!(&definition.kind, Kind::Select { options, .. }
-               if options.iter().any(|choice| choice.value == value))
+            && match &definition.kind {
+               Kind::Select { options, .. } => options.iter().any(|choice| choice.value == value),
+               Kind::Text(_) => true,
+               _ => false,
+            }
       })
    });
    if !known {
@@ -380,7 +383,7 @@ fn define<'js>(
          let picked = chosen.get(&owner).and_then(|values| values.get(&key));
          definition.kind.current(picked).into_js(&ctx)
       };
-      if matches!(definition.kind, Kind::Select { .. }) {
+      if matches!(definition.kind, Kind::Select { .. } | Kind::Text(_)) {
          let (plugin, key) = (plugin.to_owned(), definition.key.clone());
          let write = move |ctx: Ctx<'js>, value: String| choose(&ctx, &plugin, &key, value);
          values.prop(

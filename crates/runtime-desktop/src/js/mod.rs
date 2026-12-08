@@ -61,7 +61,15 @@ pub struct Desktop<'js> {
    /// `phoenix.ui.addMessageAction` callbacks.
    pub actions:          RefCell<Vec<DesktopAction<'js>>>,
    /// Active `phoenix.ui.openPage` button callbacks, keyed by button ID.
-   pub page_buttons:     RefCell<HashMap<u64, (u64, String, Function<'js>)>>,
+   pub page_buttons:     RefCell<HashMap<u64, ui::PageCallback<'js>>>,
+   /// Active `phoenix.ui.openPage` switch callbacks, keyed by toggle ID.
+   pub page_toggles:     RefCell<HashMap<u64, ui::PageCallback<'js>>>,
+   /// Active `phoenix.ui.openPage` field `onChange` callbacks, keyed by change ID.
+   pub page_changes:     RefCell<HashMap<u64, ui::PageCallback<'js>>>,
+   /// Active `phoenix.ui.openPage` `onClose` callbacks, keyed by page ID.
+   pub page_closes:      RefCell<HashMap<u64, ui::PageCallback<'js>>>,
+   /// Active `phoenix.ui.openPage` handles tracked for unload and update checks.
+   pub open_pages:       RefCell<Vec<ui::OpenPage>>,
    /// `phoenix.ui.notify` `onPress` callbacks, keyed by banner ID.
    pub notices:          RefCell<HashMap<u64, (String, Function<'js>)>>,
    /// `phoenix.messages.onEmojiPick` handlers by id and plugin. Desktop has
@@ -115,6 +123,38 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
    }
 }
 
+/// Drops the open pages and page callbacks `name` added.
+fn unload_pages(registry: &Desktop<'_>, name: &str) {
+   registry
+      .page_buttons
+      .borrow_mut()
+      .retain(|_, cb| cb.plugin != name);
+   registry
+      .page_toggles
+      .borrow_mut()
+      .retain(|_, cb| cb.plugin != name);
+   registry
+      .page_changes
+      .borrow_mut()
+      .retain(|_, cb| cb.plugin != name);
+   registry
+      .page_closes
+      .borrow_mut()
+      .retain(|_, cb| cb.plugin != name);
+   let mut closing_modals = Vec::new();
+   registry.open_pages.borrow_mut().retain(|page| {
+      let held = page.plugin == name;
+      if held {
+         closing_modals.push(page.modal_id);
+      }
+      !held
+   });
+   for modal_id in closing_modals {
+      let _ = crate::modal::close_page(modal_id);
+   }
+   ui::sync_superseded_flag(registry);
+}
+
 /// Drops the accessories, member decorations, server tooltip lines, context
 /// menu actions, open page callbacks, banners, emoji pick handlers, hidden
 /// counts, call idle holds, avatar viewer unlocks, sidebar collapses, forward
@@ -156,10 +196,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    }
    drop(actions);
 
-   registry
-      .page_buttons
-      .borrow_mut()
-      .retain(|_, (_, plugin, _)| plugin != name);
+   unload_pages(&registry, name);
    registry
       .notices
       .borrow_mut()

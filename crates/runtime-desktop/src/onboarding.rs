@@ -118,6 +118,7 @@ fn spec() -> PageModalSpec {
                label:    "Save & Continue".to_owned(),
                danger:   false,
                primary:  true,
+               disabled: false,
                on_press: Arc::new(|| {
                   modal::close_page(PAGE.load(Ordering::Acquire));
                   finish();
@@ -130,7 +131,10 @@ fn spec() -> PageModalSpec {
 
 fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
    config::update(change);
-   if !modal::replace_page(PAGE.load(Ordering::Acquire), spec()) {
+   if matches!(
+      modal::replace_page(PAGE.load(Ordering::Acquire), spec()),
+      modal::ReplacePageOutcome::NotActive
+   ) {
       // An `AppKit` panel can't be rebuilt in place, so it is reopened with
       // the new state; closing the old one saves it, which is harmless.
       modal::close_page(PAGE.load(Ordering::Acquire));

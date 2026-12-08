@@ -7,6 +7,7 @@
 
 use std::{
    cell::RefCell,
+   collections::HashMap,
    rc::Rc,
    sync::{
       Arc,
@@ -1114,6 +1115,96 @@ fn add_menu_action<'js>(
 
 static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
 static NEXT_BTN: AtomicU64 = AtomicU64::new(1);
+static NEXT_TOGGLE: AtomicU64 = AtomicU64::new(1);
+static NEXT_CHANGE: AtomicU64 = AtomicU64::new(1);
+
+/// Callback registered by `phoenix.ui.openPage` for a button, switch, field
+/// `onChange`, or close handler.
+pub struct PageCallback<'js> {
+   pub page_id:          u64,
+   pub plugin:           String,
+   pub handler:          Function<'js>,
+   pub created_at_epoch: u64,
+   pub retired_at_epoch: Option<u64>,
+}
+
+/// Retained slot assignments and anonymous field layout for an open JS page.
+#[derive(Clone, Default)]
+pub struct PageLayout {
+   pub switch_slots:  HashMap<String, usize>,
+   pub select_slots:  HashMap<String, usize>,
+   /// Stable default-toggle tokens keyed by select control key; retained only
+   /// while a select remains on the page without a plugin `onToggle`.
+   pub select_tokens: HashMap<String, u64>,
+   /// Ordered `(section_index, label)` of anonymous fields in the last spec.
+   pub anon_shape:    Vec<(usize, String)>,
+   /// Generated native field keys matching `anon_shape` 1:1.
+   pub anon_keys:     Vec<String>,
+   /// Next monotonic anonymous-field key counter for this page.
+   pub anon_gen:      u64,
+}
+
+/// Live `phoenix.ui.openPage` handle tracked for unload and update checks.
+pub struct OpenPage {
+   pub page_id:    u64,
+   pub modal_id:   u64,
+   /// Shared slot holding `modal_id` for default custom-dropdown toggles.
+   pub modal_slot: Arc<AtomicU64>,
+   pub plugin:     String,
+   pub layout:     PageLayout,
+   /// Monotonically incremented on each committed `handle.update()` so an outer
+   /// update rejects itself if a JS property getter committed another update.
+   pub revision:   u64,
+}
+
+/// Keeps `modal`'s fast-path flag in sync with whether any superseded page
+/// callbacks are waiting for post-frame pruning.
+pub fn sync_superseded_flag(registry: &Desktop<'_>) {
+   let any = registry
+      .page_buttons
+      .borrow()
+      .values()
+      .any(|cb| cb.retired_at_epoch.is_some())
+      || registry
+         .page_toggles
+         .borrow()
+         .values()
+         .any(|cb| cb.retired_at_epoch.is_some())
+      || registry
+         .page_changes
+         .borrow()
+         .values()
+         .any(|cb| cb.retired_at_epoch.is_some());
+   modal::set_has_superseded_callbacks(any);
+}
+
+/// Drops superseded page callbacks from frames older than `rendered_epoch`
+/// once the page worker has drained all presses accepted before that frame.
+/// Returns `true` if the JS registry was visited and pruned.
+pub fn prune_superseded_page_callbacks(rendered_epoch: u64) -> bool {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return false;
+   };
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return false;
+      };
+      registry.page_buttons.borrow_mut().retain(|_, cb| {
+         cb.retired_at_epoch
+            .is_none_or(|retired| retired >= rendered_epoch)
+      });
+      registry.page_toggles.borrow_mut().retain(|_, cb| {
+         cb.retired_at_epoch
+            .is_none_or(|retired| retired >= rendered_epoch)
+      });
+      registry.page_changes.borrow_mut().retain(|_, cb| {
+         cb.retired_at_epoch
+            .is_none_or(|retired| retired >= rendered_epoch)
+      });
+      sync_superseded_flag(&registry);
+      true
+   })
+}
 
 /// Runs a page button's callback, with the submitted text for an input.
 fn invoke_page_button(button_id: u64, text: Option<String>) {
@@ -1123,8 +1214,8 @@ fn invoke_page_button(button_id: u64, text: Option<String>) {
    engine.with(|ctx| {
       let Some((plugin, on_press)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
          let map = registry.page_buttons.borrow();
-         let (_, plugin, func) = map.get(&button_id)?;
-         Some((plugin.clone(), func.clone()))
+         let cb = map.get(&button_id)?;
+         Some((cb.plugin.clone(), cb.handler.clone()))
       }) else {
          return;
       };
@@ -1134,12 +1225,228 @@ fn invoke_page_button(button_id: u64, text: Option<String>) {
    });
 }
 
-fn open_page<'js>(
+fn invoke_page_toggle(toggle_id: u64, checked: bool) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some((plugin, on_toggle)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let map = registry.page_toggles.borrow();
+         let cb = map.get(&toggle_id)?;
+         Some((cb.plugin.clone(), cb.handler.clone()))
+      }) else {
+         return;
+      };
+      if let Err(err) = on_toggle.call::<_, Value<'_>>((checked,)).catch(&ctx) {
+         log::error!("[{plugin}] openPage switch onToggle: {err}");
+      }
+   });
+}
+
+fn invoke_page_change(change_id: u64, text: String) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      let Some((plugin, on_change)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let map = registry.page_changes.borrow();
+         let cb = map.get(&change_id)?;
+         Some((cb.plugin.clone(), cb.handler.clone()))
+      }) else {
+         return;
+      };
+      if let Err(err) = on_change.call::<_, Value<'_>>((text,)).catch(&ctx) {
+         log::error!("[{plugin}] openPage field onChange: {err}");
+      }
+   });
+}
+
+fn cleanup_page_callbacks(ctx: &Ctx<'_>, page_id: u64) {
+   if let Some(registry) = ctx.userdata::<Desktop<'_>>() {
+      registry
+         .page_buttons
+         .borrow_mut()
+         .retain(|_, cb| cb.page_id != page_id);
+      registry
+         .page_toggles
+         .borrow_mut()
+         .retain(|_, cb| cb.page_id != page_id);
+      registry
+         .page_changes
+         .borrow_mut()
+         .retain(|_, cb| cb.page_id != page_id);
+      sync_superseded_flag(&registry);
+   }
+}
+
+/// Retires previously rendered callbacks for `page_id` until a newer frame has
+/// painted and drained on the page worker, while immediately dropping callbacks
+/// from intermediate updates that were never rendered.
+fn retire_superseded_callbacks(ctx: &Ctx<'_>, page_id: u64, superseded_epoch: u64) {
+   let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+      return;
+   };
+   let retire_map = |map: &mut HashMap<u64, PageCallback<'_>>| {
+      map.retain(|_, cb| {
+         if cb.page_id != page_id || cb.retired_at_epoch.is_some() {
+            return true;
+         }
+         if cb.created_at_epoch < superseded_epoch {
+            cb.retired_at_epoch = Some(superseded_epoch);
+            true
+         } else {
+            false
+         }
+      });
+   };
+   retire_map(&mut registry.page_buttons.borrow_mut());
+   retire_map(&mut registry.page_toggles.borrow_mut());
+   retire_map(&mut registry.page_changes.borrow_mut());
+   sync_superseded_flag(&registry);
+   drop(registry);
+   modal::refresh_overlays();
+}
+
+fn invoke_page_close(page_id: u64) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      cleanup_page_callbacks(&ctx, page_id);
+      let close = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         registry
+            .open_pages
+            .borrow_mut()
+            .retain(|page| page.page_id != page_id);
+         registry.page_closes.borrow_mut().remove(&page_id)
+      });
+      if let Some(cb) = close
+         && let Err(err) = cb.handler.call::<_, Value<'_>>(()).catch(&ctx)
+      {
+         log::error!("[{}] openPage onClose: {err}", cb.plugin);
+      }
+   });
+}
+
+struct ParsedPage<'js> {
+   spec:    PageModalSpec,
+   buttons: Vec<(u64, Function<'js>)>,
+   toggles: Vec<(u64, Function<'js>)>,
+   changes: Vec<(u64, Function<'js>)>,
+   layout:  PageLayout,
+}
+
+/// Maps JS switch or select sections to bounded GPUI element slots (`0..N`)
+/// so plugin-controlled IDs are never passed to the process-lifetime string
+/// interner. Reserves retained controls' existing slots before assigning slots
+/// to new controls so inserting a control ahead of an existing one never steals
+/// its slot.
+fn assign_control_slots(
+   prev: &HashMap<String, usize>,
+   keys: &[String],
+) -> (Vec<usize>, HashMap<String, usize>) {
+   let mut assigned = vec![None; keys.len()];
+   let mut used = std::collections::HashSet::with_capacity(keys.len());
+   let mut next = HashMap::with_capacity(keys.len());
+   for (idx, key) in keys.iter().enumerate() {
+      if let Some(&slot) = prev.get(key)
+         && used.insert(slot)
+      {
+         assigned[idx] = Some(slot);
+         next.insert(key.clone(), slot);
+      }
+   }
+   let mut cursor = 0usize;
+   for (idx, key) in keys.iter().enumerate() {
+      if assigned[idx].is_some() {
+         continue;
+      }
+      while used.contains(&cursor) {
+         cursor += 1;
+      }
+      let slot = cursor;
+      used.insert(slot);
+      assigned[idx] = Some(slot);
+      next.entry(key.clone()).or_insert(slot);
+   }
+   let slots = assigned
+      .into_iter()
+      .map(|slot| slot.unwrap_or(0))
+      .collect();
+   (slots, next)
+}
+
+/// Resolves native field keys for anonymous fields in a page spec. Reuses the
+/// previous keys only when the ordered `(section_index, label)` shape is
+/// unchanged; otherwise mints fresh monotonic keys so a newly inserted or
+/// reordered anonymous field never inherits another field's draft.
+fn resolve_anon_field_keys(
+   page_id: u64,
+   prev: &PageLayout,
+   next_shape: &[(usize, String)],
+) -> (Vec<String>, u64) {
+   if !next_shape.is_empty()
+      && next_shape == prev.anon_shape.as_slice()
+      && prev.anon_keys.len() == next_shape.len()
+   {
+      return (prev.anon_keys.clone(), prev.anon_gen);
+   }
+   let mut generation = prev.anon_gen;
+   let keys = (0..next_shape.len())
+      .map(|_| {
+         let key = format!("sunbird-js-{page_id}-anon-{generation}");
+         generation = generation.wrapping_add(1);
+         key
+      })
+      .collect();
+   (keys, generation)
+}
+
+fn parse_modal_buttons<'js>(
+   arr: &Array<'js>,
+   buttons_out: &mut Vec<(u64, Function<'js>)>,
+) -> rquickjs::Result<Vec<ModalButton>> {
+   let mut buttons = Vec::new();
+   for item in arr.iter::<Object<'js>>() {
+      let btn = item?;
+      let label = btn.get::<_, String>("label")?;
+      let danger = btn.get::<_, Option<bool>>("danger")?.unwrap_or(false);
+      let primary = btn.get::<_, Option<bool>>("primary")?.unwrap_or(false);
+      let disabled = btn.get::<_, Option<bool>>("disabled")?.unwrap_or(false);
+      let on_press = btn.get::<_, Option<Function<'js>>>("onPress")?;
+      let disabled = disabled || on_press.is_none();
+      let btn_id = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
+      if !disabled
+         && let Some(func) = on_press
+      {
+         buttons_out.push((btn_id, func));
+      }
+      buttons.push(ModalButton {
+         label,
+         danger,
+         primary,
+         disabled,
+         on_press: Arc::new(move || {
+            if !disabled {
+               invoke_page_button(btn_id, None);
+            }
+         }),
+      });
+   }
+   Ok(buttons)
+}
+
+#[expect(
+   clippy::too_many_lines,
+   reason = "one arm per native GPUI modal section type"
+)]
+fn parse_page_spec<'js>(
    ctx: &Ctx<'js>,
-   plugin: &str,
+   page_id: u64,
+   modal_slot: &Arc<AtomicU64>,
+   prev: &PageLayout,
    options: &Object<'js>,
-) -> rquickjs::Result<Object<'js>> {
-   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+) -> rquickjs::Result<ParsedPage<'js>> {
    let title = options
       .get::<_, Option<String>>("title")?
       .unwrap_or_else(|| "Sunbird".to_owned());
@@ -1147,41 +1454,215 @@ fn open_page<'js>(
 
    let mut sections = Vec::new();
    let mut new_buttons = Vec::new();
+   let mut new_toggles = Vec::new();
+   let mut new_changes = Vec::new();
+   let mut seen_field_ids = std::collections::HashSet::new();
+   let mut seen_select_ids = std::collections::HashSet::new();
+   let mut pending_switches: Vec<(usize, String)> = Vec::new();
+   let mut pending_selects: Vec<(usize, String)> = Vec::new();
+   let mut next_select_tokens: HashMap<String, u64> = HashMap::new();
+   let mut pending_anon_fields: Vec<(usize, usize, String)> = Vec::new();
    if let Some(arr) = sections_js {
-      for entry in arr.iter::<Object<'js>>() {
-         let Ok(sec) = entry else {
-            continue;
-         };
+      for (sec_idx, entry) in arr.iter::<Object<'js>>().enumerate() {
+         let sec = entry?;
          let kind = sec.get::<_, Option<String>>("type")?.unwrap_or_default();
          let sec_title = sec.get::<_, Option<String>>("title")?;
          match kind.as_str() {
             "buttons" => {
-               let mut buttons = Vec::new();
-               if let Some(btns) = sec.get::<_, Option<Array<'js>>>("buttons")? {
-                  for item in btns.iter::<Object<'js>>() {
-                     let Ok(btn) = item else {
-                        continue;
-                     };
-                     let Ok(label) = btn.get::<_, String>("label") else {
-                        continue;
-                     };
-                     let danger = btn.get::<_, Option<bool>>("danger")?.unwrap_or(false);
-                     let on_press = btn.get::<_, Option<Function<'js>>>("onPress")?;
-                     let btn_id = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
-                     if let Some(func) = on_press {
-                        new_buttons.push((btn_id, func));
-                     }
-                     buttons.push(ModalButton {
-                        label,
-                        danger,
-                        primary: false,
-                        on_press: Arc::new(move || invoke_page_button(btn_id, None)),
-                     });
-                  }
-               }
+               let buttons = match sec.get::<_, Option<Array<'js>>>("buttons")? {
+                  Some(btns) => parse_modal_buttons(&btns, &mut new_buttons)?,
+                  None => Vec::new(),
+               };
                sections.push(ModalSection::Buttons {
                   title: sec_title,
                   buttons,
+               });
+            },
+            "footer" => {
+               if let Some(btns) = sec.get::<_, Option<Array<'js>>>("buttons")? {
+                  let buttons = parse_modal_buttons(&btns, &mut new_buttons)?;
+                  if !buttons.is_empty() {
+                     sections.push(ModalSection::Footer(buttons));
+                  }
+               }
+            },
+            "pills" => {
+               let mut pills = Vec::new();
+               if let Some(items) = sec.get::<_, Option<Array<'js>>>("pills")? {
+                  for item in items.iter::<Value<'js>>() {
+                     let item = item?;
+                     if let Some(s) = item.as_string() {
+                        let label = s.to_string()?;
+                        if !label.is_empty() {
+                           pills.push((label, None));
+                        }
+                     } else if let Some(obj) = item.as_object() {
+                        let label = obj.get::<_, String>("label")?;
+                        if !label.is_empty() {
+                           let color = obj.get::<_, Option<f64>>("color")?.map(to_argb);
+                           pills.push((label, color));
+                        }
+                     }
+                  }
+               }
+               if !pills.is_empty() {
+                  sections.push(ModalSection::Pills(pills));
+               }
+            },
+            "switch" => {
+               let raw_id = sec.get::<_, Option<String>>("id")?;
+               let control_key = raw_id
+                  .as_deref()
+                  .map_or_else(|| format!("idx:{sec_idx}"), |id| format!("id:{id}"));
+               let label = sec.get::<_, String>("label")?;
+               let description = sec.get::<_, Option<String>>("description")?;
+               let checked = sec.get::<_, Option<bool>>("checked")?.unwrap_or(false);
+               let on_toggle: Arc<dyn Fn(bool) + Send + Sync> =
+                  if let Some(func) = sec.get::<_, Option<Function<'js>>>("onToggle")? {
+                     let toggle_id = NEXT_TOGGLE.fetch_add(1, Ordering::Relaxed);
+                     new_toggles.push((toggle_id, func));
+                     Arc::new(move |on| invoke_page_toggle(toggle_id, on))
+                  } else {
+                     Arc::new(|_| {})
+                  };
+               pending_switches.push((sections.len(), control_key));
+               sections.push(ModalSection::Switch {
+                  id: String::new(),
+                  label,
+                  description,
+                  checked,
+                  on_toggle,
+               });
+            },
+            "field" => {
+               // Namespace every JS field id under `page_id` so two pages or
+               // plugins supplying the same id never share a native draft.
+               let raw_id = sec.get::<_, Option<String>>("id")?;
+               let label = sec.get::<_, String>("label")?;
+               let description = sec.get::<_, Option<String>>("description")?;
+               let initial = sec.get::<_, Option<String>>("initial")?.unwrap_or_default();
+               let placeholder = sec.get::<_, Option<String>>("placeholder")?;
+               let multiline = sec.get::<_, Option<bool>>("multiline")?.unwrap_or(false);
+               let on_change = sec.get::<_, Option<Function<'js>>>("onChange")?;
+               let id = if let Some(raw) = raw_id.as_deref() {
+                  if !seen_field_ids.insert(raw.to_owned()) {
+                     return Err(Exception::throw_type(
+                        ctx,
+                        &format!("openPage: duplicate field id {raw:?}"),
+                     ));
+                  }
+                  page_field_key(page_id, raw)
+               } else {
+                  pending_anon_fields.push((sections.len(), sec_idx, label.clone()));
+                  String::new()
+               };
+               let on_change = on_change.map(|func| {
+                  let change_id = NEXT_CHANGE.fetch_add(1, Ordering::Relaxed);
+                  new_changes.push((change_id, func));
+                  Arc::new(move |text| invoke_page_change(change_id, text))
+                     as Arc<dyn Fn(String) + Send + Sync>
+               });
+               sections.push(ModalSection::Field {
+                  id,
+                  label,
+                  description,
+                  initial,
+                  placeholder,
+                  multiline,
+                  on_change,
+               });
+            },
+            "select" => {
+               let raw_id = sec.get::<_, Option<String>>("id")?;
+               if let Some(raw) = raw_id.as_deref()
+                  && !seen_select_ids.insert(raw.to_owned())
+               {
+                  return Err(Exception::throw_type(
+                     ctx,
+                     &format!("openPage: duplicate select id {raw:?}"),
+                  ));
+               }
+               let control_key = raw_id
+                  .as_deref()
+                  .map_or_else(|| format!("idx:{sec_idx}"), |id| format!("id:{id}"));
+               let label = sec.get::<_, String>("label")?;
+               let description = sec.get::<_, Option<String>>("description")?;
+               let mut chosen = sec.get::<_, Option<String>>("chosen")?.unwrap_or_default();
+               let open = sec.get::<_, Option<bool>>("open")?.unwrap_or(false);
+               let checks = sec.get::<_, Option<bool>>("checks")?.unwrap_or(false);
+               let toggle_id = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
+               let on_toggle = sec.get::<_, Option<Function<'js>>>("onToggle")?;
+               let has_plugin_toggle = on_toggle.is_some();
+               if let Some(func) = on_toggle {
+                  new_buttons.push((toggle_id, func));
+               }
+               let mut options_out = Vec::new();
+               if let Some(opts) = sec.get::<_, Option<Array<'js>>>("options")? {
+                  for item in opts.iter::<Object<'js>>() {
+                     let item = item?;
+                     let opt_label = item.get::<_, String>("label")?;
+                     let is_chosen = item.get::<_, Option<bool>>("chosen")?.unwrap_or(false);
+                     let on_press: modal::OnPress =
+                        if let Some(func) = item.get::<_, Option<Function<'js>>>("onPress")? {
+                           let opt_id = NEXT_BTN.fetch_add(1, Ordering::Relaxed);
+                           new_buttons.push((opt_id, func));
+                           Arc::new(move || invoke_page_button(opt_id, None))
+                        } else {
+                           Arc::new(|| {})
+                        };
+                     options_out.push((opt_label, is_chosen, on_press));
+                  }
+               }
+               if chosen.is_empty()
+                  && let Some((opt_label, _, _)) = options_out.iter().find(|(_, picked, _)| *picked)
+               {
+                  chosen.clone_from(opt_label);
+               } else if !chosen.is_empty() && !options_out.iter().any(|(_, picked, _)| *picked) {
+                  for (opt_label, picked, _) in &mut options_out {
+                     if *opt_label == chosen {
+                        *picked = true;
+                        break;
+                     }
+                  }
+               }
+               let picked_label = options_out
+                  .iter()
+                  .find(|(_, picked, _)| *picked)
+                  .map(|(opt_label, _, _)| opt_label.as_str());
+               let custom_display = !chosen.is_empty() && picked_label != Some(chosen.as_str());
+               let custom_toggle = has_plugin_toggle || open || custom_display;
+               let toggle_token = (!has_plugin_toggle).then(|| {
+                  let token = prev
+                     .select_tokens
+                     .get(&control_key)
+                     .copied()
+                     .unwrap_or(toggle_id);
+                  next_select_tokens.insert(control_key.clone(), token);
+                  token
+               });
+               let toggle: modal::OnPress = if let Some(token) = toggle_token {
+                  let target_modal = Arc::clone(modal_slot);
+                  Arc::new(move || {
+                     let modal_id = target_modal.load(Ordering::Acquire);
+                     if modal_id != 0 {
+                        modal::toggle_select(modal_id, token);
+                     }
+                  })
+               } else {
+                  Arc::new(move || invoke_page_button(toggle_id, None))
+               };
+               pending_selects.push((sections.len(), control_key));
+               sections.push(ModalSection::Select {
+                  id: String::new(),
+                  label,
+                  description,
+                  chosen,
+                  open,
+                  checks,
+                  custom_toggle,
+                  toggle_token,
+                  toggle,
+                  options: options_out,
                });
             },
             "code" => {
@@ -1207,25 +1688,362 @@ fn open_page<'js>(
       }
    }
 
-   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-      let mut map = registry.page_buttons.borrow_mut();
-      for (btn_id, func) in new_buttons {
-         map.insert(btn_id, (page_id, plugin.to_owned(), func));
+   let switch_keys: Vec<String> = pending_switches
+      .iter()
+      .map(|(_, key)| key.clone())
+      .collect();
+   let (assigned_switches, switch_slots) = assign_control_slots(&prev.switch_slots, &switch_keys);
+   for ((section_pos, _), slot) in pending_switches.into_iter().zip(assigned_switches) {
+      if let Some(ModalSection::Switch { id, .. }) = sections.get_mut(section_pos) {
+         *id = format!("sunbird-js-sw-{slot}");
       }
    }
 
-   let modal_id = modal::open_page(PageModalSpec { title, sections });
+   let select_keys: Vec<String> = pending_selects
+      .iter()
+      .map(|(_, key)| key.clone())
+      .collect();
+   let (assigned_selects, select_slots) = assign_control_slots(&prev.select_slots, &select_keys);
+   for ((section_pos, _), slot) in pending_selects.into_iter().zip(assigned_selects) {
+      if let Some(ModalSection::Select { id, .. }) = sections.get_mut(section_pos) {
+         *id = format!("sunbird-js-sel-{slot}");
+      }
+   }
+
+   let anon_shape: Vec<(usize, String)> = pending_anon_fields
+      .iter()
+      .map(|(_, sec_idx, label)| (*sec_idx, label.clone()))
+      .collect();
+   let (anon_keys, anon_gen) = resolve_anon_field_keys(page_id, prev, &anon_shape);
+   for ((section_pos, _, _), key) in pending_anon_fields.into_iter().zip(&anon_keys) {
+      if let Some(ModalSection::Field { id, .. }) = sections.get_mut(section_pos) {
+         key.clone_into(id);
+      }
+   }
+
+   Ok(ParsedPage {
+      spec:    PageModalSpec { title, sections },
+      buttons: new_buttons,
+      toggles: new_toggles,
+      changes: new_changes,
+      layout:  PageLayout {
+         switch_slots,
+         select_slots,
+         select_tokens: next_select_tokens,
+         anon_shape,
+         anon_keys,
+         anon_gen,
+      },
+   })
+}
+
+fn store_page_callbacks<'js>(
+   ctx: &Ctx<'js>,
+   page_id: u64,
+   plugin: &str,
+   created_at_epoch: u64,
+   buttons_in: Vec<(u64, Function<'js>)>,
+   toggles_in: Vec<(u64, Function<'js>)>,
+   changes_in: Vec<(u64, Function<'js>)>,
+) {
+   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+      let mut buttons = registry.page_buttons.borrow_mut();
+      for (btn_id, handler) in buttons_in {
+         buttons.insert(btn_id, PageCallback {
+            page_id,
+            plugin: plugin.to_owned(),
+            handler,
+            created_at_epoch,
+            retired_at_epoch: None,
+         });
+      }
+      let mut toggles = registry.page_toggles.borrow_mut();
+      for (toggle_id, handler) in toggles_in {
+         toggles.insert(toggle_id, PageCallback {
+            page_id,
+            plugin: plugin.to_owned(),
+            handler,
+            created_at_epoch,
+            retired_at_epoch: None,
+         });
+      }
+      let mut changes = registry.page_changes.borrow_mut();
+      for (change_id, handler) in changes_in {
+         changes.insert(change_id, PageCallback {
+            page_id,
+            plugin: plugin.to_owned(),
+            handler,
+            created_at_epoch,
+            retired_at_epoch: None,
+         });
+      }
+   }
+}
+
+/// Page-scoped native field key for an explicit JS field ID so two pages or
+/// plugins supplying the same ID cannot collide in `PAGE_FIELDS`.
+fn page_field_key(page_id: u64, raw: &str) -> String {
+   format!("sunbird-js-{page_id}-id-{raw}")
+}
+
+fn cleanup_page_registration(page_id: u64) {
+   let Some(engine) = phoenix_runtime::engine() else {
+      return;
+   };
+   engine.with(|ctx| {
+      cleanup_page_callbacks(&ctx, page_id);
+      if let Some(registry) = ctx.userdata::<Desktop<'_>>() {
+         registry.page_closes.borrow_mut().remove(&page_id);
+      }
+   });
+}
+
+/// Retires JS-side state for `page_id` while ordering callback removal through
+/// the single page worker so edits, button presses, toggles, selects, and user
+/// dismissals already accepted for `modal_id` drain before its callbacks are
+/// removed.
+fn retire_page_registration(ctx: &Ctx<'_>, page_id: u64, modal_id: u64, cancel_close: bool) {
+   if let Some(registry) = ctx.userdata::<Desktop<'_>>() {
+      registry
+         .open_pages
+         .borrow_mut()
+         .retain(|page| page.page_id != page_id);
+      if cancel_close {
+         registry.page_closes.borrow_mut().remove(&page_id);
+      }
+   }
+   modal::defer_page_cleanup(modal_id, move || cleanup_page_registration(page_id));
+}
+
+/// Retires JS-side state for any open page backed by `modal_id` when a native
+/// modal replaces it on screen. Runs on the single page worker after all work
+/// already accepted for `modal_id` has drained.
+pub fn retire_modal_page(engine: &Engine, modal_id: u64) {
+   engine.with(|ctx| {
+      let page_ids = ctx.userdata::<Desktop<'_>>().map(|registry| {
+         registry
+            .open_pages
+            .borrow()
+            .iter()
+            .filter(|page| page.modal_id == modal_id)
+            .map(|page| page.page_id)
+            .collect::<Vec<_>>()
+      });
+      for page_id in page_ids.into_iter().flatten() {
+         if let Some(registry) = ctx.userdata::<Desktop<'_>>() {
+            registry
+               .open_pages
+               .borrow_mut()
+               .retain(|page| page.page_id != page_id);
+            registry.page_closes.borrow_mut().remove(&page_id);
+         }
+         cleanup_page_callbacks(&ctx, page_id);
+      }
+   });
+}
+
+fn update_open_page<'js>(
+   ctx: &Ctx<'js>,
+   plugin_name: &str,
+   page_id: u64,
+   modal_id: u64,
+   next: &Object<'js>,
+) -> rquickjs::Result<bool> {
+   if granted(ctx, plugin_name).is_none() {
+      return Ok(false);
+   }
+   let Some((prev_layout, modal_slot, expected_revision)) =
+      ctx.userdata::<Desktop<'js>>().and_then(|registry| {
+         registry
+            .open_pages
+            .borrow()
+            .iter()
+            .find(|page| page.page_id == page_id)
+            .map(|page| (page.layout.clone(), Arc::clone(&page.modal_slot), page.revision))
+      })
+   else {
+      return Ok(false);
+   };
+   let parsed = parse_page_spec(ctx, page_id, &modal_slot, &prev_layout, next)?;
+   let refill = match next.get::<_, Option<Value<'js>>>("refillFields")? {
+      Some(val) if val.as_bool() == Some(true) => modal::PageRefill::All,
+      Some(val) => {
+         if let Some(arr) = val.as_array() {
+            let mut ids = Vec::new();
+            for item in arr.iter::<String>() {
+               let raw = item?;
+               ids.push(page_field_key(page_id, &raw));
+            }
+            modal::PageRefill::Fields(ids)
+         } else {
+            modal::PageRefill::None
+         }
+      },
+      None => modal::PageRefill::None,
+   };
+   // Re-check after JS property getters ran: a getter could have unloaded the
+   // plugin, closed the page, or committed a nested `handle.update()` that
+   // invalidated the layout snapshot parsed above.
+   let still_live = granted(ctx, plugin_name).is_some()
+      && ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+         registry
+            .open_pages
+            .borrow()
+            .iter()
+            .any(|page| page.page_id == page_id && page.revision == expected_revision)
+      });
+   if !still_live {
+      return Ok(false);
+   }
+   let ParsedPage {
+      spec,
+      buttons,
+      toggles,
+      changes,
+      layout,
+   } = parsed;
+   let superseded_epoch = match modal::replace_page_refilling(modal_id, spec, &refill) {
+      modal::ReplacePageOutcome::Updated(epoch) => epoch,
+      modal::ReplacePageOutcome::Dismissing => {
+         // A user dismissal is capturing edits for this still-open page. Keep
+         // its JS registration and callbacks intact so an interrupted dismissal
+         // restores a working page; a committed dismissal still retires it via
+         // `invoke_page_close`.
+         return Ok(false);
+      },
+      modal::ReplacePageOutcome::NotActive => {
+         // The native modal is already gone; reclaim stale JS registrations now
+         // while preserving accepted edits and `onClose` if a user dismissal is
+         // queued to drain them.
+         retire_page_registration(ctx, page_id, modal_id, false);
+         return Ok(false);
+      },
+   };
+   retire_superseded_callbacks(ctx, page_id, superseded_epoch);
+   store_page_callbacks(
+      ctx,
+      page_id,
+      plugin_name,
+      superseded_epoch,
+      buttons,
+      toggles,
+      changes,
+   );
+   if let Some(registry) = ctx.userdata::<Desktop<'js>>()
+      && let Some(page) = registry
+         .open_pages
+         .borrow_mut()
+         .iter_mut()
+         .find(|page| page.page_id == page_id)
+   {
+      page.layout = layout;
+      page.revision = page.revision.wrapping_add(1);
+   }
+   Ok(true)
+}
+
+fn inert_page_handle<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
    let obj = Object::new(ctx.clone())?;
+   obj.set("update", Function::new(ctx.clone(), || false)?)?;
+   obj.set("close", Function::new(ctx.clone(), || {})?)?;
+   Ok(obj)
+}
+
+fn open_page<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Object<'js>> {
+   if granted(ctx, plugin).is_none() {
+      return inert_page_handle(ctx);
+   }
+   if !modal::hooked() {
+      log::warn!("[{plugin}] openPage: desktop modal overlay hook unavailable");
+      return inert_page_handle(ctx);
+   }
+   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+   let modal_slot = Arc::new(AtomicU64::new(0));
+   let parsed = parse_page_spec(ctx, page_id, &modal_slot, &PageLayout::default(), options)?;
+   let on_close = options.get::<_, Option<Function<'js>>>("onClose")?;
+   // Re-check after JS property getters ran: a getter could have unloaded the
+   // plugin before the page opened.
+   if granted(ctx, plugin).is_none() {
+      return inert_page_handle(ctx);
+   }
+   let ParsedPage {
+      spec,
+      buttons,
+      toggles,
+      changes,
+      layout,
+   } = parsed;
+   let created_epoch = modal::snapshot_epoch();
+   store_page_callbacks(
+      ctx,
+      page_id,
+      plugin,
+      created_epoch,
+      buttons,
+      toggles,
+      changes,
+   );
+   let modal_id = modal::open_js_page_closing(
+      spec,
+      Some(Arc::new(move || invoke_page_close(page_id))),
+   );
+   modal_slot.store(modal_id, Ordering::Release);
+   // Opening a new page replaces any prior native page modal, so retire
+   // superseded JS page registrations immediately (preserving accepted edits
+   // and `onClose` if an earlier user dismissal is already queued).
+   let superseded: Vec<(u64, u64)> = ctx
+      .userdata::<Desktop<'js>>()
+      .map_or_default(|registry| {
+         registry
+            .open_pages
+            .borrow()
+            .iter()
+            .map(|p| (p.page_id, p.modal_id))
+            .collect()
+      });
+   for (old_page_id, old_modal_id) in superseded {
+      retire_page_registration(ctx, old_page_id, old_modal_id, false);
+   }
+   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+      registry.open_pages.borrow_mut().push(OpenPage {
+         page_id,
+         modal_id,
+         modal_slot,
+         plugin: plugin.to_owned(),
+         layout,
+         revision: 0,
+      });
+      if let Some(handler) = on_close {
+         registry.page_closes.borrow_mut().insert(page_id, PageCallback {
+            page_id,
+            plugin: plugin.to_owned(),
+            handler,
+            created_at_epoch: created_epoch,
+            retired_at_epoch: None,
+         });
+      }
+   }
+
+   let obj = Object::new(ctx.clone())?;
+   let plugin_name = plugin.to_owned();
+   obj.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, next: Object<'js>| {
+            update_open_page(&ctx, &plugin_name, page_id, modal_id, &next)
+         },
+      )?,
+   )?;
    obj.set(
       "close",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-         modal::close_page(modal_id);
-         if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-            registry
-               .page_buttons
-               .borrow_mut()
-               .retain(|_, (pid, ..)| *pid != page_id);
-         }
+         let closed_live = modal::close_page(modal_id);
+         retire_page_registration(&ctx, page_id, modal_id, closed_live);
       })?,
    )?;
    Ok(obj)
@@ -1383,12 +2201,15 @@ fn present_tab<'js>(
    let previous = tab.shown.borrow().clone();
    let page = match (how, &previous) {
       (TabShow::Refresh, Some(shown)) if shown.user == user => {
-         if !modal::replace_page(shown.page, spec) {
-            drop_page_buttons(ctx, shown.owner);
-            *tab.shown.borrow_mut() = None;
-            return;
+         match modal::replace_page(shown.page, spec) {
+            modal::ReplacePageOutcome::Updated(_) => shown.page,
+            modal::ReplacePageOutcome::Dismissing => return,
+            modal::ReplacePageOutcome::NotActive => {
+               drop_page_buttons(ctx, shown.owner);
+               *tab.shown.borrow_mut() = None;
+               return;
+            },
          }
-         shown.page
       },
       (TabShow::Refresh, _) => return,
       (TabShow::Open, _) => modal::open_page(spec),
@@ -1397,9 +2218,16 @@ fn present_tab<'js>(
       drop_page_buttons(ctx, shown.owner);
    }
    if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+      let epoch = modal::snapshot_epoch();
       let mut map = registry.page_buttons.borrow_mut();
-      for (btn_id, func) in buttons {
-         map.insert(btn_id, (owner, tab.plugin.clone(), func));
+      for (btn_id, handler) in buttons {
+         map.insert(btn_id, PageCallback {
+            page_id: owner,
+            plugin: tab.plugin.clone(),
+            handler,
+            created_at_epoch: epoch,
+            retired_at_epoch: None,
+         });
       }
    }
    *tab.shown.borrow_mut() = Some(ShownTab { page, owner, user });
@@ -1418,6 +2246,7 @@ fn page_button<'js>(
       label,
       danger,
       primary: false,
+      disabled: false,
       on_press: Arc::new(move || invoke_page_button(btn_id, None)),
    }
 }
@@ -1541,6 +2370,7 @@ fn profile_sections<'js>(
                   label,
                   danger: false,
                   primary: false,
+                  disabled: false,
                   on_press: Arc::new(move || {
                      modal::open_prompt(Prompt {
                         title:     title.clone(),
@@ -2381,7 +3211,7 @@ fn drop_page_buttons(ctx: &Ctx<'_>, owner: u64) {
       registry
          .page_buttons
          .borrow_mut()
-         .retain(|_, (key, ..)| *key != owner);
+         .retain(|_, cb| cb.page_id != owner);
    }
 }
 
@@ -3117,4 +3947,51 @@ pub fn on_send<'js>(
             .retain(|(existing, ..)| *existing != id);
       }
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use std::collections::HashMap;
+
+   use super::{
+      PageLayout,
+      assign_control_slots,
+      resolve_anon_field_keys,
+   };
+
+   #[test]
+   fn control_slots_reserve_retained_ids_before_new_controls() {
+      let prev = HashMap::from([("id:A".to_owned(), 0)]);
+      let (slots, next) = assign_control_slots(&prev, &["id:B".to_owned(), "id:A".to_owned()]);
+      assert_eq!(slots, vec![1, 0]);
+      assert_eq!(next.get("id:A"), Some(&0));
+      assert_eq!(next.get("id:B"), Some(&1));
+   }
+
+   #[test]
+   fn anonymous_field_keys_reset_when_layout_or_labels_change() {
+      let initial_shape = vec![(0, "Name".to_owned())];
+      let (keys0, gen0) = resolve_anon_field_keys(7, &PageLayout::default(), &initial_shape);
+      assert_eq!(keys0, vec!["sunbird-js-7-anon-0"]);
+      assert_eq!(gen0, 1);
+
+      let prev = PageLayout {
+         anon_shape: initial_shape.clone(),
+         anon_keys: keys0.clone(),
+         anon_gen: gen0,
+         ..PageLayout::default()
+      };
+      // Unchanged position and label keeps the existing key and draft.
+      let (same_keys, same_gen) = resolve_anon_field_keys(7, &prev, &initial_shape);
+      assert_eq!(same_keys, keys0);
+      assert_eq!(same_gen, gen0);
+
+      // Inserting a new anonymous field ahead mints fresh keys for both so the
+      // new field never inherits the previous occupant's draft.
+      let inserted_shape = vec![(0, "City".to_owned()), (1, "Name".to_owned())];
+      let (new_keys, new_gen) = resolve_anon_field_keys(7, &prev, &inserted_shape);
+      assert_eq!(new_keys, vec!["sunbird-js-7-anon-1", "sunbird-js-7-anon-2"]);
+      assert_eq!(new_gen, 3);
+      assert!(!new_keys.contains(&keys0[0]));
+   }
 }

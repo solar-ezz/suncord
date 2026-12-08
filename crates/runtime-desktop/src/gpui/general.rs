@@ -373,6 +373,7 @@ pub(super) fn confirm_developer_mode() {
             label:    "Enable Developer Mode".to_owned(),
             danger:   true,
             primary:  false,
+            disabled: false,
             on_press: Arc::new(move || {
                if let Some(&id) = close_id.get() {
                   crate::modal::close_page(id);

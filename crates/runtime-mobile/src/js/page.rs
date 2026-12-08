@@ -312,6 +312,7 @@ pub fn add_page<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rquickjs
             .insert(id, (owner.clone(), handlers));
          patches::pages::open_page(id, title, sections);
          let handle = Object::new(ctx.clone())?;
+         handle.set("update", Function::new(ctx.clone(), || false)?)?;
          handle.set(
             "close",
             Function::new(ctx, move || patches::pages::close_page(id))?,

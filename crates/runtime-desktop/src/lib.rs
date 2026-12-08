@@ -215,6 +215,7 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
          label,
          danger: false,
          primary: true,
+         disabled: false,
          on_press: Arc::new(move || {
             phoenix_runtime::wasm_page_event(id, PageEvent::Pressed(key));
          }),

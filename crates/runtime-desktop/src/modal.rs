@@ -8,7 +8,11 @@
 //! overlays.
 
 use std::{
-   collections::HashMap,
+   collections::{
+      HashMap,
+      HashSet,
+      VecDeque,
+   },
    ffi::c_void,
    mem::MaybeUninit,
    ops::{
@@ -164,6 +168,8 @@ pub struct ModalButton {
    pub danger:   bool,
    /// Drawn as the page's main action.
    pub primary:  bool,
+   /// Renders the button as inactive and skips attaching a click handler.
+   pub disabled: bool,
    pub on_press: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -204,16 +210,19 @@ pub enum ModalSection {
       on_toggle:   Arc<dyn Fn(bool) + Send + Sync>,
    },
    /// A native text box holding `initial` when the page opens, whose text
-   /// goes to `on_change` on a worker thread each time it changes. Its `id`
-   /// keeps the same box across frames.
+   /// goes to `on_change` on a worker thread each time it changes (when a
+   /// listener is attached). Its `id` keeps the same box across frames.
    Field {
       id:          String,
       label:       String,
       description: Option<String>,
       initial:     String,
+      placeholder: Option<String>,
       multiline:   bool,
-      on_change:   Arc<dyn Fn(String) + Send + Sync>,
+      on_change:   Option<Arc<dyn Fn(String) + Send + Sync>>,
    },
+   /// Wrapped status badges (`(label, optional ARGB accent)`).
+   Pills(Vec<(String, Option<u32>)>),
    /// A wasm plugin's node tree, drawn as built, reporting to `on_event`.
    Tree {
       page:     u64,
@@ -222,16 +231,22 @@ pub enum ModalSection {
    },
    /// A dropdown showing `chosen`. `toggle` opens and closes its menu of
    /// `options` (label, whether chosen, what picking it does), drawn under it
-   /// while `open`, with checkmarks on chosen options when `checks`.
+   /// while `open`, with checkmarks on chosen options when `checks`. When
+   /// `custom_toggle` is set, the custom dropdown path is used so `toggle` and
+   /// `open` remain wired instead of delegating to Discord's native select.
+   /// `toggle_token` identifies a default-toggle JS control so stale queued
+   /// toggles cannot flip a replacement control reusing the same GPUI slot.
    Select {
-      id:          String,
-      label:       String,
-      description: Option<String>,
-      chosen:      String,
-      open:        bool,
-      checks:      bool,
-      toggle:      OnPress,
-      options:     Vec<(String, bool, OnPress)>,
+      id:            String,
+      label:         String,
+      description:   Option<String>,
+      chosen:        String,
+      open:          bool,
+      checks:        bool,
+      custom_toggle: bool,
+      toggle_token:  Option<u64>,
+      toggle:        OnPress,
+      options:       Vec<(String, bool, OnPress)>,
    },
 }
 
@@ -748,27 +763,120 @@ impl Transition {
 }
 
 struct RenderFrame {
-   snapshot:    Snapshot,
-   progress:    f32,
-   animating:   bool,
-   interactive: bool,
-   instance_id: u64,
+   snapshot:       Snapshot,
+   progress:       f32,
+   animating:      bool,
+   interactive:    bool,
+   instance_id:    u64,
+   snapshot_epoch: u64,
+   page_binding:   Option<(u64, u64)>,
+   dismiss_target: Option<DismissTarget>,
+   field_gen:      u64,
+}
+
+/// Identity of a rendered modal for scoping header X, scrim, footer Close, and
+/// Escape dismissals so stale handlers from a replaced modal cannot close its
+/// replacement before the replacement renders, while remaining valid across
+/// in-place `update()` revisions of the same page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DismissTarget {
+   Page(u64),
+   Modal(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DismissScope {
+   /// Internal programmatic dismissal (e.g. after saving a built-in dialog).
+   Any,
+   /// Dismissal bound to a specific rendered modal (header X, scrim, footer Close).
+   Target(DismissTarget),
+   /// Dismissal bound to the latest rendered modal in mana's dismiss stack (Escape).
+   Rendered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseDispatch {
+   /// Run on a dedicated thread so WASM or built-in dismissal cannot stall behind
+   /// queued JS page handlers.
+   DetachedThread,
+   /// Run on the single JS page worker so edits/actions queued before dismissal
+   /// finish before JS `onClose`.
+   PageWorker,
 }
 
 struct ModalState {
-   active:      Option<ActiveModal>,
-   closing:     Option<ActiveModal>,
-   transition:  Option<Transition>,
-   instance_id: u64,
+   active:                   Option<ActiveModal>,
+   closing:                  Option<ActiveModal>,
+   transition:               Option<Transition>,
+   instance_id:              u64,
+   /// Monotonic counter incremented on every [`Self::open`] call so non-page
+   /// modals replaced in place without closing still get a distinct identity.
+   modal_seq:                u64,
+   snapshot_epoch:           u64,
+   /// Monotonic revision bumped whenever the active modal opens, closes, or
+   /// commits a page update, so pointer actions on superseded frames are
+   /// rejected before flushing or running callbacks.
+   page_rev:                 u64,
+   /// Runs when the user dismisses the page with this id (its Close button or
+   /// the scrim), but not when [`close_page`] closes it. Kept under the same
+   /// lock as `active` so opening a page publishes its handler atomically.
+   on_close:                 Option<(u64, CloseDispatch, OnClose)>,
+   /// Primary footer action and scope snapshotted by the latest rendered frame
+   /// of an `ActiveModal::Page` (without multiline fields), so Enter follows the
+   /// rendered revision and rendered button state just like pointer presses.
+   rendered_enter:           Option<(PageActionScope, OnPress)>,
+   /// Identity of the modal painted by the latest interactive render frame, so
+   /// Escape cannot dismiss an unrendered replacement modal.
+   rendered_dismiss:         Option<DismissTarget>,
+   /// Page ID whose user dismissal is currently capturing live edits before
+   /// committing; concurrent `update()` calls for that page fail so the
+   /// dismissal always commits against a consistent revision instead of retrying
+   /// out and dropping.
+   dismissing_page:          Option<u64>,
+   /// Deferred JS callback cleanups that arrived while `dismissing_page` was
+   /// capturing edits, drained onto the page worker after `[edits + onClose]`.
+   pending_dismiss_cleanups: Vec<PageJob>,
 }
 
 impl ModalState {
    const fn empty() -> Self {
       Self {
-         active:      None,
-         closing:     None,
-         transition:  None,
-         instance_id: 0,
+         active:                   None,
+         closing:                  None,
+         transition:               None,
+         instance_id:              0,
+         modal_seq:                0,
+         snapshot_epoch:           0,
+         page_rev:                 0,
+         on_close:                 None,
+         rendered_enter:           None,
+         rendered_dismiss:         None,
+         dismissing_page:          None,
+         pending_dismiss_cleanups: Vec::new(),
+      }
+   }
+
+   const fn active_dismiss_target(&self) -> Option<DismissTarget> {
+      match self.active.as_ref() {
+         Some(ActiveModal::Page { id, .. }) => Some(DismissTarget::Page(*id)),
+         Some(_) => Some(DismissTarget::Modal(self.modal_seq)),
+         None => None,
+      }
+   }
+
+   fn drain_dismiss_cleanups(&mut self) -> Vec<PageJob> {
+      std::mem::take(&mut self.pending_dismiss_cleanups)
+   }
+
+   fn take_on_close(&mut self, id: u64) -> Option<(CloseDispatch, OnClose)> {
+      if self
+         .on_close
+         .as_ref()
+         .is_some_and(|(page, _, _)| *page == id)
+      {
+         self.on_close.take().map(|(_, dispatch, run)| (dispatch, run))
+      } else {
+         None
       }
    }
 
@@ -787,8 +895,28 @@ impl ModalState {
       }
    }
 
-   fn open(&mut self, modal: ActiveModal, now: Instant) {
-      if self.active.is_none() {
+   fn open(&mut self, modal: ActiveModal, now: Instant) -> Option<u64> {
+      let was_inactive = self.active.is_none();
+      let displaced = self
+         .active
+         .as_ref()
+         .and_then(modal_page_id)
+         .filter(|&prev_id| !modal_has_page_id(&modal, prev_id));
+      if let Some((owner, _, _)) = self.on_close.as_ref()
+         && !modal_has_page_id(&modal, *owner)
+      {
+         self.on_close = None;
+      }
+      self.dismissing_page = None;
+      let _ = enqueue_critical_jobs(self.drain_dismiss_cleanups());
+      let keep = modal_field_ids(&modal);
+      if let Some(prev) = self.closing.take() {
+         drop_page_fields_except(&modal_field_ids(&prev), &keep);
+      }
+      if let Some(prev) = self.active.take() {
+         drop_page_fields_except(&modal_field_ids(&prev), &keep);
+      }
+      if was_inactive {
          if let Some(tr) = self.transition {
             let (pos, vel, _) = tr.sample(now);
             self.transition = Some(Transition::open_from(pos, vel, now));
@@ -797,27 +925,41 @@ impl ModalState {
             self.transition = Some(Transition::open(now));
          }
       }
-      self.closing = None;
+      self.modal_seq = self.modal_seq.wrapping_add(1).max(1);
       self.active = Some(modal);
+      self.page_rev = self.page_rev.wrapping_add(1);
+      self.rendered_enter = None;
+      displaced
    }
 
    fn close(&mut self, now: Instant) -> bool {
       let Some(taken) = self.active.take() else {
          return false;
       };
+      self.dismissing_page = None;
+      let _ = enqueue_critical_jobs(self.drain_dismiss_cleanups());
       if let Some(restored) = uncover(&taken) {
+         let keep = modal_field_ids(&restored);
+         drop_page_fields_except(&modal_field_ids(&taken), &keep);
          self.active = Some(restored);
          self.closing = None;
       } else {
+         if let Some(prev_closing) = self.closing.take() {
+            drop_page_fields(&modal_field_ids(&prev_closing));
+         }
          let (pos, vel) = self.sample_current(now);
          self.closing = Some(taken);
          self.transition = Some(Transition::close_from(pos, vel, now));
       }
+      self.page_rev = self.page_rev.wrapping_add(1);
+      self.rendered_enter = None;
+      self.rendered_dismiss = None;
       true
    }
 
    fn render_frame(&mut self, now: Instant) -> Option<RenderFrame> {
-      if let Some(active) = self.active.as_mut() {
+      if self.active.is_some() {
+         let dismiss_target = self.active_dismiss_target();
          let (progress, animating) = match self.transition {
             Some(tr) => {
                let (pos, _, settled) = tr.sample(now);
@@ -830,32 +972,102 @@ impl ModalState {
             },
             None => (1.0, false),
          };
+         self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
+         self.rendered_dismiss = dismiss_target;
+         let active = self.active.as_mut()?;
+         let page_binding = match active {
+            ActiveModal::Page { id, .. } => Some((*id, self.page_rev)),
+            _ => None,
+         };
+         self.rendered_enter = match active {
+            ActiveModal::Page { id, spec } if !spec.sections.iter().any(multiline) => {
+               spec.sections
+                  .iter()
+                  .find_map(|section| {
+                     match section {
+                        ModalSection::Footer(buttons) => {
+                           buttons
+                              .iter()
+                              .find(|button| button.primary && !button.disabled)
+                        },
+                        _ => None,
+                     }
+                  })
+                  .map(|primary| {
+                     (
+                        PageActionScope {
+                           page:   Some((*id, self.page_rev)),
+                           fields: Arc::new(collect_page_fields(spec)),
+                        },
+                        Arc::clone(&primary.on_press),
+                     )
+                  })
+            },
+            _ => None,
+         };
+         let field_gen = page_fields_gen();
          return Some(RenderFrame {
             snapshot: snapshot_modal(active, true),
             progress,
             animating,
             interactive: true,
             instance_id: self.instance_id,
+            snapshot_epoch: self.snapshot_epoch,
+            page_binding,
+            dismiss_target,
+            field_gen,
          });
       }
+      self.rendered_enter = None;
+      self.rendered_dismiss = None;
       let closing = self.closing.as_mut()?;
       let (progress, settled) = self.transition.map_or((0.0, true), |tr| {
          let (pos, _, settled) = tr.sample(now);
          (pos, settled)
       });
       if settled {
-         self.closing = None;
+         if let Some(done) = self.closing.take() {
+            drop_page_fields(&modal_field_ids(&done));
+         }
          self.transition = None;
          return None;
       }
+      let field_gen = page_fields_gen();
       Some(RenderFrame {
          snapshot: snapshot_modal(closing, false),
          progress,
          animating: true,
          interactive: false,
          instance_id: self.instance_id,
+         snapshot_epoch: self.snapshot_epoch,
+         page_binding: None,
+         dismiss_target: None,
+         field_gen,
       })
    }
+}
+
+const fn modal_page_id(modal: &ActiveModal) -> Option<u64> {
+   match modal {
+      ActiveModal::Page { id, .. }
+      | ActiveModal::Choice {
+         under: Some((id, _)),
+         ..
+      }
+      | ActiveModal::CodeEditor(CodeEditorModal {
+         under: Some((id, _)),
+         ..
+      })
+      | ActiveModal::InstallUrl(InstallUrlModal {
+         under: Some((id, _)),
+         ..
+      }) => Some(*id),
+      _ => None,
+   }
+}
+
+const fn modal_has_page_id(modal: &ActiveModal, target: u64) -> bool {
+   matches!(modal_page_id(modal), Some(id) if id == target)
 }
 
 fn snapshot_modal(modal: &mut ActiveModal, take_init: bool) -> Snapshot {
@@ -949,17 +1161,30 @@ fn schedule_next_frame(window: *mut c_void, app: *mut c_void) {
    if requested || PUMP_RUNNING.swap(true, Ordering::AcqRel) {
       return;
    }
-   std::thread::spawn(|| {
-      loop {
-         std::thread::sleep(FALLBACK_TICK);
-         let keep_going = active_modal().transition.is_some();
-         force_redraw();
-         if !keep_going {
-            break;
+   if let Err(err) = std::thread::Builder::new()
+      .name("sunbird-anim-pump".to_owned())
+      .spawn(|| {
+         loop {
+            std::thread::sleep(FALLBACK_TICK);
+            let keep_going = active_modal().transition.is_some() || has_page_work_backlog();
+            force_redraw();
+            if keep_going {
+               continue;
+            }
+            PUMP_RUNNING.store(false, Ordering::Release);
+            // Re-check after clearing the flag so a transition or deferred job
+            // queued in between is not left without a scheduled frame.
+            if !(active_modal().transition.is_some() || has_page_work_backlog())
+               || PUMP_RUNNING.swap(true, Ordering::AcqRel)
+            {
+               break;
+            }
          }
-      }
+      })
+   {
       PUMP_RUNNING.store(false, Ordering::Release);
-   });
+      log::warn!("desktop modal: animation pump: {err}");
+   }
 }
 
 fn wrap_scale_fade(
@@ -1024,86 +1249,638 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
    })
 });
 
+/// Whether a page field waits to be filled on its next frame.
+enum PendingRefill {
+   None,
+   /// Fill from the rendering section's `initial` (new entity or legacy
+   /// `refill_page_fields`).
+   FromSpec,
+   /// Fill with the exact `initial` value from an accepted replacement spec so
+   /// an older in-flight render snapshot cannot apply its stale `initial`.
+   Value(String),
+   /// Carry a live draft across a `single` <-> `multiline` entity rebuild
+   /// without updating `seen`, so any unreported user edit still fires
+   /// `onChange` once while an unchanged draft stays silent.
+   CarryDraft(String),
+}
+
 /// A page's text box, with the text last seen in it, and whether it waits to
 /// be filled from its section's `initial`.
 struct PageFieldState {
-   entity: RawEntity,
-   seen:   String,
-   refill: bool,
-   /// The value last set, so the first read can tell it from a user edit.
-   written: Option<String>,
+   entity:        RawEntity,
+   /// Whether `entity` was constructed with `cx_new_multiline` (`TextArea`)
+   /// rather than `cx_new_single` (`TextInput`).
+   multiline:     bool,
+   seen:          String,
+   refill:        PendingRefill,
+   /// The value last set programmatically, kept until the field displays it so
+   /// the first read can tell the write from a user edit.
+   written:       Option<String>,
+   /// A live user draft carried across a `single` <-> `multiline` rebuild
+   /// (`CarryDraft`), kept until the new entity displays it so pre-action and
+   /// pre-dismissal flushes still deliver an unreported user edit without
+   /// treating programmatic refills as edits.
+   carried_draft: Option<String>,
+   /// Last placeholder written into `Placeholders::Field` slots on `entity`.
+   placeholder:   String,
 }
 
-/// Page text boxes by section id, kept while Discord runs.
-static PAGE_FIELDS: LazyLock<Mutex<HashMap<String, PageFieldState>>> =
-   LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Entry in [`PAGE_FIELDS`]: either a refill queued before the field's first
+/// render created its entity, or the live entity state.
+enum FieldEntry {
+   PendingRefill(String),
+   Live(PageFieldState),
+}
+
+/// Page field state, generation counter, and recycled native handles.
+///
+/// The host `Entity<FieldState>::drop` path is not located; recycling retired
+/// handles by `multiline` mode (the same strategy [`FIELD_ENTITIES`] uses) keeps
+/// the number of live native field entities bounded by the peak simultaneous
+/// fields shown rather than growing across modal opens and updates.
+#[derive(Default)]
+struct PageFields {
+   entries:        HashMap<String, FieldEntry>,
+   /// Incremented whenever fields are retired so an in-flight render frame
+   /// cannot recreate an entry removed by a concurrent update or close.
+   generation:     u64,
+   retired_single: Vec<RawEntity>,
+   retired_multi:  Vec<RawEntity>,
+}
+
+impl PageFields {
+   fn retire(&mut self, entity: RawEntity, multiline: bool) {
+      if multiline {
+         self.retired_multi.push(entity);
+      } else {
+         self.retired_single.push(entity);
+      }
+   }
+
+   fn pop_retired(&mut self, multiline: bool) -> Option<RawEntity> {
+      if multiline {
+         self.retired_multi.pop()
+      } else {
+         self.retired_single.pop()
+      }
+   }
+
+   fn drop_ids(&mut self, ids: &[String]) {
+      if ids.is_empty() {
+         return;
+      }
+      self.generation = self.generation.wrapping_add(1);
+      for id in ids {
+         if let Some(FieldEntry::Live(field)) = self.entries.remove(id) {
+            self.retire(field.entity, field.multiline);
+         }
+      }
+   }
+}
+
+/// Page text boxes by section id, kept while their page stays open.
+static PAGE_FIELDS: LazyLock<Mutex<PageFields>> =
+   LazyLock::new(|| Mutex::new(PageFields::default()));
+
+fn page_fields_gen() -> u64 {
+   PAGE_FIELDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .generation
+}
+
+/// Whether JS page callbacks from superseded frames are waiting for the next
+/// painted frame + page-worker drain before pruning.
+static HAS_SUPERSEDED_CALLBACKS: AtomicBool = AtomicBool::new(false);
+
+/// Whether a post-frame prune job is already queued or running on the page
+/// worker so subsequent interactive frames do not pile up redundant barriers.
+static SUPERSEDED_PRUNE_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Current modal render snapshot epoch, used to defer pruning of callbacks
+/// rendered on the previous frame until a newer frame has painted and drained.
+pub fn snapshot_epoch() -> u64 {
+   active_modal().snapshot_epoch
+}
+
+/// Marks whether superseded JS page callbacks need post-frame pruning.
+pub fn set_has_superseded_callbacks(pending: bool) {
+   HAS_SUPERSEDED_CALLBACKS.store(pending, Ordering::SeqCst);
+}
+
+/// Schedules JS callback cleanup for `modal_id` on the single page worker so
+/// every edit, button press, toggle, or user dismissal already accepted for
+/// that modal drains before its callbacks are removed.
+pub fn defer_page_cleanup(modal_id: u64, job: impl FnOnce() + Send + 'static) {
+   let mut guard = active_modal();
+   let deferred = if guard.dismissing_page == Some(modal_id) {
+      guard.pending_dismiss_cleanups.push(Box::new(job));
+      false
+   } else {
+      page_work_enqueue(job, true).1
+   };
+   drop(guard);
+   if deferred {
+      refresh_overlays();
+   }
+}
 
 type PageJob = Box<dyn FnOnce() + Send>;
 
-/// Runs page text box edits and presses on one thread in the order the frames
-/// saw them, so a page never rebuilds from two threads at once.
-fn page_work(job: impl FnOnce() + Send + 'static) {
-   static WORKER: OnceLock<Option<mpsc::Sender<PageJob>>> = OnceLock::new();
-   let worker = WORKER.get_or_init(|| {
-      let (tx, rx) = mpsc::channel::<PageJob>();
-      std::thread::Builder::new()
-         .name("sunbird-page-work".to_owned())
-         .spawn(move || {
-            while let Ok(job) = rx.recv() {
-               if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                  log::error!("desktop modal: a page job panicked");
-               }
+struct PageWorkerState {
+   tx:      Option<mpsc::Sender<PageJob>>,
+   backlog: VecDeque<PageJob>,
+}
+
+static PAGE_WORKER: LazyLock<Mutex<PageWorkerState>> = LazyLock::new(|| {
+   Mutex::new(PageWorkerState {
+      tx:      None,
+      backlog: VecDeque::new(),
+   })
+});
+
+fn spawn_page_worker() -> std::io::Result<mpsc::Sender<PageJob>> {
+   let (tx, rx) = mpsc::channel::<PageJob>();
+   std::thread::Builder::new()
+      .name("sunbird-page-work".to_owned())
+      .spawn(move || {
+         while let Ok(job) = rx.recv() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+               log::error!("desktop modal: a page job panicked");
             }
-         })
-         .inspect_err(|err| log::warn!("desktop modal: page worker: {err}"))
-         .ok()
-         .map(|_| tx)
-   });
-   if let Some(worker) = worker {
-      let _ = worker.send(Box::new(job));
+         }
+      })?;
+   Ok(tx)
+}
+
+fn has_page_work_backlog() -> bool {
+   !PAGE_WORKER
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .backlog
+      .is_empty()
+}
+
+/// Retries draining any backlog retained after a transient worker-spawn error.
+/// Returns `true` while jobs still remain queued so callers keep scheduling
+/// retry frames until the backlog drains.
+fn flush_page_work_backlog() -> bool {
+   let mut state = PAGE_WORKER.lock().unwrap_or_else(PoisonError::into_inner);
+   if state.backlog.is_empty() {
+      return false;
+   }
+   let tx = if let Some(tx) = state.tx.take() {
+      tx
+   } else {
+      match spawn_page_worker() {
+         Ok(tx) => tx,
+         Err(_) => return true,
+      }
+   };
+   while let Some(queued) = state.backlog.pop_front() {
+      if let Err(mpsc::SendError(unsent)) = tx.send(queued) {
+         state.backlog.push_front(unsent);
+         return true;
+      }
+   }
+   state.tx = Some(tx);
+   false
+}
+
+/// Runs page text box edits and presses on one thread in the order the frames
+/// saw them, so a page never rebuilds from two threads at once. When thread
+/// creation fails temporarily, up to `MAX_BACKLOG` non-critical jobs are
+/// retained in FIFO order and replayed on the next render frame or worker
+/// submission.
+fn page_work(job: impl FnOnce() + Send + 'static) -> bool {
+   page_work_inner(job, false)
+}
+
+/// Runs a lifecycle-critical job (such as a user-initiated modal dismissal's
+/// `onClose`) on the single page worker in strict FIFO order after previously
+/// accepted jobs, retaining it in the backlog even if non-critical edits filled
+/// the normal cap so dismissals are never dropped.
+fn page_work_critical(job: impl FnOnce() + Send + 'static) {
+   let _ = page_work_inner(job, true);
+}
+
+fn page_work_inner(job: impl FnOnce() + Send + 'static, critical: bool) -> bool {
+   let (accepted, deferred) = page_work_enqueue(job, critical);
+   if deferred {
+      refresh_overlays();
+   }
+   accepted
+}
+
+fn enqueue_critical_jobs(jobs: Vec<PageJob>) -> bool {
+   let mut any_deferred = false;
+   for job in jobs {
+      if page_work_enqueue(job, true).1 {
+         any_deferred = true;
+      }
+   }
+   any_deferred
+}
+
+/// Enqueues `job` onto the single page worker without calling `refresh_overlays`
+/// while caller locks are held, returning `(accepted, needs_refresh)`.
+fn page_work_enqueue(job: impl FnOnce() + Send + 'static, critical: bool) -> (bool, bool) {
+   const MAX_BACKLOG: usize = 64;
+   let mut state = PAGE_WORKER.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut boxed: PageJob = Box::new(job);
+   if let Some(tx) = state.tx.as_ref() {
+      match tx.send(boxed) {
+         Ok(()) => return (true, false),
+         Err(mpsc::SendError(unsent)) => {
+            boxed = unsent;
+            state.tx = None;
+         },
+      }
+   }
+   match spawn_page_worker() {
+      Ok(tx) => {
+         let mut drained = true;
+         while let Some(queued) = state.backlog.pop_front() {
+            if let Err(mpsc::SendError(unsent)) = tx.send(queued) {
+               state.backlog.push_front(unsent);
+               drained = false;
+               break;
+            }
+         }
+         if drained {
+            match tx.send(boxed) {
+               Ok(()) => {
+                  state.tx = Some(tx);
+                  (true, false)
+               },
+               Err(mpsc::SendError(unsent)) => {
+                  if critical || state.backlog.len() < MAX_BACKLOG {
+                     state.backlog.push_back(unsent);
+                     (true, true)
+                  } else {
+                     (false, !state.backlog.is_empty())
+                  }
+               },
+            }
+         } else if critical || state.backlog.len() < MAX_BACKLOG {
+            state.backlog.push_back(boxed);
+            (true, true)
+         } else {
+            (false, !state.backlog.is_empty())
+         }
+      },
+      Err(err) => {
+         log::warn!("desktop modal: page worker: {err}");
+         if critical || state.backlog.len() < MAX_BACKLOG {
+            state.backlog.push_back(boxed);
+            (true, true)
+         } else {
+            (false, !state.backlog.is_empty())
+         }
+      },
    }
 }
 
 /// Fills every page text box from its section's value again on its next
 /// frame, for a page that opens fresh.
 pub fn refill_page_fields() {
-   for field in PAGE_FIELDS
+   for entry in PAGE_FIELDS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
+      .entries
       .values_mut()
    {
-      field.refill = true;
+      if let FieldEntry::Live(field) = entry {
+         field.refill = PendingRefill::FromSpec;
+         field.carried_draft = None;
+      }
    }
 }
 
-/// Ensures page field `id` has an entity, returning it.
+/// Which text fields a [`replace_page_refilling`] call refills from `initial`.
+#[derive(Clone, Debug, Default)]
+pub enum PageRefill {
+   #[default]
+   None,
+   /// Every `ModalSection::Field` present in the replacement spec.
+   All,
+   /// Only the listed field IDs that are also present in the replacement spec.
+   Fields(Vec<String>),
+}
+
+fn collect_tree_field_ids(page: u64, node: &PageNode, out: &mut Vec<String>) {
+   if matches!(node.kind, PageKind::Input { .. }) {
+      out.push(format!("sunbird-tree-{page}-{}", node.key));
+   }
+   for child in &node.children {
+      collect_tree_field_ids(page, child, out);
+   }
+}
+
+fn spec_field_ids(spec: &PageModalSpec) -> Vec<String> {
+   let mut ids = Vec::new();
+   for sec in &spec.sections {
+      match sec {
+         ModalSection::Field { id, .. } => ids.push(id.clone()),
+         ModalSection::Tree { page, root, .. } => collect_tree_field_ids(*page, root, &mut ids),
+         _ => {},
+      }
+   }
+   ids
+}
+
+fn modal_field_ids(modal: &ActiveModal) -> Vec<String> {
+   match modal {
+      ActiveModal::Choice { spec, under, .. } => {
+         let mut ids = spec_field_ids(spec);
+         if let Some((_, under_spec)) = under {
+            ids.extend(spec_field_ids(under_spec));
+         }
+         ids
+      },
+      ActiveModal::Page { spec, .. }
+      | ActiveModal::InstallUrl(InstallUrlModal {
+         under: Some((_, spec)),
+         ..
+      })
+      | ActiveModal::CodeEditor(CodeEditorModal {
+         under: Some((_, spec)),
+         ..
+      }) => spec_field_ids(spec),
+      ActiveModal::InstallUrl(_) | ActiveModal::CodeEditor(_) => Vec::new(),
+   }
+}
+
+/// Retires cached page field state for `ids`, recycling their native entities
+/// into the mode-matched pool and bumping the field generation.
+fn drop_page_fields(ids: &[String]) {
+   if ids.is_empty() {
+      return;
+   }
+   PAGE_FIELDS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .drop_ids(ids);
+}
+
+fn drop_page_fields_except(old: &[String], keep: &[String]) {
+   let keep: HashSet<&str> = keep.iter().map(String::as_str).collect();
+   let removed: Vec<String> = old
+      .iter()
+      .filter(|id| !keep.contains(id.as_str()))
+      .cloned()
+      .collect();
+   drop_page_fields(&removed);
+}
+
+fn refill_matching(spec: &PageModalSpec, refill: &PageRefill) {
+   if matches!(refill, PageRefill::None) {
+      return;
+   }
+   let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+   for section in &spec.sections {
+      let ModalSection::Field { id, initial, .. } = section else {
+         continue;
+      };
+      let wanted = match refill {
+         PageRefill::None => false,
+         PageRefill::All => true,
+         PageRefill::Fields(ids) => ids.iter().any(|target| target == id),
+      };
+      if wanted {
+         match pf.entries.get_mut(id) {
+            Some(FieldEntry::Live(field)) => {
+               field.refill = PendingRefill::Value(initial.clone());
+               field.carried_draft = None;
+            },
+            Some(FieldEntry::PendingRefill(val)) => {
+               val.clone_from(initial);
+            },
+            None => {
+               pf.entries
+                  .insert(id.clone(), FieldEntry::PendingRefill(initial.clone()));
+            },
+         }
+      }
+   }
+}
+
+/// Acquires a recycled or freshly allocated `Entity<FieldState>` matching
+/// `multiline`, configured with `placeholder`.
+unsafe fn acquire_field_entity(
+   app: *mut c_void,
+   window: *mut c_void,
+   multiline: bool,
+   placeholder: &str,
+) -> Option<RawEntity> {
+   let tf = FIELD_SYM.get()?;
+   if app.is_null() || window.is_null() {
+      return None;
+   }
+   loop {
+      let reused = PAGE_FIELDS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .pop_retired(multiline);
+      let Some(ent) = reused else {
+         break;
+      };
+      // SAFETY: called on the GPUI main thread with live `app`; validate that
+      // the recycled handle still points to a live `FieldState` before reuse.
+      let ptr = unsafe { field_ptr(app, &ent) };
+      if !ptr.is_null() && ptr as usize != 1 {
+         // SAFETY: `ptr` is a live `FieldState` behind `ent`.
+         unsafe { write_field_placeholders(tf, app, &ent, placeholder) };
+         return Some(ent);
+      }
+   }
+   // SAFETY: caller guarantees GPUI main thread with live `app` and `window`.
+   unsafe { new_field_entity(app, window, multiline, placeholder) }
+}
+
+/// Ensures page field `id` has an entity matching `multiline`, returning it.
+/// When `expected_gen` is `Some`, refuses to create or replace an entry if a
+/// concurrent update or close advanced `PAGE_FIELDS.gen` after this frame's
+/// snapshot was taken.
+#[expect(
+   clippy::too_many_lines,
+   reason = "handles same-mode reuse, multiline rebuild with draft carry-over, and fresh creation"
+)]
 fn ensure_page_field(
    app: *mut c_void,
    window: *mut c_void,
    id: &str,
    multiline: bool,
-   placeholder: &'static str,
+   placeholder: &str,
+   expected_gen: Option<u64>,
 ) -> Option<RawEntity> {
-   let existing = PAGE_FIELDS
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .get(id)
-      .map(|field| field.entity);
-   if let Some(entity) = existing {
-      return Some(entity);
+   enum Action {
+      Keep(RawEntity, bool),
+      Rebuild {
+         old_entity:  RawEntity,
+         old_seen:    String,
+         old_written: Option<String>,
+         old_carried: Option<String>,
+         has_refill:  bool,
+      },
+      Create,
    }
-   // SAFETY: called from a GPUI callback with live `app` and `window`.
-   let entity = unsafe { new_field_entity(app, window, multiline, placeholder) }?;
-   {
-      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      fields.entry(id.to_owned()).or_insert(PageFieldState {
-         entity,
-         seen: String::new(),
-         refill: true,
-         written: None,
-      });
+   let action = {
+      let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      let current_gen = pf.generation;
+      match pf.entries.get_mut(id) {
+         Some(FieldEntry::Live(field)) if field.multiline == multiline => {
+            let needs_placeholder = field.placeholder != placeholder;
+            if needs_placeholder {
+               placeholder.clone_into(&mut field.placeholder);
+            }
+            Action::Keep(field.entity, needs_placeholder)
+         },
+         Some(FieldEntry::Live(field)) => {
+            if expected_gen.is_some_and(|generation| current_gen != generation) {
+               return None;
+            }
+            Action::Rebuild {
+               old_entity:  field.entity,
+               old_seen:    field.seen.clone(),
+               old_written: field.written.clone(),
+               old_carried: field.carried_draft.clone(),
+               has_refill:  !matches!(field.refill, PendingRefill::None),
+            }
+         },
+         Some(FieldEntry::PendingRefill(_)) | None => {
+            if expected_gen.is_some_and(|generation| current_gen != generation) {
+               return None;
+            }
+            Action::Create
+         },
+      }
+   };
+   match action {
+      Action::Keep(entity, needs_placeholder) => {
+         if needs_placeholder && let Some(tf) = FIELD_SYM.get() {
+            // SAFETY: called on the GPUI main thread with live `app` and `entity`.
+            unsafe { write_field_placeholders(tf, app, &entity, placeholder) };
+         }
+         Some(entity)
+      },
+      Action::Rebuild {
+         old_entity,
+         old_seen,
+         old_written,
+         old_carried,
+         has_refill,
+      } => {
+         let (carried, baseline_seen) = if has_refill {
+            (None, None)
+         } else if let Some(tf) = FIELD_SYM.get()
+            // SAFETY: called on the GPUI main thread with live `app` and `old_entity`.
+            && unsafe { field_has_pending(tf, field_ptr(app, &old_entity)) }
+         {
+            old_written.map_or_else(
+               || {
+                  (
+                     Some(PendingRefill::CarryDraft(old_carried.unwrap_or(old_seen))),
+                     None,
+                  )
+               },
+               |written| (Some(PendingRefill::Value(written)), None),
+            )
+         } else {
+            // SAFETY: called on the GPUI main thread with live `app` and `old_entity`.
+            if let Some(text) = unsafe { read_field_text(app, &old_entity) } {
+               (Some(PendingRefill::CarryDraft(text)), old_written)
+            } else {
+               let fallback = old_written.map_or_else(
+                  || PendingRefill::CarryDraft(old_carried.unwrap_or(old_seen)),
+                  PendingRefill::Value,
+               );
+               (Some(fallback), None)
+            }
+         };
+         // SAFETY: called on the GPUI main thread with live `app` and `window`.
+         let new_entity =
+            unsafe { acquire_field_entity(app, window, multiline, placeholder) }?;
+         let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         if expected_gen.is_some_and(|generation| pf.generation != generation) {
+            pf.retire(new_entity, multiline);
+            return None;
+         }
+         if let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) {
+            if field.multiline == multiline {
+               let keep = field.entity;
+               pf.retire(new_entity, multiline);
+               return Some(keep);
+            }
+            let prev_entity = std::mem::replace(&mut field.entity, new_entity);
+            let prev_multiline = std::mem::replace(&mut field.multiline, multiline);
+            placeholder.clone_into(&mut field.placeholder);
+            field.written = None;
+            field.carried_draft = None;
+            if let Some(baseline) = baseline_seen {
+               field.seen = baseline;
+            }
+            if matches!(field.refill, PendingRefill::None)
+               && let Some(next_refill) = carried
+            {
+               field.refill = next_refill;
+            }
+            pf.retire(prev_entity, prev_multiline);
+            return Some(new_entity);
+         }
+         pf.retire(new_entity, multiline);
+         None
+      },
+      Action::Create => {
+         // SAFETY: called from a GPUI callback with live `app` and `window`.
+         let entity = unsafe { acquire_field_entity(app, window, multiline, placeholder) }?;
+         let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         if expected_gen.is_some_and(|generation| pf.generation != generation) {
+            pf.retire(entity, multiline);
+            return None;
+         }
+         let actual = match pf.entries.remove(id) {
+            Some(FieldEntry::Live(field)) => {
+               let ent = field.entity;
+               pf.entries.insert(id.to_owned(), FieldEntry::Live(field));
+               pf.retire(entity, multiline);
+               ent
+            },
+            Some(FieldEntry::PendingRefill(val)) => {
+               pf.entries.insert(
+                  id.to_owned(),
+                  FieldEntry::Live(PageFieldState {
+                     entity,
+                     multiline,
+                     seen: String::new(),
+                     refill: PendingRefill::Value(val),
+                     written: None,
+                     carried_draft: None,
+                     placeholder: placeholder.to_owned(),
+                  }),
+               );
+               entity
+            },
+            None => {
+               pf.entries.insert(
+                  id.to_owned(),
+                  FieldEntry::Live(PageFieldState {
+                     entity,
+                     multiline,
+                     seen: String::new(),
+                     refill: PendingRefill::FromSpec,
+                     written: None,
+                     carried_draft: None,
+                     placeholder: placeholder.to_owned(),
+                  }),
+               );
+               entity
+            },
+         };
+         drop(pf);
+         Some(actual)
+      },
    }
-   Some(entity)
 }
 
 /// Writes every page field's `initial` value before the page opens.
@@ -1119,22 +1896,31 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
       let ModalSection::Field {
          id,
          initial,
+         placeholder,
          multiline,
          ..
       } = section
       else {
          continue;
       };
-      let Some(entity) = ensure_page_field(app, window, id, *multiline, "") else {
+      let Some(entity) = ensure_page_field(
+         app,
+         window,
+         id,
+         *multiline,
+         placeholder.as_deref().unwrap_or(""),
+         None,
+      ) else {
          continue;
       };
       // SAFETY: a GPUI callback on the main thread, outside any render and
       // our locks, with live `app` and `window`.
       unsafe { set_field_text(app, window, &entity, initial) };
-      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(field) = fields.get_mut(id) {
-         field.refill = false;
+      let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) {
+         field.refill = PendingRefill::None;
          field.written = Some(initial.to_owned());
+         field.carried_draft = None;
       }
    }
 }
@@ -1170,13 +1956,36 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
    Some(PageField { element, text })
 }
 
+/// Rendered page revision and field bindings attached to a control action so
+/// superseded clicks are rejected before flushing and edits always flush against
+/// the same rendered spec as the action.
+#[derive(Clone)]
+struct PageActionScope {
+   /// `(modal_id, page_rev)` for a rendered `ActiveModal::Page`, or `None` for
+   /// `Choice` dialogs.
+   page:   Option<(u64, u64)>,
+   fields: Arc<Vec<(String, OnTextChange)>>,
+}
+
+impl PageActionScope {
+   fn empty(page: Option<(u64, u64)>) -> Self {
+      Self {
+         page,
+         fields: Arc::new(Vec::new()),
+      }
+   }
+}
+
 #[derive(Clone)]
 enum ModalAction {
-   Close,
-   PageButton(Arc<dyn Fn() + Send + Sync>),
-   Switch(Arc<dyn Fn(bool) + Send + Sync>),
+   /// Closes the active modal, scoped to the rendered modal identity so a
+   /// superseded frame's Close button, header X, or scrim cannot dismiss a
+   /// replacement modal before it renders.
+   Close(Option<DismissTarget>),
+   PageButton(PageActionScope, Arc<dyn Fn() + Send + Sync>),
+   Switch(PageActionScope, Arc<dyn Fn(bool) + Send + Sync>),
    /// A native `Select`'s options, picked by index.
-   Select(Vec<OnPress>),
+   Select(PageActionScope, Vec<OnPress>),
    SaveCode(String),
    CopyCode,
    TogglePreview,
@@ -1224,9 +2033,12 @@ pub const PHASE_CAPTURE: u8 = 1;
 /// Closes the open modal when mana's dismiss stack picks it, on Escape.
 ///
 /// Rust ABI like [`scrim_press`]: `call(self, window, cx)`.
-unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_void) {
-   // A stale entry lives until the next frame, so this may find none open.
-   let _ = std::panic::catch_unwind(close_active);
+unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, app: *mut c_void) {
+   // A stale entry lives until the next frame, so this may find none open or a
+   // replacement modal that has not rendered yet.
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      close_active_with_app_target(app, DismissScope::Rendered);
+   }));
 }
 
 /// Registers the open modal in mana's dismiss stack for this frame, under
@@ -1315,7 +2127,7 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
 /// Linux `extern "C"` would assume the caller widened `phase`, which Rust
 /// callers do not.
 unsafe fn scrim_press(
-   _data: *const u8,
+   data: *const u8,
    _event: *const c_void,
    phase: u8,
    hitbox: *const c_void,
@@ -1338,8 +2150,11 @@ unsafe fn scrim_press(
       // sees it (`cx.stop_propagation()`).
       // SAFETY: `propagate_event` is a `bool` in `App`, located by `sigs`.
       unsafe { app.add(sym.propagate_event).write(0) };
-      if !PRESS_IN_CARD.swap(false, Ordering::Relaxed) {
-         close_active();
+      if !PRESS_IN_CARD.swap(false, Ordering::Relaxed)
+         && let Some(ModalAction::Close(Some(target))) =
+            lookup_modal_action((data as u64).wrapping_sub(1))
+      {
+         close_active_with_app_target(app.cast(), DismissScope::Target(target));
       }
    });
 }
@@ -1375,17 +2190,18 @@ unsafe fn modal_press(
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
-   _app: *mut u8,
+   app: *mut u8,
 ) {
-   let _ = std::panic::catch_unwind(|| {
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       if phase != PHASE_BUBBLE || !hovered(hitbox, window) || active_modal().active.is_none() {
          return;
       }
-      if let Some(ModalAction::PageButton(cb)) = lookup_modal_action((data as u64).wrapping_sub(1))
+      if let Some(ModalAction::PageButton(scope, cb)) =
+         lookup_modal_action((data as u64).wrapping_sub(1))
       {
-         page_work(move || cb());
+         dispatch_page_action(&scope, app.cast(), move || cb());
       }
-   });
+   }));
 }
 
 /// Ends a press on the element after its own listeners ran, so what lies
@@ -1490,11 +2306,20 @@ pub fn listen_mouse_down(div: &mut RawDiv, data: *mut u8, vtbl: &'static RcFnVtb
 /// `Modal::on_close` invokes `Fn::call(&self, window, cx)` — 3 arguments, no
 /// click event argument.
 unsafe extern "C" fn modal_close_callback(
-   _self_ptr: *const u64,
+   self_ptr: *const u64,
    _window: *mut c_void,
-   _cx: *mut c_void,
+   cx: *mut c_void,
 ) {
-   let _ = std::panic::catch_unwind(close_active);
+   if self_ptr.is_null() {
+      return;
+   }
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      // SAFETY: `self_ptr` points to `RcInner.action_id`.
+      let id = unsafe { *self_ptr };
+      if let Some(ModalAction::Close(Some(target))) = lookup_modal_action(id) {
+         close_active_with_app_target(cx, DismissScope::Target(target));
+      }
+   }));
 }
 
 /// A modal `Switch`'s `on_change`, with the Rust ABI of the `Fn::call` slot
@@ -1503,19 +2328,19 @@ unsafe fn modal_switch_callback(
    self_ptr: *const u64,
    checked: u8,
    _window: *mut c_void,
-   _app: *mut c_void,
+   app: *mut c_void,
 ) {
    if self_ptr.is_null() {
       return;
    }
-   let _ = std::panic::catch_unwind(|| {
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       // SAFETY: `self_ptr` points to `RcInner.action_id`.
       let id = unsafe { *self_ptr };
-      if let Some(ModalAction::Switch(on_toggle)) = lookup_modal_action(id) {
+      if let Some(ModalAction::Switch(scope, on_toggle)) = lookup_modal_action(id) {
          let on = checked != 0;
-         page_work(move || on_toggle(on));
+         dispatch_page_action(&scope, app, move || on_toggle(on));
       }
-   });
+   }));
 }
 
 /// A native `Select`'s `on_change(&self, &value, window, app)`, its value
@@ -1524,22 +2349,22 @@ unsafe fn modal_select_callback(
    self_ptr: *const u64,
    value: *const gpui::SharedString,
    _window: *mut c_void,
-   _app: *mut c_void,
+   app: *mut c_void,
 ) {
    if self_ptr.is_null() || value.is_null() {
       return;
    }
-   let _ = std::panic::catch_unwind(|| {
+   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
       // SAFETY: `self_ptr` points to `RcInner.action_id`, and `value` is the
       // `SharedString` Discord lends for this call.
       let (id, value) = unsafe { (*self_ptr, gpui::shared_str(value)) };
-      let Some(ModalAction::Select(options)) = lookup_modal_action(id) else {
+      let Some(ModalAction::Select(scope, options)) = lookup_modal_action(id) else {
          return;
       };
       if let Some(pick) = value.and_then(|at| options.get(at.parse::<usize>().ok()?).cloned()) {
-         page_work(move || pick());
+         dispatch_page_action(&scope, app, move || pick());
       }
-   });
+   }));
 }
 
 /// Mana `Button::on_click` invokes `Fn::call(&self, event, window, app)` — 4
@@ -1566,32 +2391,45 @@ unsafe extern "C" fn modal_button_callback(
 }
 
 /// Runs the open modal's main action for Enter, as its primary button would:
-/// a field modal's submit, or a page's primary footer button. Pages holding a
-/// multiline field keep Enter for new lines. Returns whether it ran.
+/// a field modal's submit, or a page's rendered primary footer button. Pages
+/// holding a multiline field keep Enter for new lines. Returns whether it ran.
 #[cfg_attr(
    not(any(x86_desktop, target_os = "macos")),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
 pub fn submit_on_enter(app: *mut c_void) -> bool {
-   let action = match active_modal().active.as_ref() {
-      Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
-         ModalAction::SubmitInstallUrl
-      },
-      Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(multiline) => {
-         let Some(primary) = spec.sections.iter().find_map(|section| {
-            match section {
-               ModalSection::Footer(buttons) => buttons.iter().find(|button| button.primary),
-               _ => None,
+   let action = {
+      let guard = active_modal();
+      match guard.active.as_ref() {
+         Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
+            ModalAction::SubmitInstallUrl
+         },
+         Some(ActiveModal::Page { .. }) => {
+            let Some((scope, on_press)) = guard.rendered_enter.clone() else {
+               return false;
+            };
+            let current = is_page_binding_current(&guard, scope.page);
+            drop(guard);
+            if !current {
+               return false;
             }
-         }) else {
-            return false;
-         };
-         ModalAction::PageButton(Arc::clone(&primary.on_press))
-      },
-      _ => return false,
+            ModalAction::PageButton(scope, on_press)
+         },
+         _ => return false,
+      }
    };
-   let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_action(action, app)));
-   true
+   match action {
+      ModalAction::PageButton(scope, cb) => {
+         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch_page_action(&scope, app, move || cb())
+         }))
+         .unwrap_or(false)
+      },
+      other => {
+         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_action(other, app)));
+         true
+      },
+   }
 }
 
 /// Whether `section` holds a multiline field.
@@ -1605,6 +2443,7 @@ fn multiline(section: &ModalSection) -> bool {
          || node.children.iter().any(holds)
    }
    match section {
+      ModalSection::Field { multiline: true, .. } => true,
       ModalSection::Tree { root, .. } => holds(root),
       _ => false,
    }
@@ -1613,9 +2452,13 @@ fn multiline(section: &ModalSection) -> bool {
 /// What a modal button or Enter does, with the live `app` for reading fields.
 fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
-      ModalAction::Close => close_active(),
-      ModalAction::PageButton(cb) => page_work(move || cb()),
-      ModalAction::Switch(_) | ModalAction::Select(_) => {},
+      ModalAction::Close(Some(target)) => {
+         close_active_with_app_target(app, DismissScope::Target(target));
+      },
+      ModalAction::PageButton(scope, cb) => {
+         dispatch_page_action(&scope, app, move || cb());
+      },
+      ModalAction::Close(None) | ModalAction::Switch(_, _) | ModalAction::Select(_, _) => {},
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
             match phoenix_ui_desktop::copy(&code) {
@@ -1703,28 +2546,47 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
 
-/// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it.
-static ON_CLOSE: Mutex<Option<(u64, OnClose)>> = Mutex::new(None);
+fn notify_displaced(displaced: Option<u64>) {
+   if let Some(modal_id) = displaced {
+      page_work_critical(move || {
+         if let Some(engine) = phoenix_runtime::engine() {
+            crate::js::ui::retire_modal_page(&engine, modal_id);
+         }
+      });
+   }
+}
 
-/// [`open_page`], running `on_close` on a worker thread when the user closes
-/// it. Only the newest page keeps its `on_close`.
-pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
-   resolve_pending_choice();
+fn open_page_with_close(
+   spec: PageModalSpec,
+   on_close: Option<OnClose>,
+   dispatch: CloseDispatch,
+) -> u64 {
+   let mut guard = active_modal();
+   if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
+      choice.pick(-1);
+   }
    let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
-   *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner) = on_close.map(|run| (id, run));
-   set_active(ActiveModal::Page { id, spec });
+   guard.on_close = on_close.map(|run| (id, dispatch, run));
+   let displaced = guard.open(ActiveModal::Page { id, spec }, Instant::now());
+   drop(guard);
+   notify_displaced(displaced);
+   refresh_overlays();
    id
 }
 
-/// Takes page `id`'s `on_close`, if it still has one.
-fn take_on_close(id: u64) -> Option<OnClose> {
-   let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
-   if slot.as_ref().is_some_and(|(page, _)| *page == id) {
-      slot.take().map(|(_, run)| run)
-   } else {
-      None
-   }
+/// [`open_page`], running `on_close` on an independent worker thread when the
+/// user closes it (preserving independent dismissal progress for WASM and
+/// built-in modals). Only the newest page keeps its `on_close`, published
+/// atomically with `active` under the modal lock.
+pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
+   open_page_with_close(spec, on_close, CloseDispatch::DetachedThread)
+}
+
+/// [`open_page`], queuing JS `on_close` on the single page worker when the
+/// user closes it so edits/actions queued before dismissal run before
+/// `onClose`.
+pub fn open_js_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
+   open_page_with_close(spec, on_close, CloseDispatch::PageWorker)
 }
 
 /// Whether [`install`] hooked `Workspace::render_overlays`, which draws every
@@ -1748,8 +2610,9 @@ pub fn rendered() -> bool {
 
 fn set_active(modal: ActiveModal) {
    let mut guard = active_modal();
-   guard.open(modal, Instant::now());
+   let displaced = guard.open(modal, Instant::now());
    drop(guard);
+   notify_displaced(displaced);
    refresh_overlays();
 }
 
@@ -1767,16 +2630,6 @@ pub fn open_choice(
       choice.pick(-1);
       return choice;
    }
-   resolve_pending_choice();
-   let under = match active_modal().active.as_ref() {
-      Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
-      Some(
-         ActiveModal::Choice { under, .. }
-         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
-         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
-      ) => under.clone(),
-      _ => None,
-   };
 
    let mut sections = Vec::with_capacity(2);
    if let Some(body) = body {
@@ -1792,6 +2645,7 @@ pub fn open_choice(
                label:    option.label,
                danger:   option.danger,
                primary:  false,
+               disabled: false,
                on_press: Arc::new(move || {
                   finish_choice(&picked, i32::try_from(index).unwrap_or(-1));
                }),
@@ -1803,11 +2657,30 @@ pub fn open_choice(
          buttons,
       });
    }
-   set_active(ActiveModal::Choice {
-      spec: PageModalSpec { title, sections },
-      choice: Arc::clone(&choice),
-      under,
-   });
+   let mut guard = active_modal();
+   if let Some(ActiveModal::Choice { choice: prev, .. }) = guard.active.as_ref() {
+      prev.pick(-1);
+   }
+   let under = match guard.active.as_ref() {
+      Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
+      Some(
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+      ) => under.clone(),
+      _ => None,
+   };
+   let displaced = guard.open(
+      ActiveModal::Choice {
+         spec: PageModalSpec { title, sections },
+         choice: Arc::clone(&choice),
+         under,
+      },
+      Instant::now(),
+   );
+   drop(guard);
+   notify_displaced(displaced);
+   refresh_overlays();
    choice
 }
 
@@ -1878,49 +2751,157 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
    }
 }
 
-/// Swaps the sections of page `id`, on screen or under a choose dialog.
-/// False when that page is gone.
-pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
+/// Result of attempting to replace an open page modal in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacePageOutcome {
+   /// The replacement committed; carries the render snapshot epoch captured
+   /// before the swap so callers can retire superseded callbacks safely.
+   Updated(u64),
+   /// The target page is still open, but a user dismissal is currently
+   /// capturing edits and closing it. Callers should neither retire its state
+   /// nor reopen it.
+   Dismissing,
+   /// The target page is no longer open (neither active nor under a cover).
+   NotActive,
+}
+
+/// Swaps the sections of page `id`, on screen or under a covering modal.
+/// Returns [`ReplacePageOutcome::Dismissing`] while a user dismissal is still
+/// capturing edits for `id`, and [`ReplacePageOutcome::NotActive`] when `id` is
+/// gone.
+pub fn replace_page(id: u64, spec: PageModalSpec) -> ReplacePageOutcome {
+   replace_page_refilling(id, spec, &PageRefill::None)
+}
+
+/// Replaces the active page modal (or one saved underneath a choice, install-URL,
+/// or code-editor modal) if its id still matches `id`, applying `refill` only
+/// to fields in `spec` and only when the update commits. Returns
+/// [`ReplacePageOutcome::Updated`] with the render snapshot epoch on commit,
+/// [`ReplacePageOutcome::Dismissing`] while a dismissal of `id` is in flight,
+/// or [`ReplacePageOutcome::NotActive`] when `id` is gone.
+pub fn replace_page_refilling(
+   id: u64,
+   spec: PageModalSpec,
+   refill: &PageRefill,
+) -> ReplacePageOutcome {
    let mut guard = active_modal();
+   let dismissing = guard.dismissing_page == Some(id);
+   let epoch = guard.snapshot_epoch;
    let slot = match guard.active.as_mut() {
       Some(
          ActiveModal::Page { id: cur, spec }
          | ActiveModal::Choice {
             under: Some((cur, spec)),
             ..
-         },
+         }
+         | ActiveModal::CodeEditor(CodeEditorModal {
+            under: Some((cur, spec)),
+            ..
+         })
+         | ActiveModal::InstallUrl(InstallUrlModal {
+            under: Some((cur, spec)),
+            ..
+         }),
       ) if *cur == id => spec,
-      _ => return false,
+      _ => return ReplacePageOutcome::NotActive,
    };
+   if dismissing {
+      return ReplacePageOutcome::Dismissing;
+   }
+   let old_ids = spec_field_ids(slot);
+   let new_ids = spec_field_ids(&spec);
+   drop_page_fields_except(&old_ids, &new_ids);
+   refill_matching(&spec, refill);
    *slot = spec;
+   guard.page_rev = guard.page_rev.wrapping_add(1);
    drop(guard);
    refresh_overlays();
-   true
+   ReplacePageOutcome::Updated(epoch)
 }
 
-/// Closes an open page modal if its id still matches `id`.
-pub fn close_page(id: u64) {
+/// Flips the `open` state of the default-toggle select matching `token` inside
+/// page modal `id`, ignoring stale toggles for removed or replaced controls.
+pub fn toggle_select(id: u64, token: u64) {
    let mut guard = active_modal();
-   if matches!(&guard.active, Some(ActiveModal::Page { id: cur, .. }) if *cur == id)
-      && guard.close(Instant::now())
-   {
-      drop(guard);
+   if guard.dismissing_page == Some(id) {
+      return;
+   }
+   let Some(ActiveModal::Page { id: cur, spec }) = guard.active.as_mut() else {
+      return;
+   };
+   if *cur != id {
+      return;
+   }
+   let mut changed = false;
+   for section in &mut spec.sections {
+      if let ModalSection::Select {
+         toggle_token, open, ..
+      } = section
+         && *toggle_token == Some(token)
+      {
+         *open = !*open;
+         changed = true;
+         break;
+      }
+   }
+   drop(guard);
+   if changed {
       refresh_overlays();
    }
 }
 
-/// Opens a native GPUI multiline code editor modal for `plugin`.
+/// Closes an open page modal if its id still matches `id`, including when it
+/// sits underneath a choice, install-URL, or code-editor modal. Returns whether
+/// that page was still open and closed by this call.
+pub fn close_page(id: u64) -> bool {
+   let mut guard = active_modal();
+   let _ = guard.take_on_close(id);
+   match &mut guard.active {
+      Some(ActiveModal::Page { id: cur, .. }) if *cur == id => {
+         let changed = guard.close(Instant::now());
+         drop(guard);
+         if changed {
+            refresh_overlays();
+         }
+         changed
+      },
+      Some(
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+      ) if under.as_ref().is_some_and(|(cur, _)| *cur == id) => {
+         if let Some((_, spec)) = under.take() {
+            drop_page_fields(&spec_field_ids(&spec));
+            return true;
+         }
+         false
+      },
+      _ => false,
+   }
+}
+
+/// Opens a native GPUI multiline code editor modal for `plugin`, capturing any
+/// covered page atomically under the modal lock.
 pub fn open_code_editor(plugin: String, initial_source: String) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::CodeEditor(CodeEditorModal {
-      plugin,
-      pending_init: Some(initial_source),
-      status: FieldStatus::Idle,
-      excerpt: None,
-      preview: None,
-      under,
-   }));
+   let mut guard = active_modal();
+   if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
+      choice.pick(-1);
+   }
+   let under = page_shown_in(&guard);
+   let displaced = guard.open(
+      ActiveModal::CodeEditor(CodeEditorModal {
+         plugin,
+         pending_init: Some(initial_source),
+         status: FieldStatus::Idle,
+         excerpt: None,
+         preview: None,
+         under,
+      }),
+      Instant::now(),
+   );
+   drop(guard);
+   notify_displaced(displaced);
+   refresh_overlays();
 }
 
 /// Opens a native GPUI single-line URL installer modal.
@@ -1934,22 +2915,38 @@ pub fn open_install_url() {
    }));
 }
 
-/// Opens the one-line field on a plugin's secret setting.
+/// Opens the one-line field on a plugin's secret setting, capturing any
+/// covered page atomically under the modal lock.
 pub fn open_setting_editor(field: SettingField) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      pending_init: Some(String::new()),
-      target: FieldTarget::Setting(field),
-      status: FieldStatus::Idle,
-      under,
-   }));
+   let mut guard = active_modal();
+   if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
+      choice.pick(-1);
+   }
+   let under = page_shown_in(&guard);
+   let displaced = guard.open(
+      ActiveModal::InstallUrl(InstallUrlModal {
+         pending_init: Some(String::new()),
+         target: FieldTarget::Setting(field),
+         status: FieldStatus::Idle,
+         under,
+      }),
+      Instant::now(),
+   );
+   drop(guard);
+   notify_displaced(displaced);
+   refresh_overlays();
 }
 
-/// The page on screen, which a field opened over it returns to.
-fn page_shown() -> Option<(u64, PageModalSpec)> {
-   match active_modal().active.as_ref() {
+/// The page on screen (or covered underneath a choice/editor modal), which a
+/// field opened over it returns to.
+fn page_shown_in(state: &ModalState) -> Option<(u64, PageModalSpec)> {
+   match state.active.as_ref() {
       Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
+      Some(
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+      ) => under.clone(),
       _ => None,
    }
 }
@@ -1986,17 +2983,485 @@ fn save_setting(app: *mut c_void, field: &SettingField) {
    }
 }
 
-fn close_active() {
-   resolve_pending_choice();
-   let mut guard = active_modal();
-   if let Some(ActiveModal::Page { id, .. }) = guard.active.as_ref()
-      && let Some(on_close) = take_on_close(*id)
-   {
-      std::thread::spawn(move || on_close());
+type OnTextChange = Arc<dyn Fn(String) + Send + Sync>;
+
+fn collect_page_fields(spec: &PageModalSpec) -> Vec<(String, OnTextChange)> {
+   fn collect_tree(
+      page: u64,
+      node: &PageNode,
+      on_event: &Arc<dyn Fn(PageEvent) + Send + Sync>,
+      out: &mut Vec<(String, OnTextChange)>,
+   ) {
+      if matches!(node.kind, PageKind::Input { .. }) {
+         let cb = Arc::clone(on_event);
+         let key = node.key;
+         out.push((
+            format!("sunbird-tree-{page}-{key}"),
+            Arc::new(move |text| cb(PageEvent::Typed(key, text))),
+         ));
+      }
+      for child in &node.children {
+         collect_tree(page, child, on_event, out);
+      }
    }
-   let changed = guard.close(Instant::now());
-   drop(guard);
-   if changed {
+
+   let mut targets = Vec::new();
+   for section in &spec.sections {
+      match section {
+         ModalSection::Field {
+            id,
+            on_change: Some(cb),
+            ..
+         } => targets.push((id.clone(), Arc::clone(cb))),
+         ModalSection::Tree {
+            page,
+            root,
+            on_event,
+         } => collect_tree(*page, root, on_event, &mut targets),
+         _ => {},
+      }
+   }
+   targets
+}
+
+/// Whether `page` (`(modal_id, page_rev)` for a rendered `ActiveModal::Page`,
+/// or `None` for non-page dialogs) still matches `state`.
+const fn is_page_binding_current(state: &ModalState, page: Option<(u64, u64)>) -> bool {
+   match page {
+      Some((expected_id, expected_rev)) => {
+         matches!(state.active.as_ref(), Some(ActiveModal::Page { id, .. }) if *id == expected_id)
+            && state.page_rev == expected_rev
+            && !matches!(state.dismissing_page, Some(id) if id == expected_id)
+      },
+      None => state.active.is_some(),
+   }
+}
+
+/// Whether `scope`'s rendered page revision still matches the committed modal
+/// state (preventing superseded-frame clicks from firing disabled or replaced
+/// controls).
+fn is_action_current(scope: &PageActionScope) -> bool {
+   is_page_binding_current(&active_modal(), scope.page)
+}
+
+/// Reads unreported user edits for `targets` (including carried drafts still
+/// pending across a `single` <-> `multiline` rebuild) without publishing any
+/// work yet, keeping programmatic refills silent.
+#[expect(
+   clippy::too_many_lines,
+   reason = "snapshots pending carried drafts and live GPUI text buffers before action or dismissal"
+)]
+fn capture_live_page_edits(
+   app: *mut c_void,
+   targets: &[(String, OnTextChange)],
+) -> Vec<(String, OnTextChange, String)> {
+   let tf = FIELD_SYM.get();
+   let mut edits = Vec::new();
+   for (id, on_change) in targets {
+      enum Probe {
+         Immediate(String),
+         Live {
+            entity:      RawEntity,
+            has_written: bool,
+            carried:     Option<String>,
+         },
+      }
+      let probe = {
+         let pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         match pf.entries.get(id) {
+            Some(FieldEntry::Live(field)) => {
+               match &field.refill {
+                  PendingRefill::FromSpec | PendingRefill::Value(_) => continue,
+                  PendingRefill::CarryDraft(draft) => {
+                     if *draft == field.seen {
+                        continue;
+                     }
+                     Probe::Immediate(draft.clone())
+                  },
+                  PendingRefill::None => {
+                     Probe::Live {
+                        entity:      field.entity,
+                        has_written: field.written.is_some(),
+                        carried:     field.carried_draft.clone(),
+                     }
+                  },
+               }
+            },
+            _ => continue,
+         }
+      };
+      let text = match probe {
+         Probe::Immediate(draft) => draft,
+         Probe::Live {
+            entity,
+            has_written,
+            carried,
+         } => {
+            let live_ready = !app.is_null()
+               && tf.is_some_and(|tf| {
+                  // SAFETY: called on the GPUI main thread with live `app` and `entity`.
+                  let state = unsafe { field_ptr(app, &entity) };
+                  // SAFETY: `state` is the live `FieldState` behind `entity`, if any.
+                  !unsafe { field_has_pending(tf, state) }
+               });
+            if live_ready {
+               // SAFETY: called on the GPUI main thread with live `app` and `entity`.
+               let Some(text) = (unsafe { read_field_text(app, &entity) }) else {
+                  continue;
+               };
+               let changed = {
+                  let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+                  let changed = if let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id)
+                     && matches!(field.refill, PendingRefill::None)
+                  {
+                     field.carried_draft = None;
+                     if let Some(written) = field.written.as_deref() {
+                        if text == written {
+                           field.written = None;
+                           field.seen.clone_from(&text);
+                           false
+                        } else {
+                           true
+                        }
+                     } else {
+                        text != field.seen
+                     }
+                  } else {
+                     false
+                  };
+                  drop(pf);
+                  changed
+               };
+               if !changed {
+                  continue;
+               }
+               text
+            } else {
+               if has_written {
+                  continue;
+               }
+               let Some(draft) = carried else {
+                  continue;
+               };
+               let should_emit = matches!(
+                  PAGE_FIELDS
+                     .lock()
+                     .unwrap_or_else(PoisonError::into_inner)
+                     .entries
+                     .get(id),
+                  Some(FieldEntry::Live(field))
+                     if matches!(field.refill, PendingRefill::None)
+                        && field.written.is_none()
+                        && draft != field.seen
+               );
+               if !should_emit {
+                  continue;
+               }
+               draft
+            }
+         },
+      };
+      edits.push((id.clone(), Arc::clone(on_change), text));
+   }
+   edits
+}
+
+fn commit_captured_edit_locked(pf: &mut PageFields, id: &str, text: String) {
+   if let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) {
+      field.written = None;
+      field.carried_draft = None;
+      field.seen = text;
+   }
+}
+
+/// Validates that `scope`'s rendered revision is still committed, captures live
+/// edits against `scope.fields` (never against a replacement spec), and submits
+/// captured edits followed by `run` as one atomic job on the single page worker
+/// while verifying `scope` and committing `seen` under the modal lock.
+fn dispatch_page_action(
+   scope: &PageActionScope,
+   app: *mut c_void,
+   run: impl FnOnce() + Send + 'static,
+) -> bool {
+   if !is_action_current(scope) {
+      return false;
+   }
+   let edits = capture_live_page_edits(app, &scope.fields);
+   let commits: Vec<(String, String)> = edits
+      .iter()
+      .map(|(id, _, text)| (id.clone(), text.clone()))
+      .collect();
+   let (accepted, deferred) = {
+      let guard = active_modal();
+      if !is_page_binding_current(&guard, scope.page) {
+         return false;
+      }
+      let (accepted, deferred) = page_work_enqueue(
+         move || {
+            for (_, on_change, text) in edits {
+               on_change(text);
+            }
+            run();
+         },
+         false,
+      );
+      if accepted && !commits.is_empty() {
+         let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         for (id, text) in commits {
+            commit_captured_edit_locked(&mut pf, &id, text);
+         }
+      }
+      drop(guard);
+      (accepted, deferred)
+   };
+   if deferred {
+      refresh_overlays();
+   }
+   accepted
+}
+
+/// Accepts and publishes a live field edit from a rendered frame only if its
+/// `(page_id, page_rev)` binding is still committed, keeping `field.seen`
+/// untouched on stale frames or rejected worker submissions so the current
+/// revision's handler still receives unreported text. Returns whether the
+/// caller should schedule another frame to retry.
+fn dispatch_live_field_change(
+   page_binding: Option<(u64, u64)>,
+   id: &str,
+   text: String,
+   on_change: Option<&OnTextChange>,
+) -> bool {
+   let (retry, deferred) = {
+      let guard = active_modal();
+      if !is_page_binding_current(&guard, page_binding) {
+         return true;
+      }
+      let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) else {
+         return false;
+      };
+      field.carried_draft = None;
+      let changed = if let Some(written) = field.written.as_deref() {
+         if text == written {
+            field.written = None;
+            field.seen.clone_from(&text);
+            false
+         } else {
+            if on_change.is_none() {
+               field.written = None;
+               field.seen.clone_from(&text);
+            }
+            true
+         }
+      } else if text != field.seen {
+         if on_change.is_none() {
+            field.seen.clone_from(&text);
+         }
+         true
+      } else {
+         false
+      };
+      if !changed {
+         return false;
+      }
+      let Some(on_change) = on_change else {
+         return false;
+      };
+      let on_change = Arc::clone(on_change);
+      let payload = text.clone();
+      let (accepted, deferred) = page_work_enqueue(move || on_change(payload), false);
+      if accepted {
+         field.written = None;
+         field.seen = text;
+      }
+      drop(pf);
+      drop(guard);
+      (!accepted, deferred)
+   };
+   if deferred {
+      refresh_overlays();
+   }
+   retry
+}
+
+fn close_active() {
+   close_active_with_app(ptr::null_mut());
+}
+
+fn close_active_with_app(app: *mut c_void) {
+   close_active_with_app_target(app, DismissScope::Any);
+}
+
+#[expect(
+   clippy::too_many_lines,
+   reason = "locks page dismissal before edit capture, commits atomically, and sequences JS or WASM delivery"
+)]
+fn close_active_with_app_target(app: *mut c_void, scope: DismissScope) {
+   struct ClearDismissing(Option<u64>);
+   impl Drop for ClearDismissing {
+      fn drop(&mut self) {
+         let Some(page_id) = self.0.take() else {
+            return;
+         };
+         let mut guard = active_modal();
+         let deferred = if guard.dismissing_page == Some(page_id) {
+            guard.dismissing_page = None;
+            enqueue_critical_jobs(guard.drain_dismiss_cleanups())
+         } else {
+            false
+         };
+         drop(guard);
+         if deferred {
+            refresh_overlays();
+         }
+      }
+   }
+
+   // Bind dismissal to the rendered modal identity and mark any active page as
+   // dismissing before dropping the modal lock to capture live edits, so
+   // concurrent `update()` calls cannot starve dismissal while a replacement
+   // modal still takes precedence without being dismissed.
+   let (page_id, page_rev, targets) = {
+      let mut guard = active_modal();
+      let Some(current_target) = guard.active_dismiss_target() else {
+         return;
+      };
+      let allowed = match scope {
+         DismissScope::Any => true,
+         DismissScope::Target(want) => current_target == want,
+         DismissScope::Rendered => guard.rendered_dismiss == Some(current_target),
+      };
+      if !allowed {
+         return;
+      }
+      match guard.active.as_ref() {
+         Some(ActiveModal::Page { id, spec }) => {
+            if guard.dismissing_page == Some(*id) {
+               return;
+            }
+            let page_id = *id;
+            let page_rev = guard.page_rev;
+            let targets = collect_page_fields(spec);
+            guard.dismissing_page = Some(page_id);
+            (page_id, page_rev, targets)
+         },
+         Some(_) => {
+            if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
+               choice.pick(-1);
+            }
+            let changed = guard.close(Instant::now());
+            drop(guard);
+            if changed {
+               refresh_overlays();
+            }
+            return;
+         },
+         None => return,
+      }
+   };
+
+   let mut clear_dismissing = ClearDismissing(Some(page_id));
+
+   let edits = capture_live_page_edits(app, &targets);
+   let commits: Vec<(String, String)> = edits
+      .iter()
+      .map(|(id, _, text)| (id.clone(), text.clone()))
+      .collect();
+
+   let (changed, deferred, detached_close) = {
+      let mut guard = active_modal();
+      let Some(ActiveModal::Page { id, .. }) = guard.active.as_ref() else {
+         return;
+      };
+      if *id != page_id || guard.page_rev != page_rev {
+         // A different modal already replaced `page_id`; leave it open.
+         return;
+      }
+      clear_dismissing.0 = None;
+      let on_close = guard.take_on_close(page_id);
+      let deferred_cleanups = guard.drain_dismiss_cleanups();
+      if !commits.is_empty() {
+         let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         for (id, text) in commits {
+            commit_captured_edit_locked(&mut pf, &id, text);
+         }
+      }
+      let changed = guard.close(Instant::now());
+      let (work_deferred, detached_close) = match on_close {
+         Some((CloseDispatch::DetachedThread, on_close)) => (false, Some((edits, on_close))),
+         Some((CloseDispatch::PageWorker, on_close)) => {
+            // Queue captured edits and `onClose` as one critical job on the
+            // single page worker before any deferred retirement cleanup.
+            let (_, deferred) = page_work_enqueue(
+               move || {
+                  for (_, on_change, text) in edits {
+                     on_change(text);
+                  }
+                  on_close();
+               },
+               true,
+            );
+            (deferred, None)
+         },
+         None => {
+            if edits.is_empty() {
+               (false, None)
+            } else {
+               let (_, deferred) = page_work_enqueue(
+                  move || {
+                     for (_, on_change, text) in edits {
+                        on_change(text);
+                     }
+                  },
+                  true,
+               );
+               (deferred, None)
+            }
+         },
+      };
+      let cleanup_deferred = enqueue_critical_jobs(deferred_cleanups);
+      drop(guard);
+      (changed, work_deferred || cleanup_deferred, detached_close)
+   };
+
+   if let Some((edits, on_close)) = detached_close {
+      // Deliver captured edits on the detached close thread right before
+      // `onClose` so WASM `PageEvent::Typed` reaches the plugin before
+      // `PageEvent::Dismissed` removes the page, independent of the JS worker.
+      let payload = Arc::new(Mutex::new(Some((edits, on_close))));
+      let thread_payload = Arc::clone(&payload);
+      if let Err(err) = std::thread::Builder::new()
+         .name("sunbird-modal-close".to_owned())
+         .spawn(move || {
+            let taken = thread_payload
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .take();
+            if let Some((edits, on_close)) = taken {
+               for (_, on_change, text) in edits {
+                  on_change(text);
+               }
+               on_close();
+            }
+         })
+      {
+         log::warn!("desktop modal: close thread: {err}");
+         page_work_critical(move || {
+            let taken = payload
+               .lock()
+               .unwrap_or_else(PoisonError::into_inner)
+               .take();
+            if let Some((edits, on_close)) = taken {
+               for (_, on_change, text) in edits {
+                  on_change(text);
+               }
+               on_close();
+            }
+         });
+      }
+   }
+
+   if changed || deferred {
       refresh_overlays();
    }
 }
@@ -2373,7 +3838,7 @@ unsafe fn ensure_field_entity(
    app: *mut c_void,
    window: *mut c_void,
    which: FieldSlot,
-   placeholder: &'static str,
+   placeholder: &str,
 ) -> Option<RawEntity> {
    let multiline = which == FieldSlot::Code;
    let mut guard = FIELD_ENTITIES
@@ -2562,13 +4027,59 @@ unsafe fn release_shared_string(tf: &TextFieldSymbols, ss: SharedString) {
    }
 }
 
+/// Builds a `SharedString` for a field placeholder without permanently
+/// interning dynamic plugin strings.
+fn placeholder_shared(text: &str) -> SharedString {
+   if text.is_empty() {
+      SharedString::from_static("")
+   } else {
+      SharedString::from_str(text)
+   }
+}
+
+/// Writes `placeholder` into `entity`'s `Placeholders::Field` slots, releasing
+/// any previous host-owned `SharedString` stored there.
+unsafe fn write_field_placeholders(
+   tf: &TextFieldSymbols,
+   app: *mut c_void,
+   entity: &RawEntity,
+   placeholder: &str,
+) {
+   let Placeholders::Field(slots) = tf.layout.placeholders else {
+      return;
+   };
+   // SAFETY: caller guarantees `app` and `entity` are live on the GPUI main
+   // thread; null/sentinel field pointers are rejected before writing.
+   let field = unsafe { field_ptr(app, entity) };
+   if field.is_null() || field as usize == 1 {
+      return;
+   }
+   for slot in slots {
+      // SAFETY: `slot` is a decoded `Option<SharedString>` field offset in
+      // `FieldState`. Its tag byte is initialized (`0xff` marks `None`); the
+      // full `SharedString` payload is read only when the tag is not `0xff`.
+      #[expect(
+         clippy::cast_ptr_alignment,
+         reason = "read_unaligned/write_unaligned handle any alignment"
+      )]
+      unsafe {
+         let target = field.cast::<u8>().add(slot).cast::<SharedString>();
+         if target.cast::<u8>().read_unaligned() != 0xff {
+            let prev = target.read_unaligned();
+            release_shared_string(tf, prev);
+         }
+         target.write_unaligned(placeholder_shared(placeholder));
+      }
+   }
+}
+
 /// A new single-line or multi-line `Entity<FieldState>` showing
 /// `placeholder` while empty.
 unsafe fn new_field_entity(
    app: *mut c_void,
    window: *mut c_void,
    multiline: bool,
-   placeholder: &'static str,
+   placeholder: &str,
 ) -> Option<RawEntity> {
    let tf = FIELD_SYM.get()?;
    if app.is_null() || window.is_null() {
@@ -2584,19 +4095,7 @@ unsafe fn new_field_entity(
          (tf.cx_new_single)(out.as_mut_ptr(), app, window);
       }
       let ent = out.assume_init();
-      let field = field_ptr(app, &ent);
-      if !field.is_null()
-         && field as usize != 1
-         && let Placeholders::Field(slots) = tf.layout.placeholders
-      {
-         for slot in slots {
-            field
-               .cast::<u8>()
-               .add(slot)
-               .cast::<SharedString>()
-               .write_unaligned(SharedString::from_static(placeholder));
-         }
-      }
+      write_field_placeholders(tf, app, &ent, placeholder);
       ent
    };
    Some(ent)
@@ -2787,6 +4286,13 @@ fn settings_drawn_recently() -> bool {
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
    if !MODAL_OPEN.load(Ordering::Acquire) {
       IN_SETTINGS.store(false, Ordering::Release);
+      if flush_page_work_backlog() && !cx.is_null() {
+         let _ = std::panic::catch_unwind(|| {
+            // SAFETY: `[cx]` is `*mut App` inside `Context<Workspace>`.
+            let app = unsafe { *(cx.cast::<*mut c_void>()) };
+            schedule_next_frame(window, app);
+         });
+      }
       return;
    }
    // ponytail: closing Settings under an open modal hides the modal until
@@ -2854,6 +4360,9 @@ unsafe extern "C" fn settings_layer_detour(
          let scrim = if modal {
             build_overlay(window, app)
          } else {
+            if flush_page_work_backlog() {
+               schedule_next_frame(window, app);
+            }
             None
          };
          if scrim.is_some() {
@@ -2957,6 +4466,23 @@ fn make_modal_button(
       &raw const MODAL_BTN_VTBL,
       action_id,
    )
+}
+
+fn push_disabled_modal_button(
+   parent: RawDiv,
+   id: &str,
+   label: &str,
+   size: BtnSize,
+) -> RawDiv {
+   let Some(btn) = gpui::build_disabled_raw_button(id, label, BtnVariant::Secondary, size) else {
+      return parent;
+   };
+   let Some(mut wrap) = gpui::raw_div() else {
+      return gpui::push_raw_button(parent, btn);
+   };
+   gpui::style_div(&mut wrap, |s| s.float(s.at.opacity, 0.45));
+   let wrap = gpui::push_raw_button(wrap, btn);
+   gpui::push_div(parent, wrap)
 }
 
 fn push_modal_button(
@@ -3288,10 +4814,17 @@ fn numbered_code_box(
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per section kind")]
+#[expect(
+   clippy::too_many_arguments,
+   reason = "page render helper threading frame snapshot state and action scope"
+)]
 fn build_page_body(
    msym: &ModalSymbols,
    spec: &PageModalSpec,
    page: u64,
+   field_gen: u64,
+   interactive: bool,
+   action_scope: &PageActionScope,
    window: *mut c_void,
    app: *mut c_void,
 ) -> Option<RawDiv> {
@@ -3304,20 +4837,25 @@ fn build_page_body(
             let mut row = gpui::h_row(8.0, false)?;
             gpui::style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
             for (btn_idx, b) in buttons.iter().enumerate() {
-               row = push_modal_button(
-                  row,
-                  &format!("sunbird-modal-btn-{sec_idx}-{btn_idx}"),
-                  &b.label,
-                  if b.danger {
-                     BtnVariant::Critical
-                  } else if b.primary {
-                     BtnVariant::Primary
-                  } else {
-                     BtnVariant::Secondary
-                  },
-                  BtnSize::Small,
-                  ModalAction::PageButton(Arc::clone(&b.on_press)),
-               );
+               let btn_id = format!("sunbird-modal-btn-{sec_idx}-{btn_idx}");
+               if b.disabled {
+                  row = push_disabled_modal_button(row, &btn_id, &b.label, BtnSize::Small);
+               } else {
+                  row = push_modal_button(
+                     row,
+                     &btn_id,
+                     &b.label,
+                     if b.danger {
+                        BtnVariant::Critical
+                     } else if b.primary {
+                        BtnVariant::Primary
+                     } else {
+                        BtnVariant::Secondary
+                     },
+                     BtnSize::Small,
+                     ModalAction::PageButton(action_scope.clone(), Arc::clone(&b.on_press)),
+                  );
+               }
             }
             block = gpui::push_div(block, row);
             body = gpui::push_div(body, block);
@@ -3391,7 +4929,10 @@ fn build_page_body(
             checked,
             on_toggle,
          } => {
-            let action = register_modal_action(ModalAction::Switch(Arc::clone(on_toggle)));
+            let action = register_modal_action(ModalAction::Switch(
+               action_scope.clone(),
+               Arc::clone(on_toggle),
+            ));
             if let Some(row) = gpui::build_raw_switch(
                id,
                label,
@@ -3410,16 +4951,20 @@ fn build_page_body(
             chosen,
             open,
             checks,
+            custom_toggle,
+            toggle_token: _,
             toggle,
             options,
          } => {
             let mut block = titled_block(6.0, Some(label), description.as_deref())?;
-            // Discord's own single select, where this build has one.
-            if !checks && gpui::supports_push_any() {
+            // Discord's own single select, where this build has one and the
+            // section does not require custom toggle/open handling.
+            if !checks && !custom_toggle && gpui::supports_push_any() {
                let labels: Vec<&str> = options.iter().map(|(label, ..)| label.as_str()).collect();
                let picked = options.iter().position(|(_, chosen, _)| *chosen);
                let presses = options.iter().map(|(.., press)| Arc::clone(press)).collect();
-               let action = register_modal_action(ModalAction::Select(presses));
+               let action =
+                  register_modal_action(ModalAction::Select(action_scope.clone(), presses));
                if let Some(mut select) =
                   gpui::native_select(id, &labels, picked, &raw const MODAL_SELECT_VTBL, action)
                   && gpui::push_any(&mut block, &mut select)
@@ -3434,7 +4979,10 @@ fn build_page_body(
                .collect();
             let pressable = |mut div: RawDiv, at: Option<usize>| {
                let press = at.map_or(toggle, |at| &options[at].2);
-               let action = register_modal_action(ModalAction::PageButton(Arc::clone(press)));
+               let action = register_modal_action(ModalAction::PageButton(
+                  action_scope.clone(),
+                  Arc::clone(press),
+               ));
                gpui::pointing(&mut div);
                if !listen_mouse_down(&mut div, (action + 1) as *mut u8, &MODAL_PRESS_VTBL)
                   && !SELECT_UNPRESSABLE.swap(true, Ordering::Relaxed)
@@ -3457,18 +5005,66 @@ fn build_page_body(
             label,
             description,
             initial,
+            placeholder,
             multiline,
             on_change,
          } => {
             let field = PageFieldSpec {
                id,
                initial,
-               placeholder: "",
+               placeholder: placeholder.as_deref().unwrap_or(""),
                multiline: *multiline,
-               on_change,
+               field_gen,
+               interactive,
+               page_binding: action_scope.page,
+               on_change: on_change.as_ref(),
             };
             let block = field_block(window, app, label, description.as_deref(), &field)?;
             body = gpui::push_div(body, block);
+         },
+         ModalSection::Pills(pills) => {
+            if !pills.is_empty() {
+               let mut row = gpui::h_row(6.0, false)?;
+               gpui::style_div(&mut row, |s| {
+                  s.length(s.at.size[0], W_FULL);
+                  s.set(s.at.flex_wrap, FLEX_WRAP);
+               });
+               let pal = crate::mana_theme::sunbird_palette();
+               for (label, color) in pills {
+                  let Some(mut badge) = gpui::h_row(0.0, false) else {
+                     continue;
+                  };
+                  let (bg, border, fg) = color.map_or_else(
+                     || {
+                        (
+                           crate::mana_theme::color_to_hsla(pal.bg_code, Some(1.0)),
+                           crate::mana_theme::color_to_hsla(pal.border, Some(0.45)),
+                           None,
+                        )
+                     },
+                     |argb| {
+                        let [h, sat, l, _] = argb_to_hsla(argb);
+                        ([h, sat, l, 0.16], [h, sat, l, 0.45], Some(argb))
+                     },
+                  );
+                  gpui::style_div(&mut badge, |s| {
+                     s.solid_background(bg);
+                     s.lengths(&s.at.border_widths, gpui_px(1.0));
+                     s.hsla(s.at.border_color, border);
+                     s.lengths(&s.at.corner_radii, gpui_px(999.0));
+                     let [top, right, bottom, left] = s.at.padding;
+                     s.length(top, gpui_px(3.0));
+                     s.length(bottom, gpui_px(3.0));
+                     s.length(left, gpui_px(9.0));
+                     s.length(right, gpui_px(9.0));
+                  });
+                  if let Some(text_div) = plain_text_div(label, fg, 11.5) {
+                     badge = gpui::push_div(badge, text_div);
+                     row = gpui::push_div(row, badge);
+                  }
+               }
+               body = gpui::push_div(body, row);
+            }
          },
          ModalSection::Tree {
             page,
@@ -3478,6 +5074,9 @@ fn build_page_body(
             let tree = Tree {
                msym,
                page: *page,
+               field_gen,
+               interactive,
+               action_scope,
                on_event,
                window,
                app,
@@ -3493,11 +5092,14 @@ fn build_page_body(
 
 /// What drawing a wasm page's tree needs at every node.
 struct Tree<'a> {
-   msym:     &'a ModalSymbols,
-   page:     u64,
-   on_event: &'a Arc<dyn Fn(PageEvent) + Send + Sync>,
-   window:   *mut c_void,
-   app:      *mut c_void,
+   msym:         &'a ModalSymbols,
+   page:         u64,
+   field_gen:    u64,
+   interactive:  bool,
+   action_scope: &'a PageActionScope,
+   on_event:     &'a Arc<dyn Fn(PageEvent) + Send + Sync>,
+   window:       *mut c_void,
+   app:          *mut c_void,
 }
 
 impl Tree<'_> {
@@ -3579,9 +5181,12 @@ impl Tree<'_> {
          PageKind::Toggle { label, on } => {
             let on_event = Arc::clone(self.on_event);
             let key = node.key;
-            let action = register_modal_action(ModalAction::Switch(Arc::new(move |on| {
-               on_event(PageEvent::Toggled(key, on));
-            })));
+            let action = register_modal_action(ModalAction::Switch(
+               self.action_scope.clone(),
+               Arc::new(move |on| {
+                  on_event(PageEvent::Toggled(key, on));
+               }),
+            ));
             gpui::build_raw_switch(
                &self.id(node),
                label,
@@ -3628,13 +5233,20 @@ impl Tree<'_> {
       };
       let key = node.key;
       let on_event = Arc::clone(self.on_event);
-      let action = ModalAction::PageButton(Arc::new(move || {
-         if !disabled {
-            on_event(PageEvent::Pressed(key));
-         }
-      }));
+      let action = ModalAction::PageButton(
+         self.action_scope.clone(),
+         Arc::new(move || {
+            if !disabled {
+               on_event(PageEvent::Pressed(key));
+            }
+         }),
+      );
       let wrap = gpui::raw_div()?;
-      Some(push_modal_button(wrap, &self.id(node), label, variant, BtnSize::Small, action))
+      if disabled {
+         Some(push_disabled_modal_button(wrap, &self.id(node), label, BtnSize::Small))
+      } else {
+         Some(push_modal_button(wrap, &self.id(node), label, variant, BtnSize::Small, action))
+      }
    }
 
    fn input(
@@ -3655,7 +5267,10 @@ impl Tree<'_> {
          // A GPUI field keeps its placeholder as a static `SharedString`.
          placeholder: gpui::intern_str(placeholder),
          multiline,
-         on_change: &on_change,
+         field_gen: self.field_gen,
+         interactive: self.interactive,
+         page_binding: self.action_scope.page,
+         on_change: Some(&on_change),
       };
       // SAFETY: called while the overlay renders on the GPUI main thread,
       // with that frame's live `window` and `app`.
@@ -3706,11 +5321,14 @@ const fn align_items(align: Align) -> u8 {
 
 /// What [`page_field`] draws and reports to.
 struct PageFieldSpec<'a> {
-   id:          &'a str,
-   initial:     &'a str,
-   placeholder: &'static str,
-   multiline:   bool,
-   on_change:   &'a Arc<dyn Fn(String) + Send + Sync>,
+   id:           &'a str,
+   initial:      &'a str,
+   placeholder:  &'a str,
+   multiline:    bool,
+   field_gen:    u64,
+   interactive:  bool,
+   page_binding: Option<(u64, u64)>,
+   on_change:    Option<&'a Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 /// A column `gap` apart headed by `label` and a muted `description`, the
@@ -3762,35 +5380,53 @@ unsafe fn page_field(
       initial,
       placeholder,
       multiline,
+      field_gen,
+      interactive,
+      page_binding,
       on_change,
    } = *spec;
    let tf = FIELD_SYM.get()?;
-   ensure_page_field(app, window, id, multiline, placeholder)?;
+   ensure_page_field(app, window, id, multiline, placeholder, Some(field_gen))?;
 
    let (entity, refill) = {
-      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      let field = fields.get_mut(id)?;
-      let refill = field.refill;
-      if refill {
-         field.refill = false;
-      }
+      let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) else {
+         return None;
+      };
+      let refill = std::mem::replace(&mut field.refill, PendingRefill::None);
       let entity = field.entity;
-      drop(fields);
+      drop(pf);
       (entity, refill)
    };
 
    // SAFETY: `app` is live and the field's entity is not leased mid-render.
    let state = unsafe { field_ptr(app, &entity) };
    'sync: {
-      if refill {
+      let (target, suppress_change) = match refill {
+         PendingRefill::None => (None, false),
+         PendingRefill::FromSpec => (Some(initial.to_owned()), true),
+         PendingRefill::Value(value) => (Some(value), true),
+         PendingRefill::CarryDraft(value) => (Some(value), false),
+      };
+      if let Some(target) = target {
          // SAFETY: the render's live `app` and `window`, with `PAGE_FIELDS`
          // released above.
-         unsafe { set_field_text(app, window, &entity, initial) };
-         let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-         if let Some(field) = fields.get_mut(id) {
-            field.written = Some(initial.to_owned());
+         unsafe { set_field_text(app, window, &entity, &target) };
+         let mut pf = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         if let Some(FieldEntry::Live(field)) = pf.entries.get_mut(id) {
+            if suppress_change {
+               field.written = Some(target);
+               field.carried_draft = None;
+            } else {
+               field.written = None;
+               field.carried_draft = Some(target);
+            }
          }
-         drop(fields);
+         drop(pf);
+         break 'sync;
+      }
+
+      if !interactive {
          break 'sync;
       }
 
@@ -3805,26 +5441,8 @@ unsafe fn page_field(
          break 'sync;
       };
 
-      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
-      let Some(field) = fields.get_mut(id) else {
-         break 'sync;
-      };
-      let changed = if let Some(written) = field.written.take() {
-         let changed = text != written;
-         field.seen.clone_from(&text);
-         changed
-      } else {
-         let changed = text != field.seen;
-         if changed {
-            field.seen.clone_from(&text);
-         }
-         changed
-      };
-      drop(fields);
-
-      if changed {
-         let on_change = Arc::clone(on_change);
-         page_work(move || on_change(text));
+      if dispatch_live_field_change(page_binding, id, text, on_change) {
+         schedule_next_frame(window, app);
       }
    }
 
@@ -3840,7 +5458,7 @@ unsafe fn field_element(
    tf: &TextFieldSymbols,
    entity: RawEntity,
    rows: Option<u8>,
-   placeholder: &'static str,
+   placeholder: &str,
 ) -> RawAnyElement {
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    if let Some(lines) = rows {
@@ -3854,7 +5472,7 @@ unsafe fn field_element(
       }
       // The constructor leaves the slot `None`, so nothing is dropped.
       if let Placeholders::Elements { text_area, .. } = tf.layout.placeholders {
-         ta.put(text_area, SharedString::from_static(placeholder));
+         ta.put(text_area, placeholder_shared(placeholder));
       }
       // SAFETY: constructor initialized `ta`; `text_area_into_any` initializes
       // all of `any` before it is read.
@@ -3865,7 +5483,7 @@ unsafe fn field_element(
       // constructor writes an initialised `RawTextInput` into.
       unsafe { (tf.text_input_new)(&raw mut ti, &raw const entity) };
       if let Placeholders::Elements { text_input, .. } = tf.layout.placeholders {
-         ti.put(text_input, SharedString::from_static(placeholder));
+         ti.put(text_input, placeholder_shared(placeholder));
       }
       // SAFETY: constructor initialized `ti`; `text_input_into_any` initializes
       // all of `any` before it is read.
@@ -3876,21 +5494,42 @@ unsafe fn field_element(
    unsafe { any.assume_init() }
 }
 
+enum FooterItem {
+   Button(Box<RawButton>),
+   DisabledDiv(Box<RawDiv>),
+}
+
 #[expect(
    clippy::too_many_lines,
    reason = "assembles the single active native Mana Modal and scrim overlay"
 )]
 fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
-   let msym = MODAL_SYM.get()?;
+   let backlog_pending = flush_page_work_backlog();
+   let Some(msym) = MODAL_SYM.get() else {
+      if backlog_pending {
+         schedule_next_frame(window, app);
+      }
+      return None;
+   };
 
-   let RenderFrame {
+   let Some(RenderFrame {
       snapshot: modal_snapshot,
       progress,
       animating,
       interactive,
       instance_id,
-   } = active_modal().render_frame(Instant::now())?;
-   if animating {
+      snapshot_epoch,
+      page_binding,
+      dismiss_target,
+      field_gen,
+   }) = active_modal().render_frame(Instant::now())
+   else {
+      if backlog_pending {
+         schedule_next_frame(window, app);
+      }
+      return None;
+   };
+   if animating || backlog_pending {
       schedule_next_frame(window, app);
    }
 
@@ -3898,11 +5537,45 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .clear();
+   if interactive
+      && HAS_SUPERSEDED_CALLBACKS.load(Ordering::SeqCst)
+      && SUPERSEDED_PRUNE_QUEUED
+         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+         .is_ok()
+   {
+      let queued = page_work(move || {
+         struct ClearPruneQueued;
+         impl Drop for ClearPruneQueued {
+            fn drop(&mut self) {
+               SUPERSEDED_PRUNE_QUEUED.store(false, Ordering::SeqCst);
+            }
+         }
+         let guard = ClearPruneQueued;
+         let ran = crate::js::ui::prune_superseded_page_callbacks(snapshot_epoch);
+         drop(guard);
+         if ran && HAS_SUPERSEDED_CALLBACKS.load(Ordering::SeqCst) {
+            refresh_overlays();
+         }
+      });
+      if !queued {
+         SUPERSEDED_PRUNE_QUEUED.store(false, Ordering::SeqCst);
+      }
+   }
    let append = |div: &mut RawDiv, child: RawDiv| {
       *div = gpui::push_div(std::mem::replace(div, RawDiv::zeroed()), child);
    };
    let footer_button = |id: &str, label: &str, variant: BtnVariant, action: ModalAction| {
       make_modal_button(id, label, variant, BtnSize::Medium, action)
+         .map(|btn| FooterItem::Button(Box::new(btn)))
+   };
+   let disabled_footer_button = |id: &str, label: &str| {
+      let btn = gpui::build_disabled_raw_button(id, label, BtnVariant::Secondary, BtnSize::Medium)?;
+      let Some(mut wrap) = gpui::raw_div() else {
+         return Some(FooterItem::Button(Box::new(btn)));
+      };
+      gpui::style_div(&mut wrap, |s| s.float(s.at.opacity, 0.45));
+      let wrap = gpui::push_raw_button(wrap, btn);
+      Some(FooterItem::DisabledDiv(Box::new(wrap)))
    };
 
    let (title, subtitle, size_code, body_opt, footer_buttons): (
@@ -3910,10 +5583,23 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       Option<String>,
       u8,
       Option<RawDiv>,
-      Vec<RawButton>,
+      Vec<FooterItem>,
    ) = match modal_snapshot {
       Snapshot::Page(spec) => {
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let action_scope = PageActionScope {
+            page:   page_binding,
+            fields: Arc::new(collect_page_fields(&spec)),
+         };
+         let body = build_page_body(
+            msym,
+            &spec,
+            instance_id,
+            field_gen,
+            interactive,
+            &action_scope,
+            window,
+            app,
+         );
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),
@@ -3930,35 +5616,41 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                "sunbird-modal-close",
                "Cancel",
                BtnVariant::Secondary,
-               ModalAction::Close,
+               ModalAction::Close(dismiss_target),
             ));
          }
          for (index, button) in buttons.into_iter().enumerate() {
-            let variant = if button.danger {
-               BtnVariant::Critical
-            } else if button.primary {
-               BtnVariant::Primary
+            let btn_id = format!("sunbird-page-footer-{index}");
+            if button.disabled {
+               footer.extend(disabled_footer_button(&btn_id, &button.label));
             } else {
-               BtnVariant::Secondary
-            };
-            footer.extend(footer_button(
-               &format!("sunbird-page-footer-{index}"),
-               &button.label,
-               variant,
-               ModalAction::PageButton(Arc::clone(&button.on_press)),
-            ));
+               let variant = if button.danger {
+                  BtnVariant::Critical
+               } else if button.primary {
+                  BtnVariant::Primary
+               } else {
+                  BtnVariant::Secondary
+               };
+               footer.extend(footer_button(
+                  &btn_id,
+                  &button.label,
+                  variant,
+                  ModalAction::PageButton(action_scope.clone(), Arc::clone(&button.on_press)),
+               ));
+            }
          }
          if !dialog {
             footer.extend(footer_button(
                "sunbird-modal-close",
                "Close",
                BtnVariant::Secondary,
-               ModalAction::Close,
+               ModalAction::Close(dismiss_target),
             ));
          }
          (spec.title, None, 3, body, footer)
       },
       Snapshot::Choice(spec) => {
+         let choice_scope = PageActionScope::empty(None);
          // A dialog's options are its footer buttons, the first one rightmost
          // like Discord's own confirms. A picker keeps its list in the body.
          // Either closes from the header's X.
@@ -3983,7 +5675,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                         &format!("sunbird-choice-{index}"),
                         &button.label,
                         variant,
-                        ModalAction::PageButton(button.on_press),
+                        ModalAction::PageButton(choice_scope.clone(), button.on_press),
                      ));
                   }
                },
@@ -3994,7 +5686,16 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             title: spec.title,
             sections,
          };
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let body = build_page_body(
+            msym,
+            &spec,
+            instance_id,
+            field_gen,
+            interactive,
+            &choice_scope,
+            window,
+            app,
+         );
          (spec.title, None, 2, body, footer)
       },
       Snapshot::CodeEditor(ed) => {
@@ -4062,7 +5763,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                "sunbird-edit-cancel",
                "Cancel",
                BtnVariant::Secondary,
-               ModalAction::Close,
+               ModalAction::Close(dismiss_target),
             ),
             footer_button(
                "sunbird-edit-copy",
@@ -4134,7 +5835,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             "sunbird-url-cancel",
             "Cancel",
             BtnVariant::Secondary,
-            ModalAction::Close,
+            ModalAction::Close(dismiss_target),
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
             let submit = match inst.target {
@@ -4166,7 +5867,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    };
 
    let mut body_div = body_opt?;
-   let close_rc = gpui::alloc_rc_u64(0)?;
+   let close_action = register_modal_action(ModalAction::Close(dismiss_target));
+   let close_rc = gpui::alloc_rc_u64(close_action)?;
 
    // Build `mana_html::hosted::modal::Modal`.
    let at = &msym.layout;
@@ -4187,10 +5889,29 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       (msym.modal_child_div)(&raw mut next, &raw mut m, &raw mut body_div);
       let mut m = next;
 
-      for mut btn in footer_buttons {
-         let mut next = RawModal::zeroed();
-         (msym.modal_footer_button)(&raw mut next, &raw mut m, &raw mut btn);
-         m = next;
+      for item in footer_buttons {
+         match item {
+            FooterItem::Button(mut btn) => {
+               let mut next = RawModal::zeroed();
+               (msym.modal_footer_button)(&raw mut next, &raw mut m, &raw mut *btn);
+               m = next;
+            },
+            FooterItem::DisabledDiv(wrap) => {
+               if at.footer.is_multiple_of(align_of::<RawVecAny>()) {
+                  #[expect(
+                     clippy::cast_ptr_alignment,
+                     reason = "RawModal is 16-byte aligned and at.footer is checked for RawVecAny alignment"
+                  )]
+                  let footer_vec = m.as_mut_ptr().add(at.footer).cast::<RawVecAny>();
+                  if holds_vec(footer_vec) {
+                     let mut any = MaybeUninit::<RawAnyElement>::uninit();
+                     gpui::write_any(*wrap, any.as_mut_ptr());
+                     let mut any = any.assume_init();
+                     (msym.vec_push_any)(footer_vec, &raw mut any);
+                  }
+               }
+            },
+         }
       }
 
       let mut any = MaybeUninit::<RawAnyElement>::uninit();
@@ -4230,7 +5951,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       return None;
    }
    if interactive {
-      on_mouse_down(&mut scrim, &SCRIM_PRESS_VTBL);
+      let scrim_action = register_modal_action(ModalAction::Close(dismiss_target));
+      listen_mouse_down(&mut scrim, (scrim_action + 1) as *mut u8, &SCRIM_PRESS_VTBL);
       on_mouse_down(&mut card, &CARD_PRESS_VTBL);
    }
 
@@ -4309,5 +6031,629 @@ mod tests {
    fn the_caret_counts_tabs_as_drawn() {
       assert_eq!(super::caret_indent("\tconst b = ;", 12), 14);
       assert_eq!(super::caret_indent("x", 1), 0);
+   }
+
+   #[test]
+   fn page_fields_drop_bumps_generation_and_recycles_by_mode() {
+      let mut pf = super::PageFields::default();
+      let single = super::RawEntity {
+         id_lo: 1,
+         id_hi: 10,
+         rest:  [0; 3],
+      };
+      let multi = super::RawEntity {
+         id_lo: 2,
+         id_hi: 20,
+         rest:  [0; 3],
+      };
+      pf.entries.insert(
+         "a".to_owned(),
+         super::FieldEntry::Live(super::PageFieldState {
+            entity:        single,
+            multiline:     false,
+            seen:          String::new(),
+            refill:        super::PendingRefill::None,
+            written:       None,
+            carried_draft: None,
+            placeholder:   String::new(),
+         }),
+      );
+      pf.entries.insert(
+         "b".to_owned(),
+         super::FieldEntry::Live(super::PageFieldState {
+            entity:        multi,
+            multiline:     true,
+            seen:          String::new(),
+            refill:        super::PendingRefill::None,
+            written:       None,
+            carried_draft: None,
+            placeholder:   String::new(),
+         }),
+      );
+      let gen0 = pf.generation;
+      pf.drop_ids(&["a".to_owned(), "missing".to_owned()]);
+      assert_eq!(pf.generation, gen0 + 1);
+      assert!(!pf.entries.contains_key("a"));
+      assert_eq!(pf.pop_retired(false).map(|e| e.id_lo), Some(1));
+      assert!(pf.pop_retired(true).is_none());
+
+      pf.drop_ids(&["b".to_owned()]);
+      assert_eq!(pf.generation, gen0 + 2);
+      assert_eq!(pf.pop_retired(true).map(|e| e.id_lo), Some(2));
+   }
+
+   #[test]
+   fn modal_state_clears_stale_on_close_on_replacement() {
+      use std::sync::{
+         Arc,
+         atomic::{
+            AtomicBool,
+            Ordering,
+         },
+      };
+
+      let mut state = super::ModalState::empty();
+      let called = Arc::new(AtomicBool::new(false));
+      let hit = Arc::clone(&called);
+      let now = std::time::Instant::now();
+      let empty = super::PageModalSpec {
+         title:    "A".to_owned(),
+         sections: Vec::new(),
+      };
+      state.on_close = Some((
+         1,
+         super::CloseDispatch::PageWorker,
+         Arc::new(move || hit.store(true, Ordering::SeqCst)),
+      ));
+      state.open(
+         super::ActiveModal::Page {
+            id:   1,
+            spec: empty.clone(),
+         },
+         now,
+      );
+      assert!(state.on_close.is_some());
+
+      // Opening a Choice over page 1 keeps page 1's on_close intact.
+      state.open(
+         super::ActiveModal::Choice {
+            spec:   empty.clone(),
+            choice: Arc::new(super::Choice::new()),
+            under:  Some((1, empty.clone())),
+         },
+         now,
+      );
+      assert!(state.on_close.is_some());
+
+      // Opening an unrelated page drops page 1's on_close.
+      state.open(super::ActiveModal::Page { id: 2, spec: empty }, now);
+      assert!(state.on_close.is_none());
+      assert!(!called.load(Ordering::SeqCst));
+   }
+
+   #[test]
+   #[expect(
+      clippy::too_many_lines,
+      reason = "covers revision-guarded actions, close ordering, and carried drafts"
+   )]
+   fn action_revision_guard_close_ordering_and_carried_drafts() {
+      use std::sync::{
+         Arc,
+         Mutex,
+         mpsc,
+      };
+
+      // Tests share process-wide ACTIVE_MODAL / PAGE_FIELDS / PAGE_WORKER; run
+      // the three lifecycle scenarios sequentially in one test to avoid races.
+      let dummy_entity = super::RawEntity {
+         id_lo: 1,
+         id_hi: 1,
+         rest:  [0; 3],
+      };
+
+      // 1. Committed update bumps `page_rev` and rejects superseded pointer
+      // actions before flushing or running callbacks.
+      let events = Arc::new(Mutex::new(Vec::<String>::new()));
+      let ev_a = Arc::clone(&events);
+      let ev_b = Arc::clone(&events);
+      let ev_btn = Arc::clone(&events);
+      let spec_v1 = super::PageModalSpec {
+         title:    "V1".to_owned(),
+         sections: vec![super::ModalSection::Field {
+            id:          "name-rev-test".to_owned(),
+            label:       "Name".to_owned(),
+            description: None,
+            initial:     "old".to_owned(),
+            placeholder: None,
+            multiline:   false,
+            on_change:   Some(Arc::new(move |text| {
+               ev_a.lock().unwrap().push(format!("v1:{text}"));
+            })),
+         }],
+      };
+      let id_a = super::open_js_page_closing(spec_v1.clone(), None);
+      let rev_v1 = super::active_modal().page_rev;
+      let scope_v1 = super::PageActionScope {
+         page:   Some((id_a, rev_v1)),
+         fields: Arc::new(super::collect_page_fields(&spec_v1)),
+      };
+      {
+         let mut pf = super::PAGE_FIELDS.lock().unwrap();
+         pf.entries.insert(
+            "name-rev-test".to_owned(),
+            super::FieldEntry::Live(super::PageFieldState {
+               entity:        dummy_entity,
+               multiline:     true,
+               seen:          "old".to_owned(),
+               refill:        super::PendingRefill::None,
+               written:       None,
+               carried_draft: Some("typed".to_owned()),
+               placeholder:   String::new(),
+            }),
+         );
+      }
+      let spec_v2 = super::PageModalSpec {
+         title:    "V2".to_owned(),
+         sections: vec![super::ModalSection::Field {
+            id:          "name-rev-test".to_owned(),
+            label:       "Name".to_owned(),
+            description: None,
+            initial:     "old".to_owned(),
+            placeholder: None,
+            multiline:   true,
+            on_change:   Some(Arc::new(move |text| {
+               ev_b.lock().unwrap().push(format!("v2:{text}"));
+            })),
+         }],
+      };
+      assert!(matches!(
+         super::replace_page(id_a, spec_v2),
+         super::ReplacePageOutcome::Updated(_)
+      ));
+      assert!(!super::dispatch_page_action(
+         &scope_v1,
+         std::ptr::null_mut(),
+         move || {
+            ev_btn.lock().unwrap().push("old-btn".to_owned());
+         },
+      ));
+
+      // 2. Dismissing page A with a carried unreported draft whose `onChange`
+      // opens page B commits A's dismissal first, delivers A's edit then A's
+      // `onClose`, and leaves page B open.
+      let (done_tx, done_rx) = mpsc::channel();
+      let opened_b = Arc::new(Mutex::new(None::<u64>));
+      let opened_b_cb = Arc::clone(&opened_b);
+      let order = Arc::new(Mutex::new(Vec::<String>::new()));
+      let ord_edit = Arc::clone(&order);
+      let ord_refill = Arc::clone(&order);
+      let ord_close_a = Arc::clone(&order);
+      let ord_close_b = Arc::clone(&order);
+      let spec_close_a = super::PageModalSpec {
+         title:    "Page A".to_owned(),
+         sections: vec![
+            super::ModalSection::Field {
+               id:          "carried-field".to_owned(),
+               label:       "Notes".to_owned(),
+               description: None,
+               initial:     "init".to_owned(),
+               placeholder: None,
+               multiline:   true,
+               on_change:   Some(Arc::new(move |text| {
+                  ord_edit.lock().unwrap().push(format!("editA:{text}"));
+                  let ord_b = Arc::clone(&ord_close_b);
+                  let id_b = super::open_js_page_closing(
+                     super::PageModalSpec {
+                        title:    "Page B".to_owned(),
+                        sections: Vec::new(),
+                     },
+                     Some(Arc::new(move || {
+                        ord_b.lock().unwrap().push("closeB".to_owned());
+                     })),
+                  );
+                  *opened_b_cb.lock().unwrap() = Some(id_b);
+               })),
+            },
+            super::ModalSection::Field {
+               id:          "refill-field".to_owned(),
+               label:       "Refilled".to_owned(),
+               description: None,
+               initial:     "programmatic".to_owned(),
+               placeholder: None,
+               multiline:   false,
+               on_change:   Some(Arc::new(move |text| {
+                  ord_refill
+                     .lock()
+                     .unwrap()
+                     .push(format!("unexpected-refill:{text}"));
+               })),
+            },
+         ],
+      };
+      let _id_close_a = super::open_js_page_closing(
+         spec_close_a,
+         Some(Arc::new(move || {
+            ord_close_a.lock().unwrap().push("closeA".to_owned());
+            let _ = done_tx.send(());
+         })),
+      );
+      {
+         let mut pf = super::PAGE_FIELDS.lock().unwrap();
+         pf.entries.insert(
+            "carried-field".to_owned(),
+            super::FieldEntry::Live(super::PageFieldState {
+               entity:        dummy_entity,
+               multiline:     true,
+               seen:          "before".to_owned(),
+               refill:        super::PendingRefill::None,
+               written:       None,
+               carried_draft: Some("draft-edit".to_owned()),
+               placeholder:   String::new(),
+            }),
+         );
+         pf.entries.insert(
+            "refill-field".to_owned(),
+            super::FieldEntry::Live(super::PageFieldState {
+               entity:        dummy_entity,
+               multiline:     false,
+               seen:          "before".to_owned(),
+               refill:        super::PendingRefill::None,
+               written:       Some("programmatic".to_owned()),
+               carried_draft: None,
+               placeholder:   String::new(),
+            }),
+         );
+      }
+      super::close_active_with_app(std::ptr::null_mut());
+      done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("page A onClose should run");
+      assert_eq!(
+         *order.lock().unwrap(),
+         vec!["editA:draft-edit".to_owned(), "closeA".to_owned()]
+      );
+      let id_b = opened_b.lock().unwrap().expect("onChange should open page B");
+      assert!(matches!(
+         super::active_modal().active.as_ref(),
+         Some(super::ActiveModal::Page { id, .. }) if *id == id_b
+      ));
+      assert!(events.lock().unwrap().is_empty());
+      super::close_page(id_b);
+
+      // 3. Stale-frame live field edit after `update()` commits a new handler
+      // for the same field ID must neither call the old handler nor advance
+      // `seen`, so the new revision's handler receives the unreported edit.
+      let field_events = Arc::new(Mutex::new(Vec::<String>::new()));
+      let fe_old = Arc::clone(&field_events);
+      let fe_new = Arc::clone(&field_events);
+      let old_cb: super::OnTextChange = Arc::new(move |t| {
+         fe_old.lock().unwrap().push(format!("old:{t}"));
+      });
+      let (f_done_tx, f_done_rx) = mpsc::channel();
+      let new_cb: super::OnTextChange = Arc::new(move |t| {
+         fe_new.lock().unwrap().push(format!("new:{t}"));
+         let _ = f_done_tx.send(());
+      });
+      let enter_runs = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+      let er_v2 = Arc::clone(&enter_runs);
+      let (e_done_tx, e_done_rx) = mpsc::channel();
+      let page_c = super::open_js_page_closing(
+         super::PageModalSpec {
+            title:    "Page C".to_owned(),
+            sections: vec![
+               super::ModalSection::Field {
+                  id:          "shared-field".to_owned(),
+                  label:       "Name".to_owned(),
+                  description: None,
+                  initial:     "a".to_owned(),
+                  placeholder: None,
+                  multiline:   false,
+                  on_change:   Some(Arc::clone(&old_cb)),
+               },
+               super::ModalSection::Footer(vec![super::ModalButton {
+                  label:    "Save".to_owned(),
+                  primary:  true,
+                  danger:   false,
+                  disabled: true,
+                  on_press: Arc::new(|| {}),
+               }]),
+            ],
+         },
+         None,
+      );
+      let first_rev = super::active_modal().page_rev;
+      // Render v1 (primary button disabled -> `rendered_enter` is None).
+      let _ = super::active_modal().render_frame(std::time::Instant::now());
+      {
+         let mut pf = super::PAGE_FIELDS.lock().unwrap();
+         pf.entries.insert(
+            "shared-field".to_owned(),
+            super::FieldEntry::Live(super::PageFieldState {
+               entity:        dummy_entity,
+               multiline:     false,
+               seen:          "a".to_owned(),
+               refill:        super::PendingRefill::None,
+               written:       None,
+               carried_draft: None,
+               placeholder:   String::new(),
+            }),
+         );
+      }
+      // Timer updates Page C to v2 with a new `onChange` and enabled Save.
+      assert!(matches!(
+         super::replace_page(
+            page_c,
+            super::PageModalSpec {
+               title:    "Page C v2".to_owned(),
+               sections: vec![
+                  super::ModalSection::Field {
+                     id:          "shared-field".to_owned(),
+                     label:       "Name".to_owned(),
+                     description: None,
+                     initial:     "a".to_owned(),
+                     placeholder: None,
+                     multiline:   false,
+                     on_change:   Some(Arc::clone(&new_cb)),
+                  },
+                  super::ModalSection::Footer(vec![super::ModalButton {
+                     label:    "Save".to_owned(),
+                     primary:  true,
+                     danger:   false,
+                     disabled: false,
+                     on_press: Arc::new(move || {
+                        er_v2.lock().unwrap().push("enter-v2");
+                        let _ = e_done_tx.send(());
+                     }),
+                  }]),
+               ],
+            },
+         ),
+         super::ReplacePageOutcome::Updated(_)
+      ));
+      // Before v2 renders, Enter must NOT fire the unrendered newly-enabled button.
+      assert!(!super::submit_on_enter(std::ptr::null_mut()));
+      // Stale v1 frame resuming after v2 commits must NOT call `old_cb` or mark `"b"` seen.
+      assert!(super::dispatch_live_field_change(
+         Some((page_c, first_rev)),
+         "shared-field",
+         "b".to_owned(),
+         Some(&old_cb),
+      ));
+      let updated_rev = super::active_modal().page_rev;
+      // Now v2 renders and delivers `"b"` to `new_cb`, and Enter runs v2's primary button.
+      let _ = super::active_modal().render_frame(std::time::Instant::now());
+      assert!(!super::dispatch_live_field_change(
+         Some((page_c, updated_rev)),
+         "shared-field",
+         "b".to_owned(),
+         Some(&new_cb),
+      ));
+      f_done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("new field handler should receive edit");
+      assert_eq!(*field_events.lock().unwrap(), vec!["new:b".to_owned()]);
+      assert!(super::submit_on_enter(std::ptr::null_mut()));
+      e_done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("rendered Enter action should run");
+      assert_eq!(*enter_runs.lock().unwrap(), vec!["enter-v2"]);
+      super::close_page(page_c);
+
+      // 4. Dismissal is bound to the rendered modal identity: if timer opens B
+      // before B renders, A's header X / scrim (`Target`) and Escape (`Rendered`)
+      // must NOT dismiss B; in-place updates to the same page keep dismissal valid.
+      let b_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+      let b_closed_cb = Arc::clone(&b_closed);
+      let page_d1 = super::open_js_page_closing(
+         super::PageModalSpec {
+            title:    "D1".to_owned(),
+            sections: Vec::new(),
+         },
+         None,
+      );
+      let frame_d1 = super::active_modal()
+         .render_frame(std::time::Instant::now())
+         .expect("D1 renders");
+      let target_d1 = frame_d1.dismiss_target.expect("D1 dismiss target");
+      let page_d2 = super::open_js_page_closing(
+         super::PageModalSpec {
+            title:    "D2".to_owned(),
+            sections: Vec::new(),
+         },
+         Some(Arc::new(move || {
+            b_closed_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+         })),
+      );
+      // Stale target from D1 and Escape (`Rendered`, still D1) must leave D2 open.
+      super::close_active_with_app_target(
+         std::ptr::null_mut(),
+         super::DismissScope::Target(target_d1),
+      );
+      super::close_active_with_app_target(std::ptr::null_mut(), super::DismissScope::Rendered);
+      assert!(matches!(
+         super::active_modal().active.as_ref(),
+         Some(super::ActiveModal::Page { id, .. }) if *id == page_d2
+      ));
+      assert!(!b_closed.load(std::sync::atomic::Ordering::SeqCst));
+      let _ = page_d1;
+      // Render D2, then update D2 in place; both Target(D2) and Rendered still dismiss D2.
+      let frame_d2 = super::active_modal()
+         .render_frame(std::time::Instant::now())
+         .expect("D2 renders");
+      let target_d2 = frame_d2.dismiss_target.expect("D2 dismiss target");
+      assert!(matches!(
+         super::replace_page(
+            page_d2,
+            super::PageModalSpec {
+               title:    "D2 updated".to_owned(),
+               sections: Vec::new(),
+            },
+         ),
+         super::ReplacePageOutcome::Updated(_)
+      ));
+      let (d2_done_tx, d2_done_rx) = mpsc::channel();
+      super::close_active_with_app_target(
+         std::ptr::null_mut(),
+         super::DismissScope::Target(target_d2),
+      );
+      super::page_work_critical(move || {
+         let _ = d2_done_tx.send(());
+      });
+      d2_done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("D2 dismissal drained");
+      assert!(super::active_modal().active.is_none());
+      assert!(b_closed.load(std::sync::atomic::Ordering::SeqCst));
+
+      // 5. While a page dismissal is in progress, concurrent `replace_page`
+      // returns `Dismissing` (distinct from `NotActive`) so callers neither
+      // retire callbacks nor reopen onboarding, while a covering modal cancels
+      // dismissal and lets updates succeed again once uncovered.
+      let page_e = super::open_js_page_closing(
+         super::PageModalSpec {
+            title:    "E".to_owned(),
+            sections: Vec::new(),
+         },
+         None,
+      );
+      {
+         super::active_modal().dismissing_page = Some(page_e);
+      }
+      assert_eq!(
+         super::replace_page(
+            page_e,
+            super::PageModalSpec {
+               title:    "E v2".to_owned(),
+               sections: Vec::new(),
+            },
+         ),
+         super::ReplacePageOutcome::Dismissing
+      );
+      // Opening a covering choice interrupts dismissal and preserves page_e
+      // underneath; closing the choice restores page_e so updates commit again.
+      {
+         let mut guard = super::active_modal();
+         let under = super::page_shown_in(&guard);
+         guard.open(
+            super::ActiveModal::Choice {
+               spec:   super::PageModalSpec {
+                  title:    "Cover".to_owned(),
+                  sections: Vec::new(),
+               },
+               choice: Arc::new(super::Choice::new()),
+               under,
+            },
+            std::time::Instant::now(),
+         );
+         let dismissed_cleared = guard.dismissing_page.is_none();
+         let closed = guard.close(std::time::Instant::now());
+         drop(guard);
+         assert!(dismissed_cleared);
+         assert!(closed);
+      }
+      assert!(matches!(
+         super::replace_page(
+            page_e,
+            super::PageModalSpec {
+               title:    "E restored".to_owned(),
+               sections: Vec::new(),
+            },
+         ),
+         super::ReplacePageOutcome::Updated(_)
+      ));
+      {
+         super::active_modal().dismissing_page = Some(page_e);
+      }
+      let cleanup_order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+      let co_work = Arc::clone(&cleanup_order);
+      let co_clean = Arc::clone(&cleanup_order);
+      let (e_done_tx, e_done_rx) = mpsc::channel();
+      super::defer_page_cleanup(page_e, move || {
+         co_clean.lock().unwrap().push("cleanup");
+         let _ = e_done_tx.send(());
+      });
+      super::page_work_critical(move || {
+         co_work.lock().unwrap().push("accepted-work");
+      });
+      // Closing releases `pending_dismiss_cleanups` after already-queued work,
+      // and subsequent updates see `NotActive`.
+      assert!(super::close_page(page_e));
+      assert_eq!(
+         super::replace_page(
+            page_e,
+            super::PageModalSpec {
+               title:    "E gone".to_owned(),
+               sections: Vec::new(),
+            },
+         ),
+         super::ReplacePageOutcome::NotActive
+      );
+      e_done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("deferred cleanup drained");
+      assert_eq!(
+         *cleanup_order.lock().unwrap(),
+         vec!["accepted-work", "cleanup"]
+      );
+
+      // 6. Detached-thread (WASM) dismissal delivers captured edits BEFORE
+      // `onClose` on its own thread even while `PAGE_WORKER` is blocked.
+      let (block_tx, block_rx) = mpsc::channel::<()>();
+      let (blocked_tx, blocked_rx) = mpsc::channel::<()>();
+      super::page_work_critical(move || {
+         let _ = blocked_tx.send(());
+         let _ = block_rx.recv();
+      });
+      blocked_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("page worker should be blocked");
+      let wasm_order = Arc::new(Mutex::new(Vec::<String>::new()));
+      let wo_edit = Arc::clone(&wasm_order);
+      let wo_close = Arc::clone(&wasm_order);
+      let (w_done_tx, w_done_rx) = mpsc::channel();
+      let _wasm_page = super::open_page_closing(
+         super::PageModalSpec {
+            title:    "WASM".to_owned(),
+            sections: vec![super::ModalSection::Field {
+               id:          "wasm-carried".to_owned(),
+               label:       "Input".to_owned(),
+               description: None,
+               initial:     "init".to_owned(),
+               placeholder: None,
+               multiline:   false,
+               on_change:   Some(Arc::new(move |text| {
+                  wo_edit.lock().unwrap().push(format!("typed:{text}"));
+               })),
+            }],
+         },
+         Some(Arc::new(move || {
+            wo_close.lock().unwrap().push("dismissed".to_owned());
+            let _ = w_done_tx.send(());
+         })),
+      );
+      {
+         let mut pf = super::PAGE_FIELDS.lock().unwrap();
+         pf.entries.insert(
+            "wasm-carried".to_owned(),
+            super::FieldEntry::Live(super::PageFieldState {
+               entity:        dummy_entity,
+               multiline:     false,
+               seen:          "init".to_owned(),
+               refill:        super::PendingRefill::None,
+               written:       None,
+               carried_draft: Some("final-wasm-edit".to_owned()),
+               placeholder:   String::new(),
+            }),
+         );
+      }
+      super::close_active_with_app(std::ptr::null_mut());
+      w_done_rx
+         .recv_timeout(std::time::Duration::from_secs(5))
+         .expect("WASM close should complete while JS page worker is blocked");
+      assert_eq!(
+         *wasm_order.lock().unwrap(),
+         vec!["typed:final-wasm-edit".to_owned(), "dismissed".to_owned()]
+      );
+      let _ = block_tx.send(());
    }
 }

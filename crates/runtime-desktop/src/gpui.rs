@@ -1183,8 +1183,7 @@ impl Builder {
          label,
          variant,
          size,
-         &raw const BUTTON_FN_VTBL,
-         rc_ptr,
+         Some((&raw const BUTTON_FN_VTBL, rc_ptr)),
       )
    }
 
@@ -1581,7 +1580,19 @@ pub fn build_raw_button(
 ) -> Option<RawButton> {
    let sym = SYMBOLS.get()?;
    let rc_ptr = alloc_rc_u64(action_id)?;
-   Some(new_button(sym, id, label, variant, size, vtbl, rc_ptr))
+   Some(new_button(sym, id, label, variant, size, Some((vtbl, rc_ptr))))
+}
+
+/// A native Mana `Button` with no click handler attached, for disabled modal
+/// buttons.
+pub fn build_disabled_raw_button(
+   id: &str,
+   label: &str,
+   variant: BtnVariant,
+   size: BtnSize,
+) -> Option<RawButton> {
+   let sym = SYMBOLS.get()?;
+   Some(new_button(sym, id, label, variant, size, None))
 }
 
 /// A Mana `Switch` row whose `on_change` calls `vtbl` with `action_id`, for
@@ -1655,8 +1666,7 @@ fn new_button(
    label: &str,
    variant: BtnVariant,
    size: BtnSize,
-   vtbl: *const RcFnVtbl,
-   rc_ptr: *mut RcInner,
+   click: Option<(*const RcFnVtbl, *mut RcInner)>,
 ) -> RawButton {
    let at = &sym.layout.button;
    let id_static = intern(id);
@@ -1673,8 +1683,10 @@ fn new_button(
    }
    btn.put(at.variant, variant as u8);
    btn.put(at.scale, size as u8);
-   btn.put(at.on_click, rc_ptr);
-   btn.put(at.on_click + 8, vtbl);
+   if let Some((vtbl, rc_ptr)) = click {
+      btn.put(at.on_click, rc_ptr);
+      btn.put(at.on_click + 8, vtbl);
+   }
    btn
 }
 

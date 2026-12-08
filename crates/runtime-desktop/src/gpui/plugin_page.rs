@@ -100,6 +100,7 @@ fn page_button(
       label: label.to_owned(),
       danger: false,
       primary,
+      disabled: false,
       on_press: Arc::new(on_press),
    }
 }
@@ -202,6 +203,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
          label:    "Remove".to_owned(),
          danger:   true,
          primary:  false,
+         disabled: false,
          on_press: Arc::new(move || {
             // Removing a plugin does not touch the GPUI window or app context.
             run(
@@ -274,10 +276,11 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
             label:       setting.title.clone(),
             description: setting.description.clone(),
             initial:     value.clone(),
+            placeholder: None,
             multiline:   setting.multiline,
-            on_change:   Arc::new(move |text| {
+            on_change:   Some(Arc::new(move |text| {
                phoenix_runtime::set_setting(&plugin, &key, Chosen::Text(text));
-            }),
+            })),
          }
       },
       Control::Number(value) => {
@@ -286,15 +289,16 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
             label:       setting.title.clone(),
             description: setting.description.clone(),
             initial:     value.to_string(),
+            placeholder: None,
             multiline:   false,
             // Text that is not a number yet waits for the next change.
-            on_change:   Arc::new(move |text| {
+            on_change:   Some(Arc::new(move |text| {
                if let Ok(number) = text.trim().parse::<f64>()
                   && number.is_finite()
                {
                   phoenix_runtime::set_setting(&plugin, &key, Chosen::Number(number));
                }
-            }),
+            })),
          }
       },
       // A secret is never drawn, so it is typed into the editor, which starts
@@ -409,6 +413,8 @@ fn select_section(
       chosen: shown,
       open,
       checks: many,
+      custom_toggle: false,
+      toggle_token: None,
       toggle: Arc::new(move || {
          let mut open = OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);
          if open.opened != opened {

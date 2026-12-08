@@ -1012,9 +1012,17 @@ declare namespace Phoenix {
         : never;
 
   type SettingValues<S> = {
-    readonly [K in keyof S as S[K] extends { type: "button" | "select" | "notice" } ? never : K]: SettingValue<S[K]>;
+    readonly [K in keyof S as [S[K]] extends [{ type: "button" | "notice" }]
+      ? never
+      : [S[K]] extends [{ type: "select" }]
+      ? never
+      : [S[K]] extends [{ type: "text" }]
+      ? never
+      : K]: SettingValue<S[K]>;
   } & {
-    -readonly [K in keyof S as S[K] extends { type: "select" } ? K : never]: SettingValue<S[K]>;
+    -readonly [K in keyof S as [S[K]] extends [{ type: "select" }] | [{ type: "text" }]
+      ? K
+      : never]: SettingValue<S[K]>;
   };
 
   interface Settings {
@@ -1544,20 +1552,105 @@ declare namespace Phoenix {
     update(patch: ButtonPatch): void;
   }
 
-  interface PageButton {
+  type PageButton =
+    | {
+        label: string;
+        /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
+        icon?: Icon;
+        danger?: boolean;
+        /// Draws the button in Discord's primary accent style on desktop.
+        primary?: boolean;
+        /// Keeps the button from invoking `onPress` on desktop.
+        disabled?: false;
+        /// Runs when pressed.
+        onPress(): void;
+      }
+    | {
+        label: string;
+        /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
+        icon?: Icon;
+        danger?: boolean;
+        /// Draws the button in Discord's primary accent style on desktop.
+        primary?: boolean;
+        /// Keeps the button from invoking `onPress` on desktop.
+        disabled: true;
+        /// Optional on explicitly disabled buttons; mobile skips button entries without `onPress`.
+        onPress?(): void;
+      };
+
+  interface PageSelectOption {
     label: string;
-    /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
-    icon?: Icon;
-    danger?: boolean;
-    onPress(): void;
+    chosen?: boolean;
+    onPress?(): void;
   }
+
+  type PagePill = string | { label: string; color?: number };
 
   type PageSection =
     | { type: "code"; title?: string; text: string; monospace?: boolean; highlight?: boolean }
     | { type: "text"; title?: string; text: string }
-    | { type: "buttons"; title?: string; buttons: PageButton[] };
+    | { type: "buttons"; title?: string; buttons: PageButton[] }
+    /// Action buttons docked in the modal footer on desktop.
+    | { type: "footer"; buttons: PageButton[] }
+    /// Wrapped status badges with optional 32-bit ARGB accent colors on desktop.
+    | { type: "pills"; pills: PagePill[] }
+    /// Native toggle row on desktop.
+    | {
+        type: "switch";
+        id?: string;
+        label: string;
+        description?: string;
+        checked?: boolean;
+        onToggle?(checked: boolean): void;
+      }
+    /// Native single-line or multiline text input on desktop.
+    /// Supply a stable `id` to preserve drafts across layout, label, or
+    /// reordering updates; anonymous fields keep their drafts only while the
+    /// anonymous field positions and labels stay unchanged, and reset otherwise.
+    | {
+        type: "field";
+        id?: string;
+        label: string;
+        description?: string;
+        initial?: string;
+        placeholder?: string;
+        multiline?: boolean;
+        onChange?(text: string): void;
+      }
+    /// Native dropdown picker on desktop.
+    | {
+        type: "select";
+        id?: string;
+        label: string;
+        description?: string;
+        chosen?: string;
+        open?: boolean;
+        checks?: boolean;
+        onToggle?(): void;
+        options?: PageSelectOption[];
+      };
+
+  interface PageOptions {
+    title: string;
+    sections: PageSection[];
+    /// Runs when the user closes the modal on desktop.
+    onClose?(): void;
+  }
+
+  interface PageUpdateOptions {
+    title: string;
+    sections: PageSection[];
+    /// Re-populates all fields (`true`) or named field IDs (`string[]`) from `initial` on desktop.
+    refillFields?: boolean | string[];
+  }
 
   interface PageHandle {
+    /// Replaces the open page's title and sections in place on desktop. Returns `true` when the
+    /// requested replacement committed, or `false` if the update was rejected (for example when
+    /// the page is closed, the plugin unloaded, or a nested update superseded it; `false` does not
+    /// by itself imply the page closed). Returns `false` on mobile, where in-place updates are not
+    /// supported.
+    update(options: PageUpdateOptions): boolean;
     close(): void;
   }
 
@@ -1716,7 +1809,9 @@ declare namespace Phoenix {
     }): Promise<number>;
     /// Pushes a full-screen native Phoenix page onto the active navigator with a header,
     /// working Back button/gesture, scrollable syntax-highlighted code sections, and action buttons.
-    openPage(options: { title: string; sections: PageSection[] }): PageHandle;
+    /// On Desktop Phoenix, renders a native GPUI modal supporting interactive switches, text
+    /// fields, selects, pills, footer buttons, `onClose`, and live `update()`.
+    openPage(options: PageOptions): PageHandle;
     /// Hides every Phoenix view matching `accessibilityId` (e.g. `"composer.gift"` or
     /// `"Record Voice Message"`) by omitting it from its parent's child list. Call the returned
     /// function to restore it. Desktop only knows `"composer.gift"`, `"dm.call"` (which there
