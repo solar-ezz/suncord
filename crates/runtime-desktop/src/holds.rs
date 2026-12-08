@@ -61,6 +61,7 @@ pub enum Hold {
    NoMessageFade,
    CtrlEnterSend,
    GifPaste,
+   HiddenSunbird,
 }
 
 struct Held {
@@ -112,6 +113,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::SuperReactions => super_reactions::ready(),
       Hold::HiddenCalls => call_buttons::ready(),
       Hold::HiddenRow(_) => composer::buttons::ids_hooked(),
+      Hold::HiddenSunbird => crate::settings::can_hide(),
       Hold::HiddenCount(_) | Hold::CallIdleOff(_) | Hold::NoF1 => true,
    };
    if !taken {
@@ -178,6 +180,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SuperReactions
          | Hold::HiddenCalls
          | Hold::HiddenRow(_)
+         | Hold::HiddenSunbird
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::HiddenCount(_)
@@ -227,4 +230,5 @@ fn apply(held: &[Held]) {
       if let Hold::HiddenRow(row) = entry.hold { Some(row) } else { None }
    }));
    phoenix_ui_desktop::take_f1(held.iter().any(|entry| entry.hold == Hold::NoF1));
+   crate::settings::hide(held.iter().any(|entry| entry.hold == Hold::HiddenSunbird));
 }

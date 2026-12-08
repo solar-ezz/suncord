@@ -254,6 +254,9 @@ enum Mode {
 static MODE: OnceLock<Mode> = OnceLock::new();
 /// Whether the Sunbird entry was clicked since the last page change.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether a plugin holds `hide-sunbird`, which leaves the Sunbird entry out of
+/// the sidebar.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 static ORIG_SECTION: OnceLock<RenderFn> = OnceLock::new();
 static ORIG_PUSH: OnceLock<PushFn> = OnceLock::new();
 static ORIG_SIDEBAR: OnceLock<SidebarFn> = OnceLock::new();
@@ -276,6 +279,19 @@ static PAGE_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static HEADER_STATE_ARG: AtomicUsize = AtomicUsize::new(0);
 /// [`locate::SettingsTitle::takes_page`].
 static HEADER_TAKES_PAGE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the sidebar has a Sunbird entry of its own to leave out. Where page
+/// 24 is taken over there is none, and hiding it would hide Discord's page.
+pub fn can_hide() -> bool {
+   MODE.get() == Some(&Mode::Entry)
+}
+
+/// Leaves the Sunbird entry out of the sidebar, or brings it back.
+pub fn hide(on: bool) {
+   if HIDDEN.swap(on, Ordering::AcqRel) != on {
+      refresh();
+   }
+}
 
 /// Whether [`install`] hooked the section render that draws Sunbird's page.
 pub fn hooked() -> bool {
@@ -942,7 +958,7 @@ unsafe extern "C" fn push_detour(list: *mut c_void, entry: *mut u8) {
                .read_unaligned()
          }) == rows.click_vtable
       };
-      if insert {
+      if insert && !HIDDEN.load(Ordering::Acquire) {
          let _ = std::panic::catch_unwind(|| push_sunbird(orig, list, rows));
       }
    }

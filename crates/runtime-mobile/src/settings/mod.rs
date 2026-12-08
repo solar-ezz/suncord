@@ -148,6 +148,8 @@ enum Job {
    Refresh,
    /// Phoenix redrawn Settings for another light/dark theme.
    ThemeChanged,
+   /// A plugin took or let go of `hide-sunbird`.
+   EntryChanged,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,6 +258,9 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
 });
 
 static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
+/// The handles of plugins holding `hide-sunbird`, which leaves the Settings
+/// row out while any is held.
+static HIDERS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// Set while a [`Job::Log`] is queued, so a burst of lines costs one update.
 static LOG_QUEUED: AtomicBool = AtomicBool::new(false);
 
@@ -344,6 +349,42 @@ fn open_discord_update() {
    if let Some(worker) = WORKER.get() {
       let _ = worker.send(Job::Press(Press::OpenMain));
       let _ = worker.send(Job::Press(Press::OpenDiscordUpdate));
+   }
+}
+
+fn hiders() -> MutexGuard<'static, Vec<u64>> {
+   HIDERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a plugin holds `hide-sunbird`.
+fn entry_hidden() -> bool {
+   !hiders().is_empty()
+}
+
+/// Takes `hide-sunbird`, which leaves the Settings row out until every handle
+/// is let go.
+pub fn hide_entry() -> u64 {
+   let handle = bridge::next_handle();
+   hiders().push(handle);
+   entry_changed();
+   handle
+}
+
+/// Lets go of a [`hide_entry`] handle, false when it is not one.
+pub fn show_entry(handle: u64) -> bool {
+   let mut hiders = hiders();
+   let Some(at) = hiders.iter().position(|held| *held == handle) else {
+      return false;
+   };
+   hiders.swap_remove(at);
+   drop(hiders);
+   entry_changed();
+   true
+}
+
+fn entry_changed() {
+   if let Some(worker) = WORKER.get() {
+      let _ = worker.send(Job::EntryChanged);
    }
 }
 
