@@ -69,7 +69,9 @@ type LineHeightFn = unsafe extern "C" fn(*mut c_void, f32) -> *mut c_void;
 /// the feature off.
 const LEAF_WORDS: usize = 32;
 /// The box each header icon gets, in px. Plugins place the shape inside it
-/// with their SVG's viewBox.
+/// with their SVG's viewBox. Discord scales node SVG sizes by its zoom itself
+/// (the icon measured 1.5 times as large at 150%), so this stays in px where
+/// GPUI rows use rems.
 const ICON_SIZE: f32 = 24.0;
 /// One detour per header builder.
 const SITES: usize = header::MAX_HEADER_BUILDERS;
