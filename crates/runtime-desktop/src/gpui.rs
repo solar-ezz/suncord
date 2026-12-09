@@ -1111,11 +1111,15 @@ impl Builder {
    }
 
    fn h_row(&self, gap_px: f32, space_between: bool) -> RawDiv {
+      self.h_row_gap(gpui_px(gap_px), space_between)
+   }
+
+   fn h_row_gap(&self, gap: u64, space_between: bool) -> RawDiv {
       const ALIGN_CENTER: u8 = 4;
       const JUSTIFY_SPACE_BETWEEN: u8 = 6;
       let mut d = chain(self.sym.div_flex, self.raw_div());
       self.style_div(&mut d, |s| {
-         s.lengths(&s.at.gap, gpui_px(gap_px));
+         s.lengths(&s.at.gap, gap);
          s.set(s.at.align_items, ALIGN_CENTER);
          if space_between {
             s.set(s.at.justify_content, JUSTIFY_SPACE_BETWEEN);
@@ -1436,11 +1440,30 @@ impl Builder {
       font_px: f32,
       weight: Option<f32>,
    ) -> Option<RawDiv> {
+      self.text_line_sized(
+         text,
+         color_hsla,
+         (self.size)(font_px),
+         (self.size)(font_px + 4.0),
+         weight,
+      )
+   }
+
+   /// [`Self::text_line_weighted`] taking encoded [`gpui_px`] or [`gpui_rems`]
+   /// lengths for `font_size` and `line_height`.
+   fn text_line_sized(
+      &self,
+      text: &str,
+      color_hsla: [f32; 4],
+      font_size: u64,
+      line_height: u64,
+      weight: Option<f32>,
+   ) -> Option<RawDiv> {
       let str_into_any = self.sym.str_into_any?;
       let mut line_div = self.raw_div();
       self.style_div(&mut line_div, |s| {
-         s.length(s.at.font_size, (self.size)(font_px));
-         s.length(s.at.line_height, (self.size)(font_px + 4.0));
+         s.length(s.at.font_size, font_size);
+         s.length(s.at.line_height, line_height);
          s.hsla(s.at.text_color, color_hsla);
          if let (Some(field), Some(weight)) = (s.at.font_weight, weight) {
             // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
@@ -2298,11 +2321,11 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
 /// `radius`, as an `AnyElement`. A source that parses as a URL is fetched by
 /// GPUI's HTTP client, anything else is read through Discord's asset loader.
 pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<RawAnyElement> {
-   image_sized(source, gpui_px(width), gpui_px(height), radius)
+   image_sized(source, gpui_px(width), gpui_px(height), gpui_px(radius))
 }
 
-/// [`image_any`] with `width` and `height` as encoded lengths.
-fn image_sized(source: &str, width: u64, height: u64, radius: f32) -> Option<RawAnyElement> {
+/// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
+fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2336,7 +2359,7 @@ fn image_sized(source: &str, width: u64, height: u64, radius: f32) -> Option<Raw
       };
       s.length(s.at.size[0], width);
       s.length(s.at.size[1], height);
-      s.lengths(&s.at.corner_radii, gpui_px(radius));
+      s.lengths(&s.at.corner_radii, radius);
       s.float(s.at.flex_shrink, 0.0);
    }
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
@@ -2401,30 +2424,31 @@ fn inline_row(b: &Builder, pieces: &[Piece], font_px: f32) -> RawDiv {
    inline_row_weighted(b, pieces, font_px, None)
 }
 
-/// The text size of pieces after a member's or DM recipient's name, in px.
+/// The text size of pieces after a member's or DM recipient's name, in px at
+/// 100% zoom.
 pub const NAME_PIECE_PX: f32 = 13.0;
 
-/// The box an icon gets in a row of `font_px` text, in px.
+/// The box an icon gets in a row of `font_px` text, in px at 100% zoom.
 pub const fn icon_px(font_px: f32) -> f32 {
    font_px + 3.0
 }
 
-/// [`inline_row`] with its text at `weight`.
+/// [`inline_row`] with its text at `weight`, sized in rems so icons, text and
+/// gaps follow Discord's zoom.
 fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Option<f32>) -> RawDiv {
    let size = icon_px(font_px);
-   let mut row = b.h_row(4.0, false);
+   let icon_size = zoomed(size);
+   let mut row = b.h_row_gap(zoomed(4.0), false);
    for piece in pieces {
       let hsla = piece.color.map_or_else(accessory_muted, argb_to_hsla);
       if let Some(svg) = SVG.get().filter(|_| !piece.icons.is_empty()) {
-         let mut icons = b.h_row(2.0, false);
+         let mut icons = b.h_row_gap(zoomed(2.0), false);
          for icon in &piece.icons {
+            let radius = zoomed(f32::from(icon.radius).min(size / 2.0));
             let image = icon
                .uri
                .as_deref()
-               .and_then(|uri| {
-                  let radius = f32::from(icon.radius).min(size / 2.0);
-                  image_sized(uri, (b.size)(size), (b.size)(size), radius)
-               });
+               .and_then(|uri| image_sized(uri, icon_size, icon_size, radius));
             let mut element = image.unwrap_or_else(|| {
                if icon.frames.len() > 1 {
                   DREW_ANIMATED.set(true);
@@ -2433,7 +2457,7 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
                   b,
                   svg,
                   icon.path(),
-                  (b.size)(size),
+                  icon_size,
                   icon.color.map_or(hsla, argb_to_hsla),
                )
             });
@@ -2441,7 +2465,13 @@ fn inline_row_weighted(b: &Builder, pieces: &[Piece], font_px: f32, weight: Opti
          }
          row = b.push_div(row, icons);
       } else if !piece.text.is_empty()
-         && let Some(line) = b.text_line_weighted(&piece.text, hsla, font_px, weight)
+         && let Some(line) = b.text_line_sized(
+            &piece.text,
+            hsla,
+            zoomed(font_px),
+            zoomed(font_px + 4.0),
+            weight,
+         )
       {
          row = b.push_div(row, line);
       }
@@ -2468,8 +2498,8 @@ pub fn take_animation_drawn() -> bool {
 }
 
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
-/// member name's row right after the name, `lead` pixels after the child
-/// before them.
+/// member name's row right after the name, `lead` pixels (at 100% zoom) after
+/// the child before them.
 pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
@@ -2483,7 +2513,7 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
    if lead > 0.0 {
-      b.style_div(&mut row, |s| s.length(s.at.padding[3], gpui_px(lead)));
+      b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
    }
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    b.write_any(row, any.as_mut_ptr());
@@ -2546,7 +2576,8 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       return false;
    }
    let b = Builder::new(sym);
-   let mut row = b.h_row(gap, false);
+   let gap = zoomed(gap);
+   let mut row = b.h_row_gap(gap, false);
    if !start.is_empty() {
       row = b.push_div(row, inline_row(&b, start, 13.0));
    }
@@ -2569,7 +2600,7 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
       });
       let mut tail = inline_row(&b, end, 13.0);
       b.style_div(&mut tail, |s| s.float(s.at.flex_shrink, 0.0));
-      let mut spread = b.h_row(gap, true);
+      let mut spread = b.h_row_gap(gap, true);
       b.style_div(&mut spread, |s| s.length(s.at.size[0], W_FULL));
       spread = b.push_div(spread, row);
       row = b.push_div(spread, tail);

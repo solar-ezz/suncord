@@ -344,7 +344,9 @@ impl Painter<'_> {
                   let shown = emoji
                      .url(if jumbo { 96 } else { 48 })
                      .filter(|_| !matches!(spoiler, Some((_, false))))
-                     .and_then(|url| super::image_sized(&url, self.size(px), self.size(px), 0.0));
+                     .and_then(|url| {
+                        super::image_sized(&url, self.size(px), self.size(px), super::gpui_px(0.0))
+                     });
                   match shown {
                      Some(mut image) => {
                         let mut holder = b.raw_div();
