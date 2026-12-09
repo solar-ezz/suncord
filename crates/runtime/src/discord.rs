@@ -533,6 +533,24 @@ pub fn watch_rewritten(
    })
 }
 
+/// A watch on a URL outside Discord's API (a third-party one, like Spotify's),
+/// whose `rewrite` changes the body before Discord reads it.
+///
+/// No `onResponse` hook matches it, and `path` is the whole URL for logs.
+#[must_use]
+pub fn watch_url(method: &str, url: &str, rewrite: fn(Vec<u8>) -> Vec<u8>) -> InFlight {
+   InFlight {
+      method:  method.to_owned(),
+      path:    api_path(url).unwrap_or(url).to_owned(),
+      hooks:   Vec::new(),
+      rewrite: Some(rewrite),
+      status:  None,
+      after:   None,
+      at:      Instant::now(),
+      logged:  None,
+   }
+}
+
 /// The response to `method url` once the platform answers it itself with
 /// `status` and no body, which the hooks see in place of what arrived.
 /// `delivered` runs once they are done with it.

@@ -17,6 +17,15 @@ struct Options {
       tweak = SpotifyKeepActivityWhenIdle
    )]
    keep_activity_when_idle: bool,
+   #[setting(
+      key = "freeListenAlong",
+      title = "Free Listen Along",
+      description = "Read your Spotify account as premium so Listen Along shows up without it. \
+                     Reconnect Spotify in Connections to apply it",
+      default = false,
+      tweak = SpotifyFreeListenAlong
+   )]
+   free_listen_along:       bool,
 }
 
 struct SpotifyTweaks;
@@ -25,8 +34,8 @@ struct SpotifyTweaks;
    platform: "desktop",
    settings: Options,
    grants: [],
-   description: "Keeps Spotify playing while you talk in voice and keeps its activity while you are idle",
-   version: "0.2.0",
+   description: "Keeps Spotify playing while you talk in voice, keeps its activity while you are idle, and shows Listen Along without Premium",
+   version: "0.3.0",
    author: "spikers",
 )]
 impl Plugin for SpotifyTweaks {}
