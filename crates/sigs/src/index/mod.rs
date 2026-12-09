@@ -667,8 +667,13 @@ impl<'img> Index<'img> {
 
    /// Every `(ptr, len)` pair in data that points at UTF-8 bytes in the image,
    /// sorted by `ptr`.
+   ///
+   /// The scan reads every word of every data segment, which is most of what a
+   /// cold start spends on one core, so it runs each span of words as a job
+   /// pulled by every core.
    pub fn strs(&self) -> &[StrSlot] {
       self.strs.get_or_init(|| {
+         const JOB_WORDS: usize = 1 << 20;
          let width = self.image.pointer_width;
          // A 64-bit image read on a 32-bit host has no pointers it could use.
          let word = |bytes: &[u8]| -> usize {
@@ -676,32 +681,75 @@ impl<'img> Index<'img> {
             raw[..width].copy_from_slice(&bytes[..width]);
             usize::try_from(u64::from_le_bytes(raw)).unwrap_or(usize::MAX)
          };
-         let mut found = Vec::new();
-         for segment in self
-            .image
-            .segments
-            .iter()
-            .filter(|segment| !segment.executable)
-         {
+         // `(segment, first word, end word)`: the last word starts before the
+         // segment ends, since its length comes from the word after it.
+         let mut jobs = Vec::new();
+         for (index, segment) in self.image.segments.iter().enumerate() {
+            if segment.executable {
+               continue;
+            }
             let words = segment.bytes.len() / width;
-            for index in 0..words.saturating_sub(1) {
+            let last = words.saturating_sub(1);
+            let mut start = 0;
+            while start < last {
+               let end = (start + JOB_WORDS).min(last);
+               jobs.push((index, start, end));
+               start = end;
+            }
+         }
+         let scan = |(segment, start, end): (usize, usize, usize)| -> Vec<StrSlot> {
+            let bytes = self.image.segments[segment].bytes.as_ref();
+            let base = self.image.segments[segment].addr;
+            let mut found = Vec::new();
+            for index in start..end {
                let at = index * width;
-               let len = word(&segment.bytes[at + width..]);
+               let len = word(&bytes[at + width..]);
                if !(1..=MAX_STR).contains(&len) {
                   continue;
                }
-               let ptr = word(&segment.bytes[at..]);
-               if let Some(bytes) = self.image.read(ptr, len)
-                  && std::str::from_utf8(bytes).is_ok()
+               let ptr = word(&bytes[at..]);
+               if let Some(text) = self.image.read(ptr, len)
+                  && std::str::from_utf8(text).is_ok()
                {
                   found.push(StrSlot {
-                     slot: segment.addr + at,
+                     slot: base + at,
                      ptr,
                      len,
                   });
                }
             }
-         }
+            found
+         };
+         let threads = std::thread::available_parallelism().map_or(1, usize::from);
+         let mut found = if threads <= 1 || jobs.len() <= 1 {
+            jobs.iter().flat_map(|&job| scan(job)).collect::<Vec<_>>()
+         } else {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+               let handles = (0..threads.min(jobs.len()))
+                  .map(|_| {
+                     scope.spawn(|| {
+                        let mut local = Vec::new();
+                        let next = &next;
+                        while let Some(&job) =
+                           jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                           local.extend(scan(job));
+                        }
+                        local
+                     })
+                  })
+                  .collect::<Vec<_>>();
+               handles
+                  .into_iter()
+                  .flat_map(|handle| {
+                     handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                  })
+                  .collect::<Vec<_>>()
+            })
+         };
          found.sort_unstable_by_key(|slot| (slot.ptr, slot.slot));
          Cow::Owned(found)
       })

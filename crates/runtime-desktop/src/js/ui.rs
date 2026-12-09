@@ -72,6 +72,7 @@ use crate::{
    double_click,
    emoji,
    forward,
+   media_loop::LoopTarget,
    holds::{
       self,
       Hold,
@@ -2574,6 +2575,14 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
+   let loop_owner = plugin.to_owned();
+   ui.set(
+      "loopMedia",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
+         loop_media(&ctx, &loop_owner, &name)
+      })?,
+   )?;
+
    let panel_owner = plugin.to_owned();
    ui.set(
       "addUserPanel",
@@ -3091,6 +3100,21 @@ fn disable_call_idle<'js>(
       )
    })?;
    hold_handle(ctx, plugin, Hold::CallIdleOff(timer))
+}
+
+/// `phoenix.ui.loopMedia`, until the returned remover runs.
+fn loop_media<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   name: &str,
+) -> rquickjs::Result<Function<'js>> {
+   let target = name.parse::<LoopTarget>().map_err(|()| {
+      Exception::throw_type(
+         ctx,
+         &format!("unknown loop target {name:?}, expected \"video\" or \"voiceMessages\""),
+      )
+   })?;
+   hold_handle(ctx, plugin, Hold::MediaLoop(target))
 }
 
 pub fn on_send<'js>(
