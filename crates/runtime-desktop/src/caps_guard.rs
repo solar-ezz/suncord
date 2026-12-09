@@ -10,7 +10,6 @@
 //! probe that manages to replace the file is trimmed again within a tick.
 
 use std::{
-   ffi::OsStr,
    fs,
    path::{
       Path,
@@ -155,6 +154,8 @@ fn caps_path(home: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+   use std::ffi::OsStr;
+
    use super::*;
 
    fn caps() -> Value {

@@ -61,6 +61,19 @@ type UnknownReleaseFn = unsafe extern "system" fn(this: *mut c_void) -> u32;
 
 type BackendSupportsVendorFn = unsafe extern "C" fn(u8, u32) -> bool;
 type SetProcessGpuPrioFn = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+/// `CreateProcessW`, ten arguments on Win64.
+type CreateProcessWFn = unsafe extern "system" fn(
+   app: *const u16,
+   command: *mut u16,
+   process_attributes: *mut c_void,
+   thread_attributes: *mut c_void,
+   inherit_handles: i32,
+   creation_flags: u32,
+   environment: *mut c_void,
+   current_directory: *const u16,
+   startup_info: *mut c_void,
+   process_information: *mut c_void,
+) -> i32;
 
 #[repr(C)]
 struct Guid {
@@ -109,8 +122,15 @@ struct Policy {
 static POLICY: OnceLock<Policy> = OnceLock::new();
 static ORIG_ENCODE_VENDOR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static ORIG_SET_PRIO: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static ORIG_CREATE_PROCESS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static LOGGED_ENCODE_SUPPRESS: OnceLock<()> = OnceLock::new();
 static LOGGED_PRIO_CLAMP: OnceLock<()> = OnceLock::new();
+static LOGGED_PROBE_BLOCK: OnceLock<()> = OnceLock::new();
+
+/// The helper that probes encoders in its own process; its answer brings the
+/// AMD hardware encoders back after this process already read the CPU-only
+/// cache.
+const PROBE_EXE: &str = "video-codec-probe";
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -118,6 +138,7 @@ unsafe extern "system" {
    fn LoadLibraryW(name: *const u16) -> *mut c_void;
    fn FreeLibrary(module: *mut c_void) -> i32;
    fn GetProcAddress(module: *mut c_void, name: *const i8) -> *mut c_void;
+   fn SetLastError(code: u32);
    #[cfg(test)]
    fn GetCurrentProcess() -> *mut c_void;
 }
@@ -348,7 +369,110 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    if pol.force_sw_video && crate::X86_CODE {
       install_encode_vendor_guard(image, ix);
    }
+   if pol.force_sw_video {
+      install_probe_guard();
+   }
    let _ = (pol.hags_enabled, pol.adapters.len());
+}
+
+/// Refuses the probe helper's process, so the engine keeps the CPU-only
+/// encoder answer it read from the trimmed cache instead of the helper's
+/// hardware one.
+fn install_probe_guard() {
+   let kernel = wide_z("kernel32.dll");
+   // SAFETY: NUL-terminated UTF-16 module name, and kernel32 is always mapped.
+   let module = unsafe { GetModuleHandleW(kernel.as_ptr()) };
+   let Some(module) = NonNull::new(module) else {
+      log::warn!("gpu guard: kernel32.dll not mapped");
+      return;
+   };
+   // SAFETY: `module` is kernel32 and the name is NUL-terminated.
+   let proc = unsafe { GetProcAddress(module.as_ptr(), c"CreateProcessW".as_ptr()) };
+   let Some(addr) = NonNull::new(proc) else {
+      log::warn!("gpu guard: CreateProcessW export not found");
+      return;
+   };
+   let detour = NonNull::new(detour_create_process as *mut c_void)
+      .expect("probe guard detour pointer is non-null");
+   // SAFETY: `addr` is kernel32's `CreateProcessW`, whose win64 ABI matches
+   // `CreateProcessWFn`, and `ORIG_CREATE_PROCESS` gets the trampoline before
+   // any child process is spawned.
+   match unsafe { Inline::attach_into(addr, detour, &ORIG_CREATE_PROCESS) } {
+      Ok(_) => log::info!(
+         "gpu guard: refusing {PROBE_EXE}.exe at {:#x}",
+         addr.addr().get()
+      ),
+      Err(err) => log::warn!("gpu guard: CreateProcessW hook failed: {err}"),
+   }
+}
+
+unsafe extern "system" fn detour_create_process(
+   app: *const u16,
+   command: *mut u16,
+   process_attributes: *mut c_void,
+   thread_attributes: *mut c_void,
+   inherit_handles: i32,
+   creation_flags: u32,
+   environment: *mut c_void,
+   current_directory: *const u16,
+   startup_info: *mut c_void,
+   process_information: *mut c_void,
+) -> i32 {
+   if names_probe(app) || names_probe(command) {
+      LOGGED_PROBE_BLOCK.get_or_init(|| {
+         log::info!(
+            "gpu guard: refusing {PROBE_EXE}.exe so the CPU encoders stay in use"
+         );
+      });
+      // SAFETY: plain kernel32 call.
+      unsafe { SetLastError(5) };
+      return 0;
+   }
+   let orig_ptr = ORIG_CREATE_PROCESS.load(Ordering::Acquire);
+   // SAFETY: `ORIG_CREATE_PROCESS` is populated by `Inline::attach_into` before
+   // any caller reaches this detour, and points to `CreateProcessW`.
+   let orig: CreateProcessWFn = unsafe { std::mem::transmute(orig_ptr) };
+   // SAFETY: forwarded from the caller unchanged.
+   unsafe {
+      orig(
+         app,
+         command,
+         process_attributes,
+         thread_attributes,
+         inherit_handles,
+         creation_flags,
+         environment,
+         current_directory,
+         startup_info,
+         process_information,
+      )
+   }
+}
+
+/// Whether a NUL-terminated UTF-16 path or command line names the probe.
+fn names_probe(ptr: *const u16) -> bool {
+   if ptr.is_null() {
+      return false;
+   }
+   let mut len = 0_usize;
+   // SAFETY: Windows hands this detour a NUL-terminated wide string; the loop
+   // stops at the terminator or after 32768 units.
+   while len < 32_768 && unsafe { *ptr.add(len) } != 0 {
+      len += 1;
+   }
+   // SAFETY: the units read above are live for `len`.
+   let text = unsafe { std::slice::from_raw_parts(ptr, len) };
+   const NEEDLE: &[u8] = PROBE_EXE.as_bytes();
+   text.windows(NEEDLE.len()).any(|window| {
+      window.iter().zip(NEEDLE).all(|(&unit, &byte)| {
+         let unit = if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+            unit + 32
+         } else {
+            unit
+         };
+         unit == u16::from(byte)
+      })
+   })
 }
 
 fn install_priority_clamp() {
