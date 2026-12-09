@@ -4,11 +4,14 @@
 //! `video-codec-probe.exe` writes `cache/hw-caps-v1.json` from its own process
 //! a few seconds into a start, and Discord's media engine builds its pinned
 //! decoder and encoder lists from that file, so a patch in Discord's code
-//! never reaches it. The file is rewritten here from `prepare` onwards: a fast
-//! sweep over the first minute beats the probe's write, and a slow one keeps
-//! the file trimmed when the probe rewrites it later.
+//! never reaches it. The file is trimmed here from `prepare` onwards and then
+//! held read-only, so the probe's later write fails and the engine reads the
+//! trimmed answer. The read-only bit is lifted only to write a new trim, so a
+//! probe that manages to replace the file is trimmed again within a tick.
 
 use std::{
+   ffi::OsStr,
+   fs,
    path::{
       Path,
       PathBuf,
@@ -48,7 +51,7 @@ pub fn start(home: &Path) {
             if let Some(dropped) = trim(&home, decode, encode)
                && !logged
             {
-               log::info!("caps guard: dropped {dropped} hardware video entries");
+               log::info!("caps guard: trimmed and locked the video caps ({dropped} entries)");
                logged = true;
             }
             thread::sleep(if started.elapsed() < FAST_FOR {
@@ -63,22 +66,30 @@ pub fn start(home: &Path) {
    }
 }
 
-/// Trims the cached capabilities once, returning how many entries were dropped
-/// when the file changed.
+/// Trims and locks the cached capabilities once, returning how many entries
+/// were dropped when the file changed.
 fn trim(home: &Path, decode: bool, encode: bool) -> Option<usize> {
    let path = caps_path(home);
-   let text = std::fs::read_to_string(&path).ok()?;
+   let text = fs::read_to_string(&path).ok()?;
    let mut caps = serde_json::from_str::<Value>(&text).ok()?;
    let dropped = trim_values(&mut caps, decode, encode);
-   if dropped == 0 {
+   let locked = fs::metadata(&path).is_ok_and(|meta| meta.permissions().readonly());
+   if dropped == 0 && locked {
       return None;
    }
-   let temporary = path.with_extension("json.sunbird");
-   std::fs::write(&temporary, serde_json::to_string(&caps).ok()?).ok()?;
-   if std::fs::rename(&temporary, &path).is_err() {
-      let _ = std::fs::remove_file(&temporary);
-      return None;
+   if dropped > 0 {
+      unlock(&path);
+      let temporary = path.with_extension("json.sunbird");
+      let written = serde_json::to_string(&caps)
+         .ok()
+         .and_then(|out| fs::write(&temporary, out).ok())
+         .is_some();
+      if !written || fs::rename(&temporary, &path).is_err() {
+         let _ = fs::remove_file(&temporary);
+         return None;
+      }
    }
+   lock(&path);
    Some(dropped)
 }
 
@@ -115,6 +126,26 @@ fn trim_values(caps: &mut Value, decode: bool, encode: bool) -> usize {
    dropped
 }
 
+/// Clears the read-only bit so the probe can replace the file next start.
+fn unlock(path: &Path) {
+   if let Ok(meta) = fs::metadata(path) {
+      let mut permissions = meta.permissions();
+      permissions.set_readonly(false);
+      let _ = fs::set_permissions(path, permissions);
+   }
+}
+
+/// Holds the file against the probe's write.
+fn lock(path: &Path) {
+   if let Ok(meta) = fs::metadata(path) {
+      let mut permissions = meta.permissions();
+      permissions.set_readonly(true);
+      if let Err(err) = fs::set_permissions(path, permissions) {
+         log::warn!("caps guard: {err}");
+      }
+   }
+}
+
 fn caps_path(home: &Path) -> PathBuf {
    home.parent()
       .unwrap_or(home)
@@ -137,8 +168,14 @@ mod tests {
    fn drops_h265_decoders_and_hardware_encoders() {
       let mut value = caps();
       assert_eq!(trim_values(&mut value, true, true), 2);
-      assert_eq!(value["decoders"][0]["value"]["decoders"][0]["codecs"], serde_json::json!(["H264"]));
-      assert_eq!(value["encoders"]["found"], serde_json::json!([["wmf-cpu", "H264"]]));
+      assert_eq!(
+         value["decoders"][0]["value"]["decoders"][0]["codecs"],
+         serde_json::json!(["H264"])
+      );
+      assert_eq!(
+         value["encoders"]["found"],
+         serde_json::json!([["wmf-cpu", "H264"]])
+      );
    }
 
    #[test]
@@ -153,5 +190,18 @@ mod tests {
       let mut value = caps();
       assert_eq!(trim_values(&mut value, true, false), 1);
       assert_eq!(value["encoders"]["found"].as_array().unwrap().len(), 2);
+   }
+
+   #[test]
+   fn locks_and_unlocks_the_file() {
+      let dir = std::env::temp_dir().join(format!("caps-guard-{}", std::process::id()));
+      let _ = fs::create_dir_all(&dir);
+      let path = dir.join(OsStr::new("hw-caps-v1.json"));
+      fs::write(&path, b"{}").unwrap();
+      lock(&path);
+      assert!(fs::metadata(&path).unwrap().permissions().readonly());
+      unlock(&path);
+      assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+      let _ = fs::remove_file(&path);
    }
 }
