@@ -10,6 +10,8 @@ mod backdrop;
 mod badges;
 mod cache;
 mod call_buttons;
+#[cfg(windows)]
+mod caps_guard;
 mod call_idle;
 mod channel_gate;
 mod channels;
@@ -390,7 +392,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    located::prefetch(&ix);
    #[cfg(windows)]
-   video_decode::suppress_cached_h265(home);
+   caps_guard::start(home);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
    match config::read(home) {

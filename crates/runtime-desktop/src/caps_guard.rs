@@ -1,0 +1,157 @@
+//! Keeps the video capabilities Discord caches on disk in the shape this GPU
+//! can actually use.
+//!
+//! `video-codec-probe.exe` writes `cache/hw-caps-v1.json` from its own process
+//! a few seconds into a start, and Discord's media engine builds its pinned
+//! decoder and encoder lists from that file, so a patch in Discord's code
+//! never reaches it. The file is rewritten here from `prepare` onwards: a fast
+//! sweep over the first minute beats the probe's write, and a slow one keeps
+//! the file trimmed when the probe rewrites it later.
+
+use std::{
+   path::{
+      Path,
+      PathBuf,
+   },
+   thread,
+   time::{
+      Duration,
+      Instant,
+   },
+};
+
+use serde_json::Value;
+
+/// Interval while the launch's probe is still to come.
+const FAST: Duration = Duration::from_millis(200);
+/// How long the fast sweep runs.
+const FAST_FOR: Duration = Duration::from_secs(60);
+/// Interval once the probe has written its answer.
+const SLOW: Duration = Duration::from_secs(2);
+/// Encoder backend that runs on the CPU.
+const SOFTWARE_ENCODER: &str = "wmf-cpu";
+
+/// Starts the trim loop. `home` is Sunbird's, beside Phoenix's `cache`.
+pub fn start(home: &Path) {
+   let decode = !crate::video_decode::allow_hw_h265();
+   let encode = crate::gpu_guard::force_software_video();
+   if !decode && !encode {
+      return;
+   }
+   let home = home.to_owned();
+   let spawned = thread::Builder::new()
+      .name("caps-guard".to_owned())
+      .spawn(move || {
+         let started = Instant::now();
+         let mut logged = false;
+         loop {
+            if let Some(dropped) = trim(&home, decode, encode)
+               && !logged
+            {
+               log::info!("caps guard: dropped {dropped} hardware video entries");
+               logged = true;
+            }
+            thread::sleep(if started.elapsed() < FAST_FOR {
+               FAST
+            } else {
+               SLOW
+            });
+         }
+      });
+   if let Err(err) = spawned {
+      log::error!("caps guard: {err}");
+   }
+}
+
+/// Trims the cached capabilities once, returning how many entries were dropped
+/// when the file changed.
+fn trim(home: &Path, decode: bool, encode: bool) -> Option<usize> {
+   let path = caps_path(home);
+   let text = std::fs::read_to_string(&path).ok()?;
+   let mut caps = serde_json::from_str::<Value>(&text).ok()?;
+   let dropped = trim_values(&mut caps, decode, encode);
+   if dropped == 0 {
+      return None;
+   }
+   let temporary = path.with_extension("json.sunbird");
+   std::fs::write(&temporary, serde_json::to_string(&caps).ok()?).ok()?;
+   if std::fs::rename(&temporary, &path).is_err() {
+      let _ = std::fs::remove_file(&temporary);
+      return None;
+   }
+   Some(dropped)
+}
+
+/// Drops the H.265 decoders and, when asked, the hardware encoders from `caps`.
+fn trim_values(caps: &mut Value, decode: bool, encode: bool) -> usize {
+   let mut dropped = 0_usize;
+   if decode
+      && let Some(decoders) = caps.pointer_mut("/decoders").and_then(Value::as_array_mut)
+   {
+      for entry in decoders {
+         let Some(inner) = entry
+            .pointer_mut("/value/decoders")
+            .and_then(Value::as_array_mut)
+         else {
+            continue;
+         };
+         for decoder in inner {
+            let Some(codecs) = decoder.pointer_mut("/codecs").and_then(Value::as_array_mut) else {
+               continue;
+            };
+            let before = codecs.len();
+            codecs.retain(|codec| codec.as_str() != Some("H265"));
+            dropped += before - codecs.len();
+         }
+      }
+   }
+   if encode
+      && let Some(found) = caps.pointer_mut("/encoders/found").and_then(Value::as_array_mut)
+   {
+      let before = found.len();
+      found.retain(|entry| entry.get(0).and_then(Value::as_str) == Some(SOFTWARE_ENCODER));
+      dropped += before - found.len();
+   }
+   dropped
+}
+
+fn caps_path(home: &Path) -> PathBuf {
+   home.parent()
+      .unwrap_or(home)
+      .join("cache")
+      .join("hw-caps-v1.json")
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn caps() -> Value {
+      serde_json::json!({
+         "decoders": [{ "value": { "decoders": [{ "codecs": ["H265", "H264"] }] } }],
+         "encoders": { "found": [["amd-dx11", "H264"], ["wmf-cpu", "H264"]] }
+      })
+   }
+
+   #[test]
+   fn drops_h265_decoders_and_hardware_encoders() {
+      let mut value = caps();
+      assert_eq!(trim_values(&mut value, true, true), 2);
+      assert_eq!(value["decoders"][0]["value"]["decoders"][0]["codecs"], serde_json::json!(["H264"]));
+      assert_eq!(value["encoders"]["found"], serde_json::json!([["wmf-cpu", "H264"]]));
+   }
+
+   #[test]
+   fn leaves_a_trimmed_file_alone() {
+      let mut value = caps();
+      trim_values(&mut value, true, true);
+      assert_eq!(trim_values(&mut value, true, true), 0);
+   }
+
+   #[test]
+   fn decode_only_keeps_encoders() {
+      let mut value = caps();
+      assert_eq!(trim_values(&mut value, true, false), 1);
+      assert_eq!(value["encoders"]["found"].as_array().unwrap().len(), 2);
+   }
+}

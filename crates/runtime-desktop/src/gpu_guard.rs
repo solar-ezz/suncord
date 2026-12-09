@@ -331,6 +331,13 @@ fn policy() -> &'static Policy {
    })
 }
 
+/// Whether hardware video codecs should fall back to the CPU on this adapter
+/// configuration, which the caps guard uses to drop the hardware encoders.
+#[must_use]
+pub fn force_software_video() -> bool {
+   policy().force_sw_video
+}
+
 /// Installs the GPU priority clamp and AMD Polaris hardware-encoder guard
 /// before Discord's media engine initializes.
 pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
