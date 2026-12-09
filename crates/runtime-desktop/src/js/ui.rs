@@ -59,6 +59,7 @@ use rquickjs::{
 use crate::{
    accessories::{
       self,
+      AccessoryAction,
       RenderedAccessory,
       Side,
    },
@@ -116,6 +117,14 @@ pub struct DesktopAccessory<'js> {
    pub render:   Function<'js>,
 }
 
+/// Clickable inline action callback returned by `addMessageAccessory`.
+pub struct AccessoryActionEntry<'js> {
+   pub message_id:   u64,
+   pub accessory_id: u64,
+   pub plugin:       String,
+   pub on_press:     Function<'js>,
+}
+
 /// A `phoenix.ui.addMemberDecoration` or `addMessageHeaderDecoration`
 /// callback.
 #[derive(Clone)]
@@ -126,6 +135,16 @@ pub struct DesktopMember<'js> {
    pub render:   Function<'js>,
    /// Where a channel decoration draws in its row.
    pub side:     Side,
+}
+
+/// A `phoenix.ui.addMessageHoverButton` registration.
+#[derive(Clone)]
+pub struct DesktopHoverButton<'js> {
+   pub id:              u64,
+   pub plugin:          String,
+   pub visible:         Option<Function<'js>>,
+   pub on_press:        Function<'js>,
+   pub on_context_menu: Option<Function<'js>>,
 }
 
 #[derive(Clone)]
@@ -187,11 +206,36 @@ fn web_image(ctx: &Ctx<'_>, plugin: &str, uri: &str) -> bool {
    web && phoenix_runtime::js::image_allowed(ctx, plugin, uri)
 }
 
+static NEXT_ACC_ACTION: AtomicU64 = AtomicU64::new(1);
+
+/// Drops accessory action callbacks whose cache entries were cleared or evicted.
+fn prune_accessory_actions(registry: &Desktop<'_>) {
+   let (epoch, overflowed, removed) = accessories::take_stale_action_state();
+   let epoch_changed = registry.action_clear_epoch.get() != epoch;
+   if epoch_changed {
+      registry.action_clear_epoch.set(epoch);
+   }
+   let check_all = epoch_changed || overflowed;
+   if check_all || !removed.is_empty() {
+      let mut map = registry.accessory_actions.borrow_mut();
+      accessories::prune_cached_actions(&mut map, &removed, check_all, |entry| entry.message_id);
+   }
+}
+
 fn parse_rendered(
    value: &Value<'_>,
    priority: i32,
    may_load: MayLoad<'_>,
 ) -> Option<RenderedAccessory> {
+   parse_rendered_staged(value, priority, may_load, None).map(|(rendered, _)| rendered)
+}
+
+fn parse_rendered_staged<'js>(
+   value: &Value<'js>,
+   priority: i32,
+   may_load: MayLoad<'_>,
+   action_ctx: Option<(u64, u64, &str)>,
+) -> Option<(RenderedAccessory, Vec<(u64, AccessoryActionEntry<'js>)>)> {
    if value.is_null() || value.is_undefined() || value.as_bool() == Some(false) {
       return None;
    }
@@ -200,15 +244,21 @@ fn parse_rendered(
       if text.is_empty() {
          return None;
       }
-      return Some(RenderedAccessory {
-         priority,
-         text,
-         color: None,
-         tint: None,
-         icons: Vec::new(),
-         side: Side::Start,
-         header: false,
-      });
+      return Some((
+         RenderedAccessory {
+            priority,
+            text,
+            color: None,
+            tint: None,
+            icons: Vec::new(),
+            actions: Vec::new(),
+            replace_text: None,
+            pending: false,
+            side: Side::Start,
+            header: false,
+         },
+         Vec::new(),
+      ));
    }
    if let Some(obj) = value.as_object() {
       let text = obj
@@ -226,21 +276,119 @@ fn parse_rendered(
          .ok()
          .flatten()
          .map(to_argb);
+      let replace_text = obj
+         .get::<_, Option<String>>("replaceText")
+         .ok()
+         .flatten()
+         .filter(|s| !s.is_empty());
+      let pending = obj
+         .get::<_, Option<bool>>("pending")
+         .ok()
+         .flatten()
+         .unwrap_or(false);
       let icons = parse_icons(obj, may_load);
-      if text.is_empty() && tint.is_none() && icons.is_empty() {
+      let (actions, staged_actions) = action_ctx
+         .map(|(message_id, accessory_id, plugin)| {
+            parse_accessory_actions_staged(obj, message_id, accessory_id, plugin)
+         })
+         .unwrap_or_default();
+      if text.is_empty()
+         && tint.is_none()
+         && icons.is_empty()
+         && actions.is_empty()
+         && replace_text.is_none()
+         && !pending
+      {
          return None;
       }
-      return Some(RenderedAccessory {
-         priority,
-         text,
-         color,
-         tint,
-         icons,
-         side: Side::Start,
-         header: false,
-      });
+      return Some((
+         RenderedAccessory {
+            priority,
+            text,
+            color,
+            tint,
+            icons,
+            actions,
+            replace_text,
+            pending,
+            side: Side::Start,
+            header: false,
+         },
+         staged_actions,
+      ));
    }
    None
+}
+
+/// Parses optional clickable inline `actions: [{ label, color?, onPress }]` on
+/// a message accessory result and stages each callback until the render commits.
+fn parse_accessory_actions_staged<'js>(
+   obj: &Object<'js>,
+   message_id: u64,
+   accessory_id: u64,
+   plugin: &str,
+) -> (Vec<AccessoryAction>, Vec<(u64, AccessoryActionEntry<'js>)>) {
+   const MAX_INSPECT: usize = 32;
+   const MAX_ACTIONS: usize = 6;
+   let Ok(Some(list)) = obj.get::<_, Option<Array<'js>>>("actions") else {
+      return (Vec::new(), Vec::new());
+   };
+   let mut actions = Vec::new();
+   let mut staged = Vec::new();
+   for item in list.iter::<Value<'js>>().take(MAX_INSPECT) {
+      if actions.len() >= MAX_ACTIONS {
+         break;
+      }
+      let Ok(val) = item else {
+         continue;
+      };
+      let Some(entry) = val.into_object() else {
+         continue;
+      };
+      let Ok(label) = entry.get::<_, String>("label") else {
+         continue;
+      };
+      if label.is_empty() {
+         continue;
+      }
+      let Ok(on_press) = entry.get::<_, Function<'js>>("onPress") else {
+         continue;
+      };
+      let color = entry
+         .get::<_, Option<f64>>("color")
+         .ok()
+         .flatten()
+         .map(to_argb);
+      let id = NEXT_ACC_ACTION.fetch_add(1, Ordering::Relaxed);
+      actions.push(AccessoryAction { id, label, color });
+      staged.push((
+         id,
+         AccessoryActionEntry {
+            message_id,
+            accessory_id,
+            plugin: plugin.to_owned(),
+            on_press,
+         },
+      ));
+   }
+   (actions, staged)
+}
+
+/// Invokes the `onPress` callback of a clickable inline accessory action.
+pub fn press_accessory_action(engine: &Engine, action_id: u64) {
+   engine.with(|ctx| {
+      let Some((plugin, on_press)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         prune_accessory_actions(&registry);
+         let map = registry.accessory_actions.borrow();
+         let entry = map.get(&action_id)?;
+         Some((entry.plugin.clone(), entry.on_press.clone()))
+      }) else {
+         return;
+      };
+      if let Err(err) = on_press.call::<_, Value<'_>>(()).catch(&ctx) {
+         log::error!("[{plugin}] addMessageAccessory action onPress: {err}");
+      }
+   });
 }
 
 /// `icons: [{ svg | frames, frameMs, color, uri }]`, registered for drawing,
@@ -310,58 +458,141 @@ fn parse_icons(obj: &Object<'_>, may_load: MayLoad<'_>) -> Vec<crate::gpui::Icon
       .collect()
 }
 
-fn evaluate_accessories_in_ctx<'js>(
-   ctx: &Ctx<'js>,
-   message_id: u64,
-   revision: u64,
-) -> Vec<RenderedAccessory> {
-   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return Vec::new();
-   };
-   let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
-   drop(registry);
-   if snapshot.is_empty() {
-      return Vec::new();
-   }
-
+fn make_accessory_arg<'js>(ctx: &Ctx<'js>, message_id: u64) -> Option<Object<'js>> {
    let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return Vec::new();
-   };
+   let arg = Object::new(ctx.clone()).ok()?;
    let _ = arg.set("messageId", id_str.as_str());
    let _ = arg.set("channelId", Value::new_null(ctx.clone()));
    let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
    if let Ok(reply) = Function::new(ctx.clone(), String::new) {
       let _ = arg.set("reply", reply);
    }
+   Some(arg)
+}
 
-   let mut out = Vec::new();
+fn attach_accessory_promise<'js>(
+   ctx: &Ctx<'js>,
+   promise: &Object<'js>,
+   mid: u64,
+   acc_id: u64,
+   prio: i32,
+   plugin: String,
+   revision: u64,
+) {
+   let Ok(then) = promise.get::<_, Function<'_>>("then") else {
+      return;
+   };
+   let settled = std::cell::Cell::new(false);
+   let Ok(on_resolve) =
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, resolved: Value<'js>| {
+         if settled.replace(true) || !accessories::is_current(mid, revision) {
+            return;
+         }
+         let live = ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+            prune_accessory_actions(&registry);
+            registry
+               .accessories
+               .borrow()
+               .iter()
+               .any(|entry| entry.id == acc_id)
+         });
+         if !live {
+            return;
+         }
+         let Some((item, staged_item)) =
+            parse_rendered_staged(&resolved, prio, NO_IMAGES, Some((mid, acc_id, &plugin)))
+         else {
+            return;
+         };
+         // Re-check liveness after JS property getters ran during parsing.
+         let still_live = accessories::is_current(mid, revision)
+            && ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+               registry
+                  .accessories
+                  .borrow()
+                  .iter()
+                  .any(|entry| entry.id == acc_id)
+            });
+         if !still_live {
+            return;
+         }
+         let mut staged_sync = Vec::new();
+         let mut sync_acc_ids = Vec::new();
+         let outcome = accessories::add_resolved(mid, item, revision, || {
+            let (sync_items, sync_staged, ids) = evaluate_sync_only_staged(&ctx, mid, acc_id);
+            staged_sync = sync_staged;
+            sync_acc_ids = ids;
+            sync_items
+         });
+         if outcome.committed
+            && let Some(registry) = ctx.userdata::<Desktop<'js>>()
+         {
+            let mut map = registry.accessory_actions.borrow_mut();
+            map.retain(|_, entry| !(entry.message_id == mid && entry.accessory_id == acc_id));
+            map.extend(staged_item);
+            if outcome.used_sync {
+               map.retain(|_, entry| {
+                  !(entry.message_id == mid && sync_acc_ids.contains(&entry.accessory_id))
+               });
+               map.extend(staged_sync);
+            }
+         }
+      })
+   else {
+      return;
+   };
+   let _ = then.call::<_, Value<'_>>((This(promise.clone()), on_resolve));
+}
+
+fn evaluate_accessories_committed<'js>(
+   ctx: &Ctx<'js>,
+   message_id: u64,
+   revision: u64,
+   commit: impl FnOnce(Vec<RenderedAccessory>) -> bool,
+) {
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      let _ = commit(Vec::new());
+      return;
+   };
+   prune_accessory_actions(&registry);
+   let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
+   drop(registry);
+   if snapshot.is_empty() {
+      if commit(Vec::new())
+         && let Some(registry) = ctx.userdata::<Desktop<'js>>()
+      {
+         registry
+            .accessory_actions
+            .borrow_mut()
+            .retain(|_, entry| entry.message_id != message_id);
+      }
+      return;
+   }
+
+   let Some(arg) = make_accessory_arg(ctx, message_id) else {
+      let _ = commit(Vec::new());
+      return;
+   };
+
+   let mut out_with_id = Vec::new();
+   let mut staged = Vec::new();
+   let mut pending_promises: Vec<(Object<'js>, u64, i32, String)> = Vec::new();
    for acc in snapshot {
       match acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx) {
          Ok(val) if val.is_promise() => {
-            if let Some(promise) = val.as_object()
-               && let Ok(then) = promise.get::<_, Function<'_>>("then")
-            {
-               let mid = message_id;
-               let prio = acc.priority;
-               if let Ok(on_resolve) =
-                  Function::new(ctx.clone(), move |ctx: Ctx<'js>, resolved: Value<'js>| {
-                     if accessories::is_current(mid, revision)
-                        && let Some(item) = parse_rendered(&resolved, prio, NO_IMAGES)
-                     {
-                        accessories::add_resolved(mid, item, revision, || {
-                           evaluate_sync_only(&ctx, mid)
-                        });
-                     }
-                  })
-               {
-                  let _ = then.call::<_, Value<'_>>((This(promise.clone()), on_resolve));
-               }
+            if let Some(promise) = val.as_object() {
+               pending_promises.push((promise.clone(), acc.id, acc.priority, acc.plugin.clone()));
             }
          },
          Ok(val) => {
-            if let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES) {
-               out.push(rendered);
+            if let Some((rendered, item_staged)) = parse_rendered_staged(
+               &val,
+               acc.priority,
+               NO_IMAGES,
+               Some((message_id, acc.id, &acc.plugin)),
+            ) {
+               out_with_id.push((acc.id, rendered));
+               staged.extend(item_staged);
             }
          },
          Err(err) => {
@@ -369,44 +600,107 @@ fn evaluate_accessories_in_ctx<'js>(
          },
       }
    }
-   out
+
+   let live_ids: Vec<u64> = ctx.userdata::<Desktop<'js>>().map_or_else(Vec::new, |registry| {
+      registry
+         .accessories
+         .borrow()
+         .iter()
+         .map(|entry| entry.id)
+         .collect()
+   });
+   let out: Vec<RenderedAccessory> = out_with_id
+      .into_iter()
+      .filter(|(acc_id, _)| live_ids.contains(acc_id))
+      .map(|(_, item)| item)
+      .collect();
+   staged.retain(|(_, entry)| live_ids.contains(&entry.accessory_id));
+
+   if commit(out) {
+      if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+         let mut map = registry.accessory_actions.borrow_mut();
+         map.retain(|_, entry| entry.message_id != message_id);
+         map.extend(staged);
+      }
+      for (promise, acc_id, prio, plugin) in pending_promises {
+         if live_ids.contains(&acc_id) {
+            attach_accessory_promise(ctx, &promise, message_id, acc_id, prio, plugin, revision);
+         }
+      }
+   }
 }
 
-fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAccessory> {
-   let mut out = Vec::new();
+fn evaluate_sync_only_staged<'js>(
+   ctx: &Ctx<'js>,
+   message_id: u64,
+   skip_accessory_id: u64,
+) -> (
+   Vec<RenderedAccessory>,
+   Vec<(u64, AccessoryActionEntry<'js>)>,
+   Vec<u64>,
+) {
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
-      return out;
+      return (Vec::new(), Vec::new(), Vec::new());
    };
+   prune_accessory_actions(&registry);
    let snapshot: Vec<DesktopAccessory<'js>> = registry.accessories.borrow().clone();
    drop(registry);
 
-   let id_str = message_id.to_string();
-   let Ok(arg) = Object::new(ctx.clone()) else {
-      return out;
+   let Some(arg) = make_accessory_arg(ctx, message_id) else {
+      return (Vec::new(), Vec::new(), Vec::new());
    };
-   let _ = arg.set("messageId", id_str.as_str());
-   let _ = arg.set("channelId", Value::new_null(ctx.clone()));
-   let _ = arg.set("currentUserId", Value::new_null(ctx.clone()));
 
+   let mut out_with_id: Vec<(u64, RenderedAccessory)> = Vec::new();
+   let mut staged = Vec::new();
+   let mut evaluated_ids = Vec::new();
    for acc in snapshot {
+      if acc.id == skip_accessory_id {
+         continue;
+      }
       if let Ok(val) = acc.render.call::<_, Value<'_>>((arg.clone(),)).catch(ctx)
          && !val.is_promise()
-         && let Some(rendered) = parse_rendered(&val, acc.priority, NO_IMAGES)
-         && !out.contains(&rendered)
       {
-         out.push(rendered);
+         evaluated_ids.push(acc.id);
+         if let Some((rendered, item_staged)) = parse_rendered_staged(
+            &val,
+            acc.priority,
+            NO_IMAGES,
+            Some((message_id, acc.id, &acc.plugin)),
+         ) && !out_with_id.iter().any(|(_, existing)| existing == &rendered)
+         {
+            out_with_id.push((acc.id, rendered));
+            staged.extend(item_staged);
+         }
       }
    }
-   out
+
+   let live_ids: Vec<u64> = ctx.userdata::<Desktop<'js>>().map_or_else(Vec::new, |registry| {
+      registry
+         .accessories
+         .borrow()
+         .iter()
+         .map(|entry| entry.id)
+         .collect()
+   });
+   let out = out_with_id
+      .into_iter()
+      .filter(|(acc_id, _)| live_ids.contains(acc_id))
+      .map(|(_, item)| item)
+      .collect();
+   staged.retain(|(_, entry)| live_ids.contains(&entry.accessory_id));
+   evaluated_ids.retain(|acc_id| live_ids.contains(acc_id));
+   (out, staged, evaluated_ids)
 }
 
-/// Evaluates every registered desktop `addMessageAccessory` for `message_id`.
-pub fn render_accessories(
+/// Evaluates every registered desktop `addMessageAccessory` for `message_id`
+/// and installs staged action callbacks only if `commit` accepts the render.
+pub fn render_accessories_committed(
    engine: &Engine,
    message_id: u64,
    revision: u64,
-) -> Vec<RenderedAccessory> {
-   engine.with(|ctx| evaluate_accessories_in_ctx(&ctx, message_id, revision))
+   commit: impl FnOnce(Vec<RenderedAccessory>) -> bool,
+) {
+   engine.with(|ctx| evaluate_accessories_committed(&ctx, message_id, revision, commit));
 }
 
 /// The plugin API name registering `place`'s decorations.
@@ -685,7 +979,13 @@ fn add_message_accessory<'js>(
       if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
          let mut list = registry.accessories.borrow_mut();
          list.retain(|entry| entry.id != id);
-         accessories::set_active_count(list.len());
+         let count = list.len();
+         drop(list);
+         registry
+            .accessory_actions
+            .borrow_mut()
+            .retain(|_, entry| entry.accessory_id != id);
+         accessories::set_active_count(count);
          accessories::clear_cache();
          accessories::redraw();
       }
@@ -695,8 +995,9 @@ fn add_message_accessory<'js>(
       Function::new(ctx.clone(), |ctx: Ctx<'js>, message_id: Opt<Option<String>>| {
          if let Some(mid) = message_id.0.flatten().and_then(|s| s.parse::<u64>().ok()) {
             if let Some(revision) = accessories::begin_render(mid) {
-               let items = evaluate_accessories_in_ctx(&ctx, mid, revision);
-               accessories::set_rendered(mid, items, revision);
+               evaluate_accessories_committed(&ctx, mid, revision, |items| {
+                  accessories::set_rendered(mid, items, revision)
+               });
             }
          } else {
             accessories::clear_cache();
@@ -785,12 +1086,6 @@ fn build_message_context<'js>(
    let arg = Object::new(ctx.clone())?;
    let id_str = message_id.to_string();
    arg.set("messageId", id_str.as_str())?;
-   if channel_id != 0 {
-      let ch_str = channel_id.to_string();
-      arg.set("channelId", ch_str.as_str())?;
-   } else {
-      arg.set("channelId", Value::new_null(ctx.clone()))?;
-   }
    let (msg_json, me_id) = if include_message {
       let memory = context_menu::menu_message(message_id)
          .or_else(|| crate::rows::json(message_id).map(|json| json.to_string()));
@@ -799,12 +1094,24 @@ fn build_message_context<'js>(
    } else {
       (None, None)
    };
+   let mut resolved_channel: Option<String> = (channel_id != 0).then(|| channel_id.to_string());
    if let Some(json) = msg_json
       && let Ok(parsed) = ctx.json_parse(json)
    {
+      if resolved_channel.is_none() {
+         resolved_channel = parsed
+            .as_object()
+            .and_then(|obj| obj.get::<_, Option<String>>("channel_id").ok().flatten())
+            .filter(|ch| !ch.is_empty());
+      }
       arg.set("message", parsed)?;
    } else {
       arg.set("message", Value::new_null(ctx.clone()))?;
+   }
+   if let Some(ch) = resolved_channel {
+      arg.set("channelId", ch.as_str())?;
+   } else {
+      arg.set("channelId", Value::new_null(ctx.clone()))?;
    }
    if let Some(me) = me_id {
       arg.set("currentUserId", me.as_str())?;
@@ -2136,6 +2443,186 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
    });
 }
 
+/// `phoenix.ui.addMessageHoverButton`: a floating button on hovered message
+/// rows with left-click `onPress` and optional right-click `onContextMenu`.
+fn add_message_hover_button<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Function<'js>> {
+   static NEXT_HOVER: AtomicU64 = AtomicU64::new(1);
+
+   let label = options.get::<_, String>("label")?;
+   let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
+   let tint = options.get::<_, Option<f64>>("tint")?.map(to_argb);
+   let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   let visible = options.get::<_, Option<Function<'js>>>("visible")?;
+   let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let on_context_menu = options.get::<_, Option<Function<'js>>>("onContextMenu")?;
+   if granted(ctx, plugin).is_none() {
+      return noop_handle(ctx);
+   }
+   if !accessories::supports_hover_buttons() {
+      log::warn!(
+         "[{plugin}] addMessageHoverButton: message hover hooks unavailable on this build"
+      );
+      return noop_handle(ctx);
+   }
+   let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
+      return noop_handle(ctx);
+   };
+   let id = NEXT_HOVER.fetch_add(1, Ordering::Relaxed);
+   let has_visible = visible.is_some();
+   registry.hover_buttons.borrow_mut().push(DesktopHoverButton {
+      id,
+      plugin: plugin.to_owned(),
+      visible,
+      on_press,
+      on_context_menu,
+   });
+   drop(registry);
+   let state = Rc::new(RefCell::new((label.clone(), icon, tint)));
+   accessories::set_hover_button(accessories::HoverButton {
+      id,
+      label,
+      icon,
+      tint,
+      priority,
+      has_visible,
+   });
+
+   let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+      if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+         registry
+            .hover_buttons
+            .borrow_mut()
+            .retain(|entry| entry.id != id);
+      }
+      accessories::remove_hover_buttons(&[id]);
+   })?;
+   remove.set(
+      "update",
+      Function::new(
+         ctx.clone(),
+         move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
+            // Read all patch properties first so a getter that removes the
+            // button cannot resurrect a dead registration.
+            let label = patch.get::<_, Option<String>>("label")?;
+            let icon = patch.get::<_, Option<String>>("icon")?;
+            let has_tint = patch.contains_key("tint")?;
+            let tint = if has_tint {
+               patch.get::<_, Option<f64>>("tint")?.map(to_argb)
+            } else {
+               None
+            };
+            let live = ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
+               registry
+                  .hover_buttons
+                  .borrow()
+                  .iter()
+                  .any(|entry| entry.id == id)
+            });
+            if !live {
+               return Ok(());
+            }
+            let mut st = state.borrow_mut();
+            if let Some(label) = label {
+               st.0 = label;
+            }
+            if let Some(icon) = icon {
+               st.1 = composer_icon(Some(icon));
+            }
+            if has_tint {
+               st.2 = tint;
+            }
+            accessories::set_hover_button(accessories::HoverButton {
+               id,
+               label: st.0.clone(),
+               icon: st.1,
+               tint: st.2,
+               priority,
+               has_visible,
+            });
+            Ok(())
+         },
+      )?,
+   )?;
+   Ok(remove)
+}
+
+/// Drops the message hover buttons `plugin` added.
+pub fn unload_hover_buttons(registry: &Desktop<'_>, plugin: &str) {
+   let mut gone = Vec::new();
+   registry.hover_buttons.borrow_mut().retain(|entry| {
+      let held = entry.plugin == plugin;
+      if held {
+         gone.push(entry.id);
+      }
+      !held
+   });
+   accessories::remove_hover_buttons(&gone);
+}
+
+fn build_hover_message_context<'js>(
+   ctx: &Ctx<'js>,
+   message_id: u64,
+) -> rquickjs::Result<Object<'js>> {
+   let arg = build_message_context(ctx, message_id, 0, true)?;
+   if arg.get::<_, Value<'js>>("message")?.is_null() {
+      arg.remove("message")?;
+   }
+   Ok(arg)
+}
+
+/// Evaluates a message hover button's `visible(ctx)` callback for `message_id`.
+pub fn check_hover_button_visible(engine: &Engine, button_id: u64, message_id: u64) -> bool {
+   engine.with(|ctx| {
+      let Some((plugin, visible)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let list = registry.hover_buttons.borrow();
+         let entry = list.iter().find(|e| e.id == button_id)?;
+         Some((entry.plugin.clone(), entry.visible.clone()?))
+      }) else {
+         return true;
+      };
+      let Ok(arg) = build_hover_message_context(&ctx, message_id) else {
+         return true;
+      };
+      match visible.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+         Ok(val) if val.is_promise() => true,
+         Ok(val) => val.as_bool().unwrap_or(true),
+         Err(err) => {
+            log::error!("[{plugin}] addMessageHoverButton visible: {err}");
+            false
+         },
+      }
+   })
+}
+
+/// Invokes a message hover button's `onPress` (or `onContextMenu` on right-click).
+pub fn press_hover_button(engine: &Engine, button_id: u64, message_id: u64, right: bool) {
+   engine.with(|ctx| {
+      let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
+         let list = registry.hover_buttons.borrow();
+         let entry = list.iter().find(|e| e.id == button_id)?;
+         let func = if right {
+            entry.on_context_menu.clone()?
+         } else {
+            entry.on_press.clone()
+         };
+         Some((entry.plugin.clone(), func))
+      }) else {
+         return;
+      };
+      let Ok(arg) = build_hover_message_context(&ctx, message_id) else {
+         return;
+      };
+      let which = if right { "onContextMenu" } else { "onPress" };
+      if let Err(err) = handler.call::<_, Value<'_>>((arg,)).catch(&ctx) {
+         log::error!("[{plugin}] addMessageHoverButton {which}: {err}");
+      }
+   });
+}
+
 /// `phoenix.ui.addServerListButton`: a button under Home in the server list.
 /// `update` changes its label until it is removed. Where the server list was
 /// not hooked, it returns a handle that does nothing.
@@ -2745,6 +3232,13 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
             &options,
             composer::buttons::Place::Account,
          )
+      })?,
+   )?;
+   let hover_owner = plugin.to_owned();
+   ui.set(
+      "addMessageHoverButton",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| {
+         add_message_hover_button(&ctx, &hover_owner, &options)
       })?,
    )?;
    for slot_fn in [

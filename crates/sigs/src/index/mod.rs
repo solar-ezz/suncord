@@ -30,6 +30,7 @@ use phoenix_hook::{
 
 pub use crate::index::op::{
    Isa,
+   MemWrite,
    Native,
    Op,
    Reg,

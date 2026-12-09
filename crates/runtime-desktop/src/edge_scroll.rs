@@ -49,6 +49,13 @@ struct Edges {
 }
 
 static EDGES: OnceLock<Edges> = OnceLock::new();
+static MOUSE_MOVE: OnceLock<MouseMove> = OnceLock::new();
+
+/// Decoded GPUI `MouseMove` listener layout, shared with message row hover
+/// tracking.
+pub fn mouse_move() -> Option<MouseMove> {
+   MOUSE_MOVE.get().copied()
+}
 
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
    let handle = crate::located::get("scroll::scroll_handle", || {
@@ -57,6 +64,9 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
    let moves = crate::located::get("scroll::mouse_move", || {
       phoenix_sigs::locate::scroll::mouse_move(ix)
    });
+   if let Ok(moves) = moves {
+      let _ = MOUSE_MOVE.set(moves);
+   }
    match (handle, moves) {
       (Ok(handle), Ok(moves)) => {
          if let Some(left) = moves.left {

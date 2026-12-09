@@ -172,7 +172,9 @@ impl Decorations {
       }
       if let Ok(mut map) = self.cache.write() {
          match id {
-            Some(id) => map.remove(id),
+            Some(id) => {
+               let _ = map.remove(id);
+            },
             None => map.clear(),
          }
       }

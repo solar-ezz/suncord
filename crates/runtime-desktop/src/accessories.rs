@@ -4,14 +4,19 @@
 //! bar, and a detour on the body builder recolors the body text for a tint.
 
 use std::{
+   collections::HashSet,
    ffi::c_void,
    ptr,
    sync::{
+      Condvar,
       LazyLock,
+      Mutex,
       OnceLock,
+      PoisonError,
       RwLock,
       atomic::{
          AtomicBool,
+         AtomicU64,
          AtomicUsize,
          Ordering,
       },
@@ -95,21 +100,36 @@ type RenderRowFn = unsafe extern "C" fn(
    #[cfg(not(windows))] f0: f32,
 ) -> *mut RawAnyElement;
 
+/// A clickable inline action link drawn beside a message accessory line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessoryAction {
+   pub id:    u64,
+   pub label: String,
+   pub color: Option<u32>,
+}
+
 /// One rendered plugin message accessory line for Desktop GPUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedAccessory {
-   pub priority: i32,
-   pub text:     String,
-   pub color:    Option<u32>,
-   pub tint:     Option<u32>,
+   pub priority:     i32,
+   pub text:         String,
+   pub color:        Option<u32>,
+   pub tint:         Option<u32>,
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
-   pub icons:    Vec<gpui::Icon>,
+   pub icons:        Vec<gpui::Icon>,
+   /// Clickable inline action links drawn beside `text`.
+   pub actions:      Vec<AccessoryAction>,
+   /// Optional render-time body text override (hovering the row for 150 ms
+   /// peeks the original Discord message without mutating the store).
+   pub replace_text: Option<String>,
+   /// Pulses the message body text opacity while async work is in flight.
+   pub pending:      bool,
    /// Where in a channel row it draws.
-   pub side:     Side,
+   pub side:         Side,
    /// From a `message-header` decorator: drawn after the author's name where
    /// the message has a header, under its content where it has none.
-   pub header:   bool,
+   pub header:       bool,
 }
 
 /// Where a channel decoration draws in its row.
@@ -134,6 +154,9 @@ impl RenderedAccessory {
          color: rendered.color(),
          tint: rendered.tint,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
+         actions: Vec::new(),
+         replace_text: None,
+         pending: false,
          side,
          header: false,
       }
@@ -232,9 +255,13 @@ pub fn redecorate(message_id: Option<u64>) {
       ensure_worker();
    }
    if let Ok(mut map) = CACHE.write() {
-      match message_id {
-         Some(id) => map.remove(id),
-         None => map.clear(),
+      if let Some(id) = message_id {
+         if let Some(removed) = map.remove(id) {
+            note_action_msg_removed(id, &removed);
+         }
+      } else {
+         map.clear();
+         note_action_cache_clear();
       }
    }
    redraw();
@@ -242,6 +269,89 @@ pub fn redecorate(message_id: Option<u64>) {
 static CACHE: LazyLock<RwLock<BoundedCache<CacheEntry>>> =
    LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_CACHE_ENTRIES)));
 static WORKER_TX: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+static ACTION_CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
+static ACTION_OVERFLOW: AtomicBool = AtomicBool::new(false);
+static EVICTED_ACTION_MSGS: LazyLock<Mutex<HashSet<u64>>> =
+   LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn entry_has_actions(entry: &CacheEntry) -> bool {
+   matches!(
+      entry,
+      CacheEntry::Ready(items) | CacheEntry::Partial(items)
+         if items.iter().any(|item| !item.actions.is_empty())
+   )
+}
+
+fn note_action_cache_clear() {
+   ACTION_CLEAR_EPOCH.fetch_add(1, Ordering::AcqRel);
+   ACTION_OVERFLOW.store(false, Ordering::Release);
+   EVICTED_ACTION_MSGS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clear();
+}
+
+fn note_action_msg_removed(message_id: u64, entry: &CacheEntry) {
+   if !entry_has_actions(entry) {
+      return;
+   }
+   let mut set = EVICTED_ACTION_MSGS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   if ACTION_OVERFLOW.load(Ordering::Acquire) {
+      return;
+   }
+   if set.len() >= MAX_CACHE_ENTRIES && !set.contains(&message_id) {
+      set.clear();
+      ACTION_OVERFLOW.store(true, Ordering::Release);
+   } else {
+      set.insert(message_id);
+   }
+}
+
+/// Returns `(clear_epoch, overflowed, removed_message_ids)` so the JS registry
+/// can prune accessory action callbacks whose cache entries were cleared or
+/// evicted without unbounded growth.
+pub fn take_stale_action_state() -> (u64, bool, HashSet<u64>) {
+   let epoch = ACTION_CLEAR_EPOCH.load(Ordering::Acquire);
+   let overflowed = ACTION_OVERFLOW.swap(false, Ordering::AcqRel);
+   let removed = std::mem::take(
+      &mut *EVICTED_ACTION_MSGS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner),
+   );
+   (epoch, overflowed, removed)
+}
+
+/// Drops entries from `actions` that are no longer referenced by any live
+/// cached accessory. When `check_all` is false, only messages in `removed`
+/// are checked against `CACHE`.
+pub fn prune_cached_actions<T>(
+   actions: &mut std::collections::HashMap<u64, T>,
+   removed: &HashSet<u64>,
+   check_all: bool,
+   msg_id: impl Fn(&T) -> u64,
+) {
+   if !check_all && removed.is_empty() {
+      return;
+   }
+   let Ok(map) = CACHE.read() else {
+      return;
+   };
+   actions.retain(|&action_id, entry| {
+      let mid = msg_id(entry);
+      if !check_all && !removed.contains(&mid) {
+         return true;
+      }
+      matches!(
+         map.get(mid),
+         Some(CacheEntry::Ready(items) | CacheEntry::Partial(items))
+            if items
+               .iter()
+               .any(|item| item.actions.iter().any(|action| action.id == action_id))
+      )
+   });
+}
 
 const MAX_CACHE_ENTRIES: usize = 8192;
 
@@ -257,12 +367,19 @@ pub fn clear_cache() {
    if let Ok(mut map) = CACHE.write() {
       map.clear();
    }
+   note_action_cache_clear();
 }
 
 /// An explicit update supersedes the previous render and its promises.
 pub fn begin_render(message_id: u64) -> Option<u64> {
    let mut map = CACHE.write().ok()?;
-   map.insert(message_id, CacheEntry::Pending);
+   let (replaced, evicted) = map.insert_evicting(message_id, CacheEntry::Pending);
+   if let Some(old) = replaced {
+      note_action_msg_removed(message_id, &old);
+   }
+   if let Some((evicted_id, old)) = evicted {
+      note_action_msg_removed(evicted_id, &old);
+   }
    map.revision(message_id)
 }
 
@@ -290,16 +407,32 @@ fn settled(mut items: Vec<RenderedAccessory>, wasm_after: bool) -> CacheEntry {
    if wasm_after { CacheEntry::Partial(items) } else { CacheEntry::Ready(items) }
 }
 
-pub fn set_rendered(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) {
-   if publish(message_id, items, revision) {
+pub fn set_rendered(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
+   let any_replace = items
+      .iter()
+      .any(|item| item.replace_text.as_deref().is_some_and(|s| !s.is_empty()));
+   let changed = publish(message_id, items, revision);
+   if changed {
+      if any_replace {
+         maybe_wake_peek_for(message_id);
+      }
       redraw();
    }
+   changed
 }
 
 pub fn is_current(message_id: u64, revision: u64) -> bool {
    CACHE
       .read()
       .is_ok_and(|map| map.revision(message_id) == Some(revision))
+}
+
+/// Result of [`add_resolved`], distinguishing whether the resolved item was
+/// committed and whether the synchronous fallback items were consumed.
+#[derive(Clone, Copy, Debug)]
+pub struct ResolveOutcome {
+   pub committed: bool,
+   pub used_sync: bool,
 }
 
 /// Adds what a promise resolved to beside what this render already shows, so
@@ -311,42 +444,98 @@ pub fn add_resolved(
    item: RenderedAccessory,
    revision: u64,
    sync: impl FnOnce() -> Vec<RenderedAccessory>,
-) {
+) -> ResolveOutcome {
    let pending = CACHE
       .read()
       .is_ok_and(|map| matches!(map.get(message_id), Some(CacheEntry::Pending)));
    let sync = if pending { sync() } else { Vec::new() };
    let wasm_after = pending && wasm_active();
-   let changed = CACHE.write().is_ok_and(|mut map| {
-      let (mut items, partial) = match map.get(message_id) {
-         Some(CacheEntry::Ready(items)) => (items.clone(), false),
-         Some(CacheEntry::Partial(items)) => (items.clone(), true),
-         Some(CacheEntry::Pending) => (sync, wasm_after),
-         None => return false,
-      };
-      items.push(item);
-      map.replace_at(message_id, revision, settled(items, partial))
-         .is_some()
-   });
-   if changed && wasm_after {
+   let item_replace = item
+      .replace_text
+      .as_deref()
+      .is_some_and(|s| !s.is_empty())
+      || sync
+         .iter()
+         .any(|s| s.replace_text.as_deref().is_some_and(|t| !t.is_empty()));
+   let outcome = CACHE.write().map_or(
+      ResolveOutcome {
+         committed: false,
+         used_sync: false,
+      },
+      |mut map| {
+         let (mut items, partial, used_sync) = match map.get(message_id) {
+            Some(CacheEntry::Ready(items)) => (items.clone(), false, false),
+            Some(CacheEntry::Partial(items)) => (items.clone(), true, false),
+            Some(CacheEntry::Pending) => (sync, wasm_after, true),
+            None => {
+               return ResolveOutcome {
+                  committed: false,
+                  used_sync: false,
+               };
+            },
+         };
+         items.push(item);
+         let committed = map
+            .replace_at(message_id, revision, settled(items, partial))
+            .is_some();
+         ResolveOutcome {
+            committed,
+            used_sync: committed && used_sync,
+         }
+      },
+   );
+   if outcome.committed && outcome.used_sync && wasm_after {
       let _ = ensure_worker().send(message_id);
    }
-   if changed {
+   if outcome.committed {
+      if item_replace {
+         maybe_wake_peek_for(message_id);
+      }
       redraw();
    }
+   outcome
 }
 
-/// Settles a `Pending` or `Partial` entry with what the worker drew, on top
-/// of the JS results a `Partial` holds by now.
-fn complete(message_id: u64, items: Vec<RenderedAccessory>, revision: u64) -> bool {
-   CACHE.write().is_ok_and(|mut map| {
-      let items = match map.get(message_id) {
-         Some(CacheEntry::Pending) => items,
-         Some(CacheEntry::Partial(js)) => js.iter().cloned().chain(items).collect(),
-         _ => return false,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompleteOutcome {
+   Rejected,
+   WasmOnly,
+   WithJs,
+}
+
+/// Settles a `Pending` or `Partial` entry with what the worker drew. If JS
+/// already published `Partial` while the worker ran, merges only `wasm_items`
+/// so stale worker JS results and action IDs are discarded.
+fn complete(
+   message_id: u64,
+   js_items: Option<Vec<RenderedAccessory>>,
+   wasm_items: Vec<RenderedAccessory>,
+   revision: u64,
+) -> CompleteOutcome {
+   CACHE.write().map_or(CompleteOutcome::Rejected, |mut map| {
+      let (items, with_js) = match map.get(message_id) {
+         Some(CacheEntry::Pending) => {
+            let mut combined = js_items.unwrap_or_default();
+            combined.extend(wasm_items);
+            (combined, true)
+         },
+         Some(CacheEntry::Partial(js)) => {
+            let mut combined = js.clone();
+            combined.extend(wasm_items);
+            (combined, false)
+         },
+         _ => return CompleteOutcome::Rejected,
       };
       let previous = map.replace_at(message_id, revision, settled(items, false));
-      previous.is_some_and(|old| Some(&old) != map.get(message_id))
+      if previous.is_some_and(|old| Some(&old) != map.get(message_id)) {
+         if with_js {
+            CompleteOutcome::WithJs
+         } else {
+            CompleteOutcome::WasmOnly
+         }
+      } else {
+         CompleteOutcome::Rejected
+      }
    })
 }
 
@@ -372,26 +561,53 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
                   }) else {
                      continue;
                   };
-                  let mut items = if partial {
-                     Vec::new()
-                  } else {
-                     phoenix_runtime::engine().map_or_default(|engine| {
-                        crate::js::ui::render_accessories(&engine, mid, revision)
-                     })
-                  };
+                  let mut wasm_items = Vec::new();
                   for decoration in [Decoration::MessageContent, Decoration::MessageHeader] {
-                     items.extend(phoenix_runtime::wasm_decorate(decoration, mid).into_iter().map(
-                        |rendered| {
-                           RenderedAccessory {
-                              header: decoration == Decoration::MessageHeader,
-                              ..RenderedAccessory::from_wasm(&rendered, Side::Start)
+                     wasm_items.extend(
+                        phoenix_runtime::wasm_decorate(decoration, mid)
+                           .into_iter()
+                           .map(|rendered| {
+                              RenderedAccessory {
+                                 header: decoration == Decoration::MessageHeader,
+                                 ..RenderedAccessory::from_wasm(&rendered, Side::Start)
+                              }
+                           }),
+                     );
+                  }
+                  let wasm_non_empty = !wasm_items.is_empty();
+                  if partial {
+                     if complete(mid, None, wasm_items, revision) != CompleteOutcome::Rejected {
+                        any_visible |= wasm_non_empty;
+                     }
+                     continue;
+                  }
+                  if let Some(engine) = phoenix_runtime::engine() {
+                     crate::js::ui::render_accessories_committed(
+                        &engine,
+                        mid,
+                        revision,
+                        |js_items| {
+                           let js_non_empty = !js_items.is_empty();
+                           let any_replace = js_items
+                              .iter()
+                              .any(|item| item.replace_text.as_deref().is_some_and(|s| !s.is_empty()));
+                           let outcome = complete(mid, Some(js_items), wasm_items, revision);
+                           if outcome == CompleteOutcome::WithJs {
+                              if any_replace {
+                                 maybe_wake_peek_for(mid);
+                              }
+                              any_visible |= js_non_empty || wasm_non_empty;
+                              true
+                           } else {
+                              if outcome == CompleteOutcome::WasmOnly {
+                                 any_visible |= wasm_non_empty;
+                              }
+                              false
                            }
                         },
-                     ));
-                  }
-                  let non_empty = !items.is_empty();
-                  if complete(mid, items, revision) {
-                     any_visible |= non_empty;
+                     );
+                  } else if complete(mid, None, wasm_items, revision) != CompleteOutcome::Rejected {
+                     any_visible |= wasm_non_empty;
                   }
                }
                if any_visible {
@@ -423,20 +639,37 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
       if map.contains_key(message_id) {
          return None;
       }
-      map.insert(message_id, CacheEntry::Pending);
+      if let (_, Some((evicted_id, old))) = map.insert_evicting(message_id, CacheEntry::Pending) {
+         note_action_msg_removed(evicted_id, &old);
+      }
       map.revision(message_id)
    })?;
-   let Some(items) = render_now(&SLOW, |engine| {
-      crate::js::ui::render_accessories(engine, message_id, revision)
+   let Some(()) = render_now(&SLOW, |engine| {
+      crate::js::ui::render_accessories_committed(engine, message_id, revision, |items| {
+         // The body's tint, pending pulse, and text swap were read earlier in
+         // this render, so any of them needs another frame right away.
+         let any_replace = items
+            .iter()
+            .any(|item| item.replace_text.as_deref().is_some_and(|s| !s.is_empty()));
+         let needs_body_redraw = items
+            .iter()
+            .any(|item| item.tint.is_some() || item.pending || item.replace_text.is_some());
+         if publish(message_id, items, revision) {
+            if any_replace {
+               maybe_wake_peek_for(message_id);
+            }
+            if needs_body_redraw {
+               render.redraw_tint();
+            }
+            true
+         } else {
+            false
+         }
+      });
    }) else {
       let _ = ensure_worker().send(message_id);
       return None;
    };
-   // The body's tint was read earlier in this render, so a tint needs another.
-   let tinted = items.iter().any(|item| item.tint.is_some());
-   if publish(message_id, items, revision) && tinted {
-      render.redraw_tint();
-   }
    cached()
 }
 
@@ -486,6 +719,111 @@ pub fn cached_tint(message_id: u64) -> Option<u32> {
       },
       CacheEntry::Pending => None,
    }
+}
+
+/// Whether any cached accessory for `message_id` requests the pending pulse.
+fn cached_pending(message_id: u64) -> bool {
+   CACHE.read().is_ok_and(|map| {
+      matches!(
+         map.get(message_id),
+         Some(CacheEntry::Ready(items) | CacheEntry::Partial(items))
+            if items.iter().any(|item| item.pending)
+      )
+   })
+}
+
+/// The active render-time text replacement for `message_id`, if any.
+fn cached_replace_text(message_id: u64) -> Option<String> {
+   match CACHE.read().ok()?.get(message_id)? {
+      CacheEntry::Ready(items) | CacheEntry::Partial(items) => {
+         items.iter().rev().find_map(|item| {
+            item.replace_text
+               .as_deref()
+               .filter(|text| !text.is_empty())
+               .map(str::to_owned)
+         })
+      },
+      CacheEntry::Pending => None,
+   }
+}
+
+struct PulseState {
+   active:     bool,
+   last_frame: u64,
+}
+
+static PULSE: LazyLock<(Mutex<PulseState>, Condvar)> = LazyLock::new(|| {
+   (
+      Mutex::new(PulseState {
+         active:     false,
+         last_frame: 0,
+      }),
+      Condvar::new(),
+   )
+});
+static PULSE_STARTED: OnceLock<()> = OnceLock::new();
+
+/// Records a rendered pending message frame and wakes the idle-zero pulse
+/// ticker. Serializes `last_frame` and `active` under one lock so the ticker
+/// can never shut down on an obsolete timestamp while a fresh frame arrives.
+fn note_pending_frame() {
+   PULSE_STARTED.get_or_init(|| {
+      let _ = std::thread::Builder::new()
+         .name("sunbird-msg-pulse".to_owned())
+         .spawn(|| {
+            const FRAME_GAP: Duration = Duration::from_millis(55);
+            const IDLE_AFTER_MS: u64 = 400;
+            loop {
+               let (lock, cvar) = &*PULSE;
+               let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+               while !state.active {
+                  state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+               }
+               drop(state);
+               loop {
+                  std::thread::sleep(FRAME_GAP);
+                  let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                  if gpui::now_ms().saturating_sub(state.last_frame) > IDLE_AFTER_MS {
+                     state.active = false;
+                     break;
+                  }
+                  drop(state);
+                  redraw();
+               }
+            }
+         });
+   });
+   let (lock, cvar) = &*PULSE;
+   let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+   state.last_frame = gpui::now_ms();
+   let wake = !state.active;
+   state.active = true;
+   drop(state);
+   if wake {
+      cvar.notify_one();
+   }
+}
+
+/// Scales the alpha byte of a packed `0xRRGGBBAA` color by `factor` (0.0..=1.0).
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   clippy::cast_precision_loss,
+   reason = "alpha byte 0..=255 scaled by clamped 0..=1 factor"
+)]
+fn scale_rgba_alpha(rgba: u32, factor: f32) -> u32 {
+   let a = ((rgba & 0xFF) as f32 * factor.clamp(0.0, 1.0)).round() as u32;
+   (rgba & 0xFFFF_FF00) | (a & 0xFF)
+}
+
+/// Smooth 1.3 s cosine pulse across 0.42..0.92 opacity for pending messages.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "modulo 1300 ms fits cleanly in f32"
+)]
+fn pending_pulse_factor() -> f32 {
+   let phase = (gpui::now_ms() % 1300) as f32 / 1300.0;
+   0.25_f32.mul_add((phase * std::f32::consts::TAU).cos(), 0.67)
 }
 
 /// Converts plugin ARGB (`0xAARRGGBB`, with `0x00RRGGBB` treated as opaque)
@@ -591,10 +929,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
-   WRAPS_ROWS.store(wraps_rows(&row), Ordering::Release);
+   let can_wrap = wraps_rows(&row);
    if !crate::X86_CODE {
       #[cfg(arm64_desktop)]
       if arm64::install(image, row) {
+         WRAPS_ROWS.store(can_wrap, Ordering::Release);
          install_body_tint(image, ix, row.func);
       }
       return;
@@ -621,6 +960,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    };
    let _ = ORIG_RENDER_ROW.set(orig);
+   WRAPS_ROWS.store(can_wrap, Ordering::Release);
    log::info!(
       "desktop accessories: hooked MessageRow render @ {render_row:#x} (msg_id +{:#x})",
       row.id
@@ -673,6 +1013,250 @@ fn install_body_tint(
       "desktop accessories: hooked message body tint @ {body_fn:#x} (msg_id +{msg_id_off:#x}, \
        row_colors +{colors_off:#x})"
    );
+   install_message_text(image, ix, body_fn);
+}
+
+/// `MarkdownStyle` layout passed to Discord's normal-message `render_markdown`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MarkdownStyle {
+   hsla:        [f32; 4],
+   font_size:   f32,
+   line_height: f32,
+}
+
+/// `render_markdown(parsed, ctx, theme, style, suffix, prefix, prefix_width) -> Rc<Node>`.
+type RenderMarkdownFn = unsafe extern "C" fn(
+   *const c_void,
+   usize,
+   *const c_void,
+   *const MarkdownStyle,
+   *mut c_void,
+   *mut c_void,
+   f32,
+) -> *mut c_void;
+/// `node_new() -> Rc<Node>`.
+type NodeNewFn = unsafe extern "C" fn() -> *mut c_void;
+/// `child_node(parent, child) -> parent`.
+type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+/// `push_text(node, &SharedString) -> node`, moving the 24-byte `SmolStr`
+/// into a child node so Discord frees its `Arc<str>` with the node.
+type PushTextFn = unsafe extern "C" fn(*mut c_void, *const gpui::SharedString) -> *mut c_void;
+/// Unary `Node` style setter (`flex`, `flex_col`, `min_w_0`).
+type NodeUnaryFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+/// `scale(px) -> px`.
+type ScaleFn = unsafe extern "C" fn(f32) -> f32;
+/// `text_size(node, px)` / `line_height(node, px) -> node`.
+type NodeFloatFn = unsafe extern "C" fn(*mut c_void, f32) -> *mut c_void;
+/// `text_color(node, &Hsla) -> node`.
+type NodeHslaFn = unsafe extern "C" fn(*mut c_void, *const [f32; 4]) -> *mut c_void;
+
+struct TextReplaceSymbols {
+   render_markdown: RenderMarkdownFn,
+   enabled:         bool,
+   node_new:        NodeNewFn,
+   child_node:      ChildNodeFn,
+   push_text:       PushTextFn,
+   flex:            NodeUnaryFn,
+   flex_col:        NodeUnaryFn,
+   min_w_0:         NodeUnaryFn,
+   scale:           ScaleFn,
+   text_size:       NodeFloatFn,
+   line_height:     NodeFloatFn,
+   text_color:      NodeHslaFn,
+}
+
+static TEXT_REPLACE: OnceLock<TextReplaceSymbols> = OnceLock::new();
+static LOGGED_FIRST_REPLACE: AtomicBool = AtomicBool::new(false);
+
+/// Hooks the `call render_markdown` inside Discord's normal message content
+/// callback, enabling non-destructive inline text swap with hover-to-peek
+/// original.
+fn install_message_text(
+   image: &Image<'static>,
+   ix: &crate::located::LazyIndex<'_>,
+   body_fn: usize,
+) {
+   let found = match crate::located::get("message::message_text", || {
+      message::message_text(ix, body_fn)
+   }) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("desktop accessories: {err}, inline text replacement stays off");
+         return;
+      },
+   };
+   let Some(bytes) = image.read(found.site, 5) else {
+      log::warn!("desktop accessories: message text site {:#x} unreadable", found.site);
+      return;
+   };
+   if bytes[0] != 0xE8 {
+      log::warn!(
+         "desktop accessories: message text site {:#x} is not a relative call",
+         found.site
+      );
+      return;
+   }
+   let Ok(disp) = isize::try_from(i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]))
+   else {
+      return;
+   };
+   let actual = found.site.wrapping_add(5).wrapping_add_signed(disp);
+   if actual != found.render_markdown {
+      log::warn!(
+         "desktop accessories: message text site {:#x} calls {actual:#x} (expected {:#x}), \
+          skipping",
+         found.site,
+         found.render_markdown
+      );
+      return;
+   }
+   // SAFETY: runs from `prepare` before Discord threads execute; `found.site`
+   // was verified above as a direct `call` to `found.render_markdown`, and the
+   // detour forwards all seven arguments verbatim when no replacement is active.
+   let (target, enabled) = match unsafe {
+      image.hook_call(
+         found.site,
+         &[],
+         render_markdown_detour as *const () as usize,
+      )
+   } {
+      Ok(target) if target == found.render_markdown => {
+         log::info!(
+            "desktop accessories: hooked normal message text @ {:#x} (content {:#x}, render {:#x})",
+            found.site,
+            found.content_fn,
+            found.render_markdown
+         );
+         (target, true)
+      },
+      Ok(target) => {
+         log::warn!(
+            "desktop accessories: message text site {:#x} called {target:#x} (expected {:#x}), \
+             passing through",
+            found.site,
+            found.render_markdown
+         );
+         (target, false)
+      },
+      Err(err) => {
+         log::warn!("desktop accessories: message text hook failed: {err}");
+         return;
+      },
+   };
+   // SAFETY: signatures decoded directly from `message::message_text`,
+   // `header::message_header`, `header::node_text`, and `header::name_style`
+   // on Discord's own calls.
+   let syms = unsafe {
+      TextReplaceSymbols {
+         render_markdown: std::mem::transmute::<usize, RenderMarkdownFn>(target),
+         enabled,
+         node_new: std::mem::transmute::<usize, NodeNewFn>(found.node_new),
+         child_node: std::mem::transmute::<usize, ChildNodeFn>(found.child_node),
+         push_text: std::mem::transmute::<usize, PushTextFn>(found.push_text),
+         flex: std::mem::transmute::<usize, NodeUnaryFn>(found.flex),
+         flex_col: std::mem::transmute::<usize, NodeUnaryFn>(found.flex_col),
+         min_w_0: std::mem::transmute::<usize, NodeUnaryFn>(found.min_w_0),
+         scale: std::mem::transmute::<usize, ScaleFn>(found.scale),
+         text_size: std::mem::transmute::<usize, NodeFloatFn>(found.text_size),
+         line_height: std::mem::transmute::<usize, NodeFloatFn>(found.line_height),
+         text_color: std::mem::transmute::<usize, NodeHslaFn>(found.text_color),
+      }
+   };
+   let _ = TEXT_REPLACE.set(syms);
+}
+
+unsafe extern "C" fn render_markdown_detour(
+   parsed: *const c_void,
+   ctx: usize,
+   theme: *const c_void,
+   style: *const MarkdownStyle,
+   suffix: *mut c_void,
+   prefix: *mut c_void,
+   prefix_width: f32,
+) -> *mut c_void {
+   let Some(syms) = TEXT_REPLACE.get() else {
+      return ptr::null_mut();
+   };
+   let replacement = if syms.enabled && active() {
+      std::panic::catch_unwind(|| {
+         let msg_id = current_rendering_message_id();
+         if msg_id == 0 || is_peeking(msg_id) {
+            return None;
+         }
+         cached_replace_text(msg_id)
+      })
+      .ok()
+      .flatten()
+   } else {
+      None
+   };
+   if let Some(text) = replacement {
+      let smol = gpui::SharedString::from_str(&text);
+      if !LOGGED_FIRST_REPLACE.swap(true, Ordering::Relaxed) {
+         log::info!("desktop accessories: inline message text replacement active");
+      }
+      let (hsla, font_size, line_height) = if style.is_null() {
+         ([0.0, 0.0, 0.9, 1.0], 16.0_f32, 22.0_f32)
+      } else {
+         // SAFETY: `style` points to `content_fn`'s live `MarkdownStyle` stack
+         // value (`hsla`, `font_size`, `line_height`), already tinted or
+         // pending-pulsed by `tinting_body`.
+         let raw = unsafe { ptr::read_unaligned(style) };
+         let fs = if (8.0..=64.0).contains(&raw.font_size) {
+            raw.font_size
+         } else {
+            16.0
+         };
+         let lh = if (10.0..=96.0).contains(&raw.line_height) {
+            raw.line_height
+         } else {
+            22.0
+         };
+         (raw.hsla, fs, lh)
+      };
+      // SAFETY: builds an `Rc<Node>` styled identically to Discord's own
+      // markdown container, pushes the replacement `SmolStr`, and takes
+      // ownership of any `suffix` (`(edited)`) or `prefix` (compact header)
+      // node via `child_node` so nothing leaks.
+      unsafe {
+         let mut node = (syms.node_new)();
+         node = (syms.flex)(node);
+         node = (syms.flex_col)(node);
+         node = (syms.min_w_0)(node);
+         let font_px = (syms.scale)(font_size);
+         let line_px = (syms.scale)(line_height);
+         node = (syms.text_size)(node, font_px);
+         node = (syms.line_height)(node, line_px);
+         node = (syms.text_color)(node, &raw const hsla);
+         node = (syms.push_text)(node, &raw const smol);
+         if !suffix.is_null() {
+            node = (syms.child_node)(node, suffix);
+         }
+         if !prefix.is_null() {
+            let mut row = (syms.node_new)();
+            row = (syms.flex)(row);
+            row = (syms.min_w_0)(row);
+            row = (syms.child_node)(row, prefix);
+            row = (syms.child_node)(row, node);
+            node = row;
+         }
+         return node;
+      }
+   }
+   // SAFETY: forwards `render_markdown`'s exact seven arguments verbatim.
+   unsafe { (syms.render_markdown)(parsed, ctx, theme, style, suffix, prefix, prefix_width) }
+}
+
+/// Restores the thread-local rendering message id on exit or unwind.
+struct RenderingGuard(Option<u64>);
+
+impl Drop for RenderingGuard {
+   fn drop(&mut self) {
+      if let Some(prev) = self.0 {
+         RENDERING.with(|slot| slot.set(prev));
+      }
+   }
 }
 
 unsafe extern "C" fn build_body_detour(
@@ -707,14 +1291,24 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
    // SAFETY: `msg` is Discord's live `&MessageViewData` and `msg_off` was
    // decoded from `build_message_body`'s own `message_id` read.
    let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
-   let Some(argb) = (message_id != 0)
-      .then(|| cached_tint(message_id))
-      .flatten()
-   else {
+   if message_id == 0 {
       return build();
-   };
+   }
 
-   let rgba = argb_to_rgba(argb);
+   let _rendering = RenderingGuard(RENDERING.with(|slot| {
+      if slot.get() == 0 {
+         Some(slot.replace(message_id))
+      } else {
+         None
+      }
+   }));
+
+   let tint = cached_tint(message_id);
+   let pending = cached_pending(message_id);
+   if tint.is_none() && !pending {
+      return build();
+   }
+
    let base_off = ROW_COLORS_OFFSET.load(Ordering::Relaxed);
    // SAFETY: `config` lives on `MessageRow::render`'s thread-local stack frame;
    // we temporarily override the two POD `u32` `0xRRGGBBAA` body text color
@@ -725,8 +1319,18 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
       let muted_ptr = config.cast::<u8>().add(base_off + ROW_COLORS_MUTED_DELTA);
       let saved_default = default_ptr.cast::<u32>().read_unaligned();
       let saved_muted = muted_ptr.cast::<u32>().read_unaligned();
-      default_ptr.cast::<u32>().write_unaligned(rgba);
-      muted_ptr.cast::<u32>().write_unaligned(rgba);
+      let (mut next_default, mut next_muted) = tint.map_or((saved_default, saved_muted), |argb| {
+         let rgba = argb_to_rgba(argb);
+         (rgba, rgba)
+      });
+      if pending {
+         note_pending_frame();
+         let factor = pending_pulse_factor();
+         next_default = scale_rgba_alpha(next_default, factor);
+         next_muted = scale_rgba_alpha(next_muted, factor);
+      }
+      default_ptr.cast::<u32>().write_unaligned(next_default);
+      muted_ptr.cast::<u32>().write_unaligned(next_muted);
       let out = build();
       default_ptr.cast::<u32>().write_unaligned(saved_default);
       muted_ptr.cast::<u32>().write_unaligned(saved_muted);
@@ -797,37 +1401,760 @@ unsafe extern "C" fn render_row_detour(
    out
 }
 
+/// A plugin button shown on hovered message rows (`phoenix.ui.addMessageHoverButton`).
+#[derive(Clone)]
+pub struct HoverButton {
+   pub id:          u64,
+   pub label:       String,
+   pub icon:        Option<&'static str>,
+   pub tint:        Option<u32>,
+   pub priority:    i32,
+   pub has_visible: bool,
+}
+
+static HOVER_BUTTONS: RwLock<Vec<HoverButton>> = RwLock::new(Vec::new());
+static HOVER_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the desktop runtime resolved all hooks needed to render and click
+/// floating message hover buttons.
+pub fn supports_hover_buttons() -> bool {
+   WRAPS_ROWS.load(Ordering::Acquire)
+      && crate::edge_scroll::mouse_move().is_some()
+      && crate::modal::supports_mouse_buttons()
+}
+
+pub fn set_hover_button(button: HoverButton) {
+   let mut list = HOVER_BUTTONS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner);
+   let added = if let Some(entry) = list.iter_mut().find(|entry| entry.id == button.id) {
+      *entry = button;
+      false
+   } else {
+      list.push(button);
+      true
+   };
+   list.sort_by_key(|entry| entry.priority);
+   drop(list);
+   if added {
+      refresh_hovered_buttons();
+   }
+   redraw();
+}
+
+pub fn remove_hover_buttons(ids: &[u64]) {
+   let mut list = HOVER_BUTTONS
+      .write()
+      .unwrap_or_else(PoisonError::into_inner);
+   let before = list.len();
+   list.retain(|entry| !ids.contains(&entry.id));
+   let changed = list.len() != before;
+   drop(list);
+   if changed {
+      refresh_hovered_buttons();
+      redraw();
+   }
+}
+
+fn refresh_hovered_buttons() {
+   HOVER_GEN.fetch_add(1, Ordering::AcqRel);
+   let has_hovered = {
+      let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      state.visible_buttons = None;
+      state.hovered.is_some()
+   };
+   if has_hovered && hover_buttons_active() {
+      wake_hover_visibility();
+   }
+}
+
+pub fn hover_buttons_active() -> bool {
+   HOVER_BUTTONS
+      .read()
+      .is_ok_and(|list| !list.is_empty())
+}
+
+/// Wakes hover button visibility re-evaluation when a hovered message's live
+/// row allocation (and JSON content) changes in [`crate::rows`].
+pub fn on_message_updated(message_id: u64) {
+   if CURRENT_HOVER_MSG.load(Ordering::Acquire) == message_id && hover_buttons_active() {
+      wake_hover_visibility();
+   }
+}
+
+struct VisibleButtonsCache {
+   message_id: u64,
+   hover_seq:  u64,
+   epoch:      u64,
+   msg_rev:    u64,
+   ids:        Vec<u64>,
+}
+
+impl VisibleButtonsCache {
+   const fn matches(&self, message_id: u64, hover_seq: u64, epoch: u64, msg_rev: u64) -> bool {
+      self.message_id == message_id
+         && self.hover_seq == hover_seq
+         && self.epoch == epoch
+         && self.msg_rev == msg_rev
+   }
+}
+
+struct HoverState {
+   hovered:         Option<u64>,
+   entered:         Option<Instant>,
+   peeking:         Option<u64>,
+   hover_seq:       u64,
+   visible_buttons: Option<VisibleButtonsCache>,
+}
+
+fn cached_visible_buttons(
+   state: &HoverState,
+   message_id: u64,
+   epoch: u64,
+   msg_rev: u64,
+) -> Option<Vec<u64>> {
+   if state.hovered != Some(message_id) {
+      return None;
+   }
+   state
+      .visible_buttons
+      .as_ref()
+      .filter(|cached| cached.matches(message_id, state.hover_seq, epoch, msg_rev))
+      .map(|cached| cached.ids.clone())
+}
+
+#[derive(Clone, Copy)]
+struct HoverVisKey {
+   message_id: u64,
+   hover_seq:  u64,
+   epoch:      u64,
+   msg_rev:    u64,
+}
+
+fn store_visible_buttons(
+   state: &mut HoverState,
+   req: HoverVisKey,
+   live_epoch: u64,
+   live_rev: u64,
+   ids: Vec<u64>,
+) -> bool {
+   let current = state.hovered == Some(req.message_id)
+      && state.hover_seq == req.hover_seq
+      && live_epoch == req.epoch
+      && live_rev == req.msg_rev;
+   if current {
+      state.visible_buttons = Some(VisibleButtonsCache {
+         message_id: req.message_id,
+         hover_seq:  req.hover_seq,
+         epoch:      req.epoch,
+         msg_rev:    req.msg_rev,
+         ids,
+      });
+   }
+   current
+}
+
+static HOVER_STATE: LazyLock<Mutex<HoverState>> = LazyLock::new(|| {
+   Mutex::new(HoverState {
+      hovered:         None,
+      entered:         None,
+      peeking:         None,
+      hover_seq:       0,
+      visible_buttons: None,
+   })
+});
+
+static CURRENT_HOVER_MSG: AtomicU64 = AtomicU64::new(0);
+static HOVER_SEQ: AtomicU64 = AtomicU64::new(0);
+static PEEKING_MSG: AtomicU64 = AtomicU64::new(0);
+static PEEK_SIGNAL: LazyLock<(Mutex<bool>, Condvar)> =
+   LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+static PEEK_STARTED: Mutex<bool> = Mutex::new(false);
+
+fn is_awaiting_accessory(message_id: u64) -> bool {
+   CACHE.read().is_ok_and(|map| {
+      matches!(
+         map.get(message_id),
+         Some(CacheEntry::Pending | CacheEntry::Partial(_))
+      )
+   })
+}
+
+fn text_replace_hooked() -> bool {
+   TEXT_REPLACE.get().is_some_and(|syms| syms.enabled)
+}
+
+/// Clears owned hover and peek state for `message_id` when a row stops
+/// attaching a mouse-move listener so a removed replacement cannot leave
+/// `peeking` stuck on it.
+fn clear_hover_if(message_id: u64) {
+   if CURRENT_HOVER_MSG.load(Ordering::Acquire) != message_id
+      && PEEKING_MSG.load(Ordering::Acquire) != message_id
+   {
+      return;
+   }
+   let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut cleared_peek = false;
+   if state.hovered == Some(message_id) {
+      state.hover_seq = state.hover_seq.wrapping_add(1);
+      HOVER_SEQ.store(state.hover_seq, Ordering::Release);
+      state.hovered = None;
+      state.entered = None;
+      state.visible_buttons = None;
+      CURRENT_HOVER_MSG.store(0, Ordering::Release);
+   }
+   if state.peeking == Some(message_id) {
+      state.peeking = None;
+      PEEKING_MSG.store(0, Ordering::Release);
+      cleared_peek = true;
+   }
+   drop(state);
+   if cleared_peek {
+      redraw();
+   }
+}
+
+/// Wakes the hover-to-peek timer when replacement text arrives for a row the
+/// cursor is already over.
+fn maybe_wake_peek_for(message_id: u64) {
+   let should_wake = {
+      let state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      state.hovered == Some(message_id) && state.peeking != Some(message_id)
+   };
+   if should_wake {
+      wake_peek_timer();
+   }
+}
+
+/// Whether `message_id` is currently hovered past the 150 ms hover-to-peek
+/// delay and should render its original Discord text.
+fn is_peeking(message_id: u64) -> bool {
+   PEEKING_MSG.load(Ordering::Acquire) == message_id
+}
+
+fn start_once_worker(
+   started: &Mutex<bool>,
+   name: &str,
+   body: impl FnOnce() + Send + 'static,
+) -> bool {
+   let mut flag = started.lock().unwrap_or_else(PoisonError::into_inner);
+   if *flag {
+      return true;
+   }
+   match std::thread::Builder::new().name(name.to_owned()).spawn(body) {
+      Ok(_) => {
+         *flag = true;
+         drop(flag);
+         true
+      },
+      Err(err) => {
+         drop(flag);
+         log::warn!("desktop accessories: {name} spawn failed: {err}");
+         false
+      },
+   }
+}
+
+fn send_worker<T: Send + 'static>(
+   slot: &Mutex<Option<mpsc::Sender<T>>>,
+   name: &str,
+   mut msg: T,
+   handle: impl Fn(T) + Send + 'static,
+) {
+   let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(tx) = guard.as_ref() {
+      match tx.send(msg) {
+         Ok(()) => return,
+         Err(mpsc::SendError(unsent)) => {
+            msg = unsent;
+            *guard = None;
+         },
+      }
+   }
+   let (tx, rx) = mpsc::channel::<T>();
+   match std::thread::Builder::new()
+      .name(name.to_owned())
+      .spawn(move || {
+         while let Ok(item) = rx.recv() {
+            handle(item);
+         }
+      }) {
+      Ok(_) => {
+         if tx.send(msg).is_ok() {
+            *guard = Some(tx);
+         }
+         drop(guard);
+      },
+      Err(err) => {
+         drop(guard);
+         log::warn!("desktop accessories: {name} spawn failed: {err}");
+      },
+   }
+}
+
+fn wake_peek_timer() {
+   const PEEK_DELAY: Duration = Duration::from_millis(150);
+   if !start_once_worker(&PEEK_STARTED, "sunbird-msg-peek", || {
+      loop {
+         let wait_for = {
+            let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            match (state.hovered, state.entered, state.peeking) {
+               (Some(id), Some(entered), peek) if peek != Some(id) => {
+                  let elapsed = entered.elapsed();
+                  if elapsed >= PEEK_DELAY {
+                     if cached_replace_text(id).is_some() {
+                        state.peeking = Some(id);
+                        PEEKING_MSG.store(id, Ordering::Release);
+                        drop(state);
+                        redraw();
+                     }
+                     None
+                  } else {
+                     PEEK_DELAY.checked_sub(elapsed)
+                  }
+               },
+               _ => None,
+            }
+         };
+         let (lock, cvar) = &*PEEK_SIGNAL;
+         let mut armed = lock.lock().unwrap_or_else(PoisonError::into_inner);
+         if let Some(dur) = wait_for {
+            if !*armed {
+               let (next, _) = cvar
+                  .wait_timeout(armed, dur)
+                  .unwrap_or_else(PoisonError::into_inner);
+               armed = next;
+            }
+         } else {
+            while !*armed {
+               armed = cvar.wait(armed).unwrap_or_else(PoisonError::into_inner);
+            }
+         }
+         *armed = false;
+      }
+   }) {
+      return;
+   }
+   let (lock, cvar) = &*PEEK_SIGNAL;
+   let mut armed = lock.lock().unwrap_or_else(PoisonError::into_inner);
+   *armed = true;
+   drop(armed);
+   cvar.notify_one();
+}
+
+static HOVER_VIS_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
+   LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+static HOVER_VIS_STARTED: Mutex<bool> = Mutex::new(false);
+
+/// Wakes the hover visibility worker so it evaluates against the latest live
+/// `(hovered, hover_seq, HOVER_GEN, rows::revision)` state rather than an
+/// enqueue-ordered queue.
+fn wake_hover_visibility() {
+   if !start_once_worker(&HOVER_VIS_STARTED, "sunbird-hover-vis", || {
+      loop {
+         let target = {
+            let state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let epoch = HOVER_GEN.load(Ordering::Acquire);
+            state.hovered.and_then(|mid| {
+               let msg_rev = crate::rows::revision(mid);
+               state
+                  .visible_buttons
+                  .as_ref()
+                  .is_none_or(|cached| !cached.matches(mid, state.hover_seq, epoch, msg_rev))
+                  .then_some(HoverVisKey {
+                     message_id: mid,
+                     hover_seq:  state.hover_seq,
+                     epoch,
+                     msg_rev,
+                  })
+            })
+         };
+         let Some(req) = target else {
+            let (lock, cvar) = &*HOVER_VIS_WAKE;
+            let mut armed = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*armed {
+               armed = cvar.wait(armed).unwrap_or_else(PoisonError::into_inner);
+            }
+            *armed = false;
+            drop(armed);
+            continue;
+         };
+         let buttons = HOVER_BUTTONS
+            .read()
+            .map_or_else(|_| Vec::new(), |list| list.clone());
+         if buttons.is_empty() {
+            let (lock, cvar) = &*HOVER_VIS_WAKE;
+            let mut armed = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*armed {
+               armed = cvar.wait(armed).unwrap_or_else(PoisonError::into_inner);
+            }
+            *armed = false;
+            drop(armed);
+            continue;
+         }
+         let is_still_current = || {
+            CURRENT_HOVER_MSG.load(Ordering::Acquire) == req.message_id
+               && HOVER_SEQ.load(Ordering::Acquire) == req.hover_seq
+               && HOVER_GEN.load(Ordering::Acquire) == req.epoch
+               && crate::rows::revision(req.message_id) == req.msg_rev
+         };
+         let mut shown = Vec::new();
+         let mut aborted = false;
+         for button in &buttons {
+            if !is_still_current() {
+               aborted = true;
+               break;
+            }
+            let visible = if button.has_visible {
+               let engine = phoenix_runtime::engine();
+               if !is_still_current() {
+                  aborted = true;
+                  break;
+               }
+               engine.as_ref().is_none_or(|eng| {
+                  crate::js::ui::check_hover_button_visible(eng, button.id, req.message_id)
+               })
+            } else {
+               true
+            };
+            if visible {
+               shown.push(button.id);
+            }
+         }
+         if aborted {
+            continue;
+         }
+         let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+         let current = store_visible_buttons(
+            &mut state,
+            req,
+            HOVER_GEN.load(Ordering::Acquire),
+            crate::rows::revision(req.message_id),
+            shown,
+         );
+         drop(state);
+         if current {
+            redraw();
+         }
+      }
+   }) {
+      return;
+   }
+   let (lock, cvar) = &*HOVER_VIS_WAKE;
+   let mut armed = lock.lock().unwrap_or_else(PoisonError::into_inner);
+   *armed = true;
+   drop(armed);
+   cvar.notify_one();
+}
+
+static ROW_HOVER_VTBL: gpui::RcFnVtbl = gpui::RcFnVtbl::zst(on_row_mouse_move as *const c_void);
+
+static HOVER_BTN_VTBL: gpui::RcFnVtbl = gpui::RcFnVtbl::zst(on_hover_button_press as *const c_void);
+
+/// Tracks pointer enter/leave on a message row using GPUI's `MouseMove`
+/// capture event, driving both 150 ms hover-to-peek original and floating
+/// message hover buttons.
+unsafe fn on_row_mouse_move(
+   data: *const u8,
+   event: *const u8,
+   phase: u8,
+   hitbox: *const u8,
+   _window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_CAPTURE || event.is_null() || hitbox.is_null() {
+         return;
+      }
+      let Some(moves) = crate::edge_scroll::mouse_move() else {
+         return;
+      };
+      let msg_id = data as u64;
+      if msg_id == 0 {
+         return;
+      }
+      // SAFETY: `event` and `hitbox` are GPUI's live mouse-move event and row
+      // hitbox, read at the offsets `scroll::mouse_move` decoded.
+      let ([x, y], [left, top, width, height]) = unsafe {
+         (
+            event.add(moves.position).cast::<[f32; 2]>().read_unaligned(),
+            hitbox
+               .add(moves.hitbox_bounds)
+               .cast::<[f32; 4]>()
+               .read_unaligned(),
+         )
+      };
+      let inside = x >= left && x <= left + width && y >= top && y <= top + height;
+      if inside {
+         let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+         if state.hovered != Some(msg_id) {
+            let prev_peeking = state.peeking.take();
+            if prev_peeking.is_some() {
+               PEEKING_MSG.store(0, Ordering::Release);
+            }
+            state.hover_seq = state.hover_seq.wrapping_add(1);
+            HOVER_SEQ.store(state.hover_seq, Ordering::Release);
+            state.hovered = Some(msg_id);
+            state.entered = Some(Instant::now());
+            state.visible_buttons = None;
+            CURRENT_HOVER_MSG.store(msg_id, Ordering::Release);
+            let has_btns = hover_buttons_active();
+            drop(state);
+            if has_btns {
+               wake_hover_visibility();
+            }
+            if cached_replace_text(msg_id).is_some() {
+               wake_peek_timer();
+            }
+            if prev_peeking.is_some() || has_btns {
+               redraw();
+            }
+         }
+      } else {
+         let mut state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+         if state.hovered == Some(msg_id) {
+            state.hover_seq = state.hover_seq.wrapping_add(1);
+            HOVER_SEQ.store(state.hover_seq, Ordering::Release);
+            state.hovered = None;
+            state.entered = None;
+            state.visible_buttons = None;
+            let was_peeking = state.peeking.take().is_some();
+            if was_peeking {
+               PEEKING_MSG.store(0, Ordering::Release);
+            }
+            CURRENT_HOVER_MSG.store(0, Ordering::Release);
+            drop(state);
+            if was_peeking || hover_buttons_active() {
+               redraw();
+            }
+         }
+      }
+   });
+}
+
+unsafe fn on_hover_button_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   static HOVER_CLICK_WORKER: Mutex<Option<mpsc::Sender<(u64, u64, bool)>>> = Mutex::new(None);
+   let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+         return;
+      }
+      // SAFETY: `event` is GPUI's live `MouseDownEvent`.
+      let right = match unsafe { crate::modal::mouse_button(event) } {
+         Some(crate::modal::MouseButton::Left) => false,
+         Some(crate::modal::MouseButton::Right) => true,
+         Some(crate::modal::MouseButton::Other) | None => return,
+      };
+      let msg_id = CURRENT_HOVER_MSG.load(Ordering::Acquire);
+      if msg_id == 0 {
+         return;
+      }
+      send_worker(
+         &HOVER_CLICK_WORKER,
+         "sunbird-hover-btn",
+         (data as u64, msg_id, right),
+         |(btn_id, mid, right)| {
+            if let Some(engine) = phoenix_runtime::engine() {
+               crate::js::ui::press_hover_button(&engine, btn_id, mid, right);
+            }
+         },
+      );
+   });
+}
+
+/// Draws one icon or label button cell inside the floating message hover bar.
+fn hover_icon_button(btn: &HoverButton) -> Option<RawAnyElement> {
+   const PAD_REMS: f32 = 0.18;
+   const ICON_REMS: f32 = 1.0;
+   let color = btn.tint.map_or_else(
+      || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
+      gpui::argb_to_hsla,
+   );
+   let mut cell = gpui::h_row(0.0, false)?;
+   gpui::pointing(&mut cell);
+   gpui::style_div(&mut cell, |s| {
+      s.lengths(&s.at.padding, gpui::gpui_rems(PAD_REMS));
+   });
+   if let Some(mut svg) = btn
+      .icon
+      .and_then(|path| gpui::svg_any(path, gpui::gpui_rems(ICON_REMS), color))
+   {
+      gpui::push_any(&mut cell, &mut svg);
+   } else {
+      let mut label = gpui::raw_div()?;
+      gpui::style_div(&mut label, |s| {
+         s.length(s.at.font_size, gpui::gpui_px(13.0));
+         s.length(s.at.line_height, gpui::gpui_px(18.0));
+         s.hsla(s.at.text_color, color);
+      });
+      let mut text = gpui::str_to_any(&btn.label)?;
+      gpui::push_any(&mut label, &mut text);
+      cell = gpui::push_div(cell, label);
+   }
+   crate::modal::listen_mouse_down(&mut cell, btn.id as *mut u8, &HOVER_BTN_VTBL);
+   gpui::div_any(cell)
+}
+
+fn attach_row_hover(outer: &mut gpui::RawDiv, message_id: u64, has_hover_btns: bool) {
+   type MovePushFn = unsafe extern "C" fn(*mut c_void, *mut u8, *const gpui::RcFnVtbl);
+   const POSITION_ABSOLUTE: u8 = 1;
+
+   if let Some(moves) = crate::edge_scroll::mouse_move()
+      && let Some(interactivity) = crate::modal::interactivity(outer)
+   {
+      // SAFETY: `interactivity` is `outer`'s live `Interactivity`, `moves.push`
+      // is Discord's own mouse-move listener `Vec` push, and `ROW_HOVER_VTBL`
+      // is zero-sized so `message_id` rides in its data pointer safely.
+      unsafe {
+         std::mem::transmute::<usize, MovePushFn>(moves.push)(
+            interactivity.add(moves.listeners).cast::<c_void>(),
+            message_id as *mut u8,
+            &raw const ROW_HOVER_VTBL,
+         );
+      }
+   }
+
+   if !has_hover_btns || !crate::modal::supports_mouse_buttons() {
+      return;
+   }
+   let epoch = HOVER_GEN.load(Ordering::Acquire);
+   let msg_rev = crate::rows::revision(message_id);
+   let visible_ids = {
+      let state = HOVER_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      if state.hovered != Some(message_id) {
+         return;
+      }
+      let ids = cached_visible_buttons(&state, message_id, epoch, msg_rev);
+      drop(state);
+      ids
+   };
+   let buttons = HOVER_BUTTONS
+      .read()
+      .map_or_else(|_| Vec::new(), |list| list.clone());
+   let shown: Vec<HoverButton> = buttons
+      .into_iter()
+      .filter(|btn| {
+         if btn.has_visible {
+            visible_ids
+               .as_ref()
+               .is_some_and(|ids| ids.contains(&btn.id))
+         } else {
+            true
+         }
+      })
+      .collect();
+   if shown.is_empty() {
+      return;
+   }
+   let Some(mut pill) = gpui::h_row(2.0, false) else {
+      return;
+   };
+   let pal = crate::mana_theme::sunbird_palette();
+   gpui::style_div(&mut pill, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui::gpui_px(1.0));
+      s.length(s.at.inset[1], gpui::gpui_px(276.0));
+      s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_surface, Some(0.96)));
+      s.lengths(&s.at.border_widths, gpui::gpui_px(1.0));
+      s.hsla(
+         s.at.border_color,
+         crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
+      );
+      s.lengths(&s.at.corner_radii, gpui::gpui_px(6.0));
+      let [top, right, bottom, left] = s.at.padding;
+      s.length(top, gpui::gpui_px(2.0));
+      s.length(bottom, gpui::gpui_px(2.0));
+      s.length(left, gpui::gpui_px(3.0));
+      s.length(right, gpui::gpui_px(3.0));
+   });
+   let mut added = false;
+   for btn in &shown {
+      if let Some(mut elem) = hover_icon_button(btn) {
+         gpui::push_any(&mut pill, &mut elem);
+         added = true;
+      }
+   }
+   if added && let Some(mut pill_any) = gpui::div_any(pill) {
+      gpui::push_any(outer, &mut pill_any);
+   }
+}
+
+/// Dispatches a click on an inline accessory action link off the UI thread.
+pub fn press_action(action_id: u64) {
+   static ACTION_WORKER: Mutex<Option<mpsc::Sender<u64>>> = Mutex::new(None);
+   send_worker(&ACTION_WORKER, "sunbird-acc-act", action_id, |id| {
+      if let Some(engine) = phoenix_runtime::engine() {
+         crate::js::ui::press_accessory_action(&engine, id);
+      }
+   });
+}
+
 /// Wraps the row `sret` rendered for `message_id` with the accessories
-/// plugins returned for it.
+/// plugins returned for it, hover tracking for hover-to-peek, and any floating
+/// message hover buttons.
 fn decorate(sret: *mut RawAnyElement, message_id: u64, render: RenderContext) {
    if message_id == 0 || !WRAPS_ROWS.load(Ordering::Acquire) {
       return;
    }
    double_click::wrap_row(sret, message_id);
-   if !active() {
+   let has_hover_btns = hover_buttons_active();
+   let acc_active = active();
+   if !acc_active && !has_hover_btns {
+      clear_hover_if(message_id);
       return;
    }
 
-   let Some(items) = lookup_cached(message_id, render) else {
-      return;
+   let items = if acc_active {
+      lookup_cached(message_id, render).unwrap_or_default()
+   } else {
+      Vec::new()
    };
 
    let tint = items.iter().rev().find_map(|item| item.tint);
+   let has_replace = items
+      .iter()
+      .any(|item| item.replace_text.as_deref().is_some_and(|s| !s.is_empty()));
+   let awaiting_replace =
+      acc_active && text_replace_hooked() && is_awaiting_accessory(message_id);
    // A message without a header draws its `message-header` pieces as one row,
    // icons included, under the content.
    let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header);
    let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
    let lines = rest
       .into_iter()
-      .filter(|item| !item.text.is_empty())
-      .map(|item| (item.text, item.color))
+      .filter(|item| !item.text.is_empty() || !item.actions.is_empty())
+      .map(|item| {
+         gpui::AccessoryLine {
+            text:    item.text,
+            color:   item.color,
+            actions: item.actions,
+         }
+      })
       .collect::<Vec<_>>();
-   if lines.is_empty() && header.is_empty() && tint.is_none() {
+   let need_hover = (has_hover_btns || has_replace || awaiting_replace)
+      && crate::edge_scroll::mouse_move().is_some();
+   if !need_hover {
+      clear_hover_if(message_id);
+   }
+   if lines.is_empty() && header.is_empty() && tint.is_none() && !need_hover {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
-      gpui::wrap_with_accessories(sret, &header, &lines, tint);
+      let hook = |outer: &mut gpui::RawDiv| attach_row_hover(outer, message_id, has_hover_btns);
+      gpui::wrap_with_accessories(
+         sret,
+         &header,
+         &lines,
+         tint,
+         need_hover.then_some(&hook as &dyn Fn(&mut gpui::RawDiv)),
+      );
    });
 }
 
@@ -996,6 +2323,60 @@ mod tests {
       assert_eq!(argb_to_rgba(0x8058_65F2), 0x5865_F280);
       assert_eq!(argb_to_rgba(0x00F2_3F43), 0xF23F_43FF);
       assert_eq!(argb_to_rgba(0), 0);
+   }
+
+   #[test]
+   fn hover_visibility_cache_invalidates_on_message_revision_and_keeps_unchanged_frames() {
+      let msg_id = 0x5555_1234_5678;
+      let rev1 = crate::rows::set_test_entry(msg_id, 0x1000, Some(r#"{"content":"[mark]"}"#));
+      assert_eq!(crate::rows::revision(msg_id), rev1);
+      // Same allocation tag on an unchanged frame keeps the exact revision.
+      let rev1_same = crate::rows::set_test_entry(msg_id, 0x1000, Some(r#"{"content":"[mark]"}"#));
+      assert_eq!(rev1_same, rev1);
+
+      let mut state = HoverState {
+         hovered:         Some(msg_id),
+         entered:         None,
+         peeking:         None,
+         hover_seq:       7,
+         visible_buttons: None,
+      };
+      let key1 = HoverVisKey {
+         message_id: msg_id,
+         hover_seq:  7,
+         epoch:      3,
+         msg_rev:    rev1,
+      };
+      assert!(store_visible_buttons(&mut state, key1, 3, rev1, vec![11, 22]));
+      // Unchanged frame hits cached visibility.
+      assert_eq!(
+         cached_visible_buttons(&state, msg_id, 3, crate::rows::revision(msg_id)),
+         Some(vec![11, 22])
+      );
+
+      // An edit allocates a new Message and bumps the message revision.
+      let rev2 = crate::rows::set_test_entry(msg_id, 0x2000, Some(r#"{"content":"edited"}"#));
+      assert_ne!(rev2, rev1);
+      assert_eq!(crate::rows::revision(msg_id), rev2);
+
+      // Lookup immediately rejects the stale visibility cached for rev1.
+      assert_eq!(
+         cached_visible_buttons(&state, msg_id, 3, crate::rows::revision(msg_id)),
+         None
+      );
+      // Late worker result computed for rev1 is rejected once rev2 is live.
+      assert!(!store_visible_buttons(&mut state, key1, 3, rev2, vec![11, 22]));
+      assert_eq!(cached_visible_buttons(&state, msg_id, 3, rev2), None);
+
+      // Fresh worker result computed for rev2 is stored and reused on subsequent frames.
+      let key2 = HoverVisKey {
+         message_id: msg_id,
+         hover_seq:  7,
+         epoch:      3,
+         msg_rev:    rev2,
+      };
+      assert!(store_visible_buttons(&mut state, key2, 3, rev2, vec![22]));
+      assert_eq!(cached_visible_buttons(&state, msg_id, 3, rev2), Some(vec![22]));
    }
 }
 

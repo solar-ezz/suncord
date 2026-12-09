@@ -8,7 +8,10 @@ pub mod themes;
 pub mod ui;
 
 use std::{
-   cell::RefCell,
+   cell::{
+      Cell,
+      RefCell,
+   },
    collections::HashMap,
 };
 
@@ -50,6 +53,11 @@ use crate::{
 pub struct Desktop<'js> {
    /// `phoenix.ui.addMessageAccessory` callbacks.
    pub accessories:      RefCell<Vec<DesktopAccessory<'js>>>,
+   /// Clickable inline action callbacks returned by `addMessageAccessory`,
+   /// keyed by action ID.
+   pub accessory_actions: RefCell<HashMap<u64, ui::AccessoryActionEntry<'js>>>,
+   /// Last accessory cache clear epoch applied to `accessory_actions`.
+   pub action_clear_epoch: Cell<u64>,
    /// `phoenix.ui.addMemberDecoration` callbacks.
    pub members:          RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addMessageHeaderDecoration` callbacks.
@@ -75,6 +83,8 @@ pub struct Desktop<'js> {
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addComposerButton` presses by id and plugin.
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addMessageHoverButton` callbacks.
+   pub hover_buttons:    RefCell<Vec<ui::DesktopHoverButton<'js>>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
@@ -157,6 +167,11 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    drop(actions);
 
    registry
+      .accessory_actions
+      .borrow_mut()
+      .retain(|_, entry| entry.plugin != name);
+
+   registry
       .page_buttons
       .borrow_mut()
       .retain(|_, (_, plugin, _)| plugin != name);
@@ -191,6 +206,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       });
 
    ui::unload_composer_buttons(&registry, name);
+   ui::unload_hover_buttons(&registry, name);
    ui::unload_rail_buttons(&registry, name);
 
    registry

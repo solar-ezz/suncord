@@ -1819,14 +1819,62 @@ pub fn supports_accessories() -> bool {
       .is_some_and(|s| s.div_push_any.is_some() && s.str_into_any.is_some())
 }
 
+/// One accessory line drawn under a message row, with optional clickable
+/// inline action links (for example `Retry`, `Retranslate`, or `Dismiss`).
+#[derive(Clone, Debug)]
+pub struct AccessoryLine {
+   pub text:    String,
+   pub color:   Option<u32>,
+   pub actions: Vec<crate::accessories::AccessoryAction>,
+}
+
+static ACCESSORY_ACTION_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: accessory_action_noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     accessory_action_press as *const c_void,
+   call_mut:      accessory_action_press as *const c_void,
+   call:          accessory_action_press as *const c_void,
+   extra:         ptr::null(),
+};
+
+const unsafe extern "C" fn accessory_action_noop_drop(_data: *mut u8) {}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+unsafe fn accessory_action_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+         return;
+      }
+      // SAFETY: `event` is GPUI's live `MouseDownEvent`.
+      if unsafe { crate::modal::mouse_button(event) } == Some(crate::modal::MouseButton::Left) {
+         crate::accessories::press_action(data as u64);
+      }
+   });
+}
+
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
-/// accessory lines underneath and an optional tinted left accent bar.
+/// accessory lines underneath, clickable inline action links, an optional
+/// tinted left accent bar, and an optional hook that decorates the outer row
+/// div (used for hover tracking and floating hover actions).
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
-   lines: &[(String, Option<u32>)],
+   lines: &[AccessoryLine],
    tint: Option<u32>,
+   decorate_outer: Option<&dyn Fn(&mut RawDiv)>,
 ) -> bool {
+   const FLEX_WRAP: u8 = 1;
+   const ALIGN_CENTER: u8 = 4;
+   const LINK_BLUE: u32 = 0xFF00_A8FC;
+
    let muted = crate::mana_theme::color_to_hsla(
       crate::mana_theme::sunbird_palette().text_muted,
       Some(0.85),
@@ -1876,18 +1924,56 @@ pub fn wrap_with_accessories(
       if !header.is_empty() {
          acc_box = b.push_div(acc_box, inline_row(&b, header, 12.0));
       }
-      for (text, color) in lines {
-         let hsla = color.map_or(muted, argb_to_hsla);
-         for subline in text.lines() {
-            if subline.is_empty() {
-               continue;
+      let links_supported = crate::modal::supports_mouse_buttons();
+      for line in lines {
+         let hsla = line.color.map_or(muted, argb_to_hsla);
+         if line.actions.is_empty() || !links_supported {
+            for subline in line.text.lines() {
+               if subline.is_empty() {
+                  continue;
+               }
+               if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
+                  acc_box = b.push_div(acc_box, line_div);
+               }
             }
+            continue;
+         }
+         let sublines: Vec<&str> = line.text.lines().filter(|s| !s.is_empty()).collect();
+         let last_idx = sublines.len().saturating_sub(1);
+         for &subline in sublines.iter().take(last_idx) {
             if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
                acc_box = b.push_div(acc_box, line_div);
             }
          }
+         let mut row = b.h_row(8.0, false);
+         b.style_div(&mut row, |s| {
+            s.set(s.at.flex_wrap, FLEX_WRAP);
+            s.set(s.at.align_items, ALIGN_CENTER);
+         });
+         if let Some(&last_line) = sublines.last()
+            && let Some(line_div) = b.text_line(last_line, hsla, 12.0)
+         {
+            row = b.push_div(row, line_div);
+         }
+         for action in &line.actions {
+            let link_hsla = argb_to_hsla(action.color.unwrap_or(LINK_BLUE));
+            if let Some(mut link_div) = b.text_line(&action.label, link_hsla, 12.0) {
+               pointing(&mut link_div);
+               crate::modal::listen_mouse_down(
+                  &mut link_div,
+                  action.id as *mut u8,
+                  &ACCESSORY_ACTION_VTBL,
+               );
+               row = b.push_div(row, link_div);
+            }
+         }
+         acc_box = b.push_div(acc_box, row);
       }
       outer = b.push_div(outer, acc_box);
+   }
+
+   if let Some(decorate_outer) = decorate_outer {
+      decorate_outer(&mut outer);
    }
 
    b.write_any(outer, sret);

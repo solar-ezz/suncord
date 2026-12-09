@@ -62,11 +62,6 @@ use phoenix_runtime::{
    },
    js::At,
 };
-#[cfg(arm64_desktop)]
-use phoenix_sigs::locate::{
-   gpui_layout::DivLayout,
-   modal,
-};
 use phoenix_sigs::{
    layout,
    locate::{
@@ -75,9 +70,12 @@ use phoenix_sigs::{
          Placeholders,
          ValueArg,
       },
+      gpui_layout::DivLayout,
       modal::{
+         self,
          Dismiss,
          ModalLayout,
+         MouseButtonLayout,
       },
       scale_fade::ScaleFadeLayout,
       settings,
@@ -580,10 +578,9 @@ struct ModalSymbols {
 struct DismissSymbols {
    push:                 ListenerPushFn,
    is_hovered:           IsHoveredFn,
-   /// `Div` offset of its `Box<Interactivity>`.
-   interactivity:        usize,
    mouse_down_listeners: usize,
    propagate_event:      usize,
+   button:               Option<MouseButtonLayout>,
 }
 
 /// `build(out, name, len, kind, closure)` of a dismiss stack entry's config.
@@ -1506,16 +1503,56 @@ pub unsafe fn stop_propagation(app: *mut u8) -> bool {
 
 /// `div`'s `Box<Interactivity>`, once the dismiss locators found where it is.
 pub fn interactivity(div: &mut RawDiv) -> Option<*mut u8> {
-   let sym = DISMISS_SYM.get()?;
-   // SAFETY: `RawDiv` holds its `Box<Interactivity>` at `interactivity`
-   // (decoded by `sigs`).
+   let offset = gpui::layout()?.div.interactivity;
+   // SAFETY: `RawDiv` holds its `Box<Interactivity>` at `offset` (decoded by
+   // `sigs::locate::gpui_layout`).
    let boxed = unsafe {
       div.as_mut_ptr()
-         .add(sym.interactivity)
+         .add(offset)
          .cast::<*mut u8>()
          .read_unaligned()
    };
    (!boxed.is_null()).then_some(boxed)
+}
+
+/// Mouse button decoded from a GPUI `MouseDownEvent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+   Left,
+   Right,
+   /// Decoded layout, button is neither left nor right (for example, middle).
+   Other,
+}
+
+/// Whether `sigs::locate::modal` decoded `MouseDownEvent::button` and its
+/// `Left`/`Right` discriminants on this build.
+pub fn supports_mouse_buttons() -> bool {
+   DISMISS_SYM.get().is_some_and(|sym| sym.button.is_some())
+}
+
+/// Decodes the button of a GPUI `MouseDownEvent` using the layout `sigs`
+/// decoded from Discord's binary. Returns `None` when `event` is null or the
+/// layout was not decoded on this build, and `Some(MouseButton::Other)` when
+/// the layout was decoded and another mouse button (such as middle) was pressed.
+///
+/// # Safety
+///
+/// `event` must be null or point to a live GPUI `MouseDownEvent`.
+pub unsafe fn mouse_button(event: *const u8) -> Option<MouseButton> {
+   if event.is_null() {
+      return None;
+   }
+   let layout = DISMISS_SYM.get()?.button?;
+   // SAFETY: caller guarantees `event` is a live `MouseDownEvent`, and
+   // `layout.offset` was decoded by `sigs::locate::modal`.
+   let raw = unsafe { event.add(layout.offset).read() };
+   if raw == layout.left {
+      Some(MouseButton::Left)
+   } else if raw == layout.right {
+      Some(MouseButton::Right)
+   } else {
+      Some(MouseButton::Other)
+   }
 }
 
 /// [`on_mouse_down`] with `data` as the listener's `self`. A zero-sized
@@ -2163,26 +2200,30 @@ pub fn install_redraw(ix: &crate::located::LazyIndex<'_>) {
 // Installation (`DllMain` / `crate::prepare`)
 // ---------------------------------------------------------------------------
 
-fn set_dismiss(found: &Dismiss, interactivity: usize) {
+fn set_dismiss(found: &Dismiss) {
+   if found.button.is_none() {
+      log::warn!(
+         "desktop mouse_down: MouseButton layout not decoded, button right-clicks disabled"
+      );
+   }
    // SAFETY: resolved and shape-checked against Discord by `sigs`.
    let _ = DISMISS_SYM.set(unsafe {
       DismissSymbols {
          push: std::mem::transmute::<usize, ListenerPushFn>(found.listener_push),
          is_hovered: std::mem::transmute::<usize, IsHoveredFn>(found.hitbox_is_hovered),
-         interactivity,
          mouse_down_listeners: found.mouse_down_listeners,
          propagate_event: found.propagate_event,
+         button: found.button,
       }
    });
 }
 
-/// Fallback on macOS if native modal resolution fails: still resolve
-/// `mouse_down` so `rowDoubleTap` keeps working.
-#[cfg(arm64_desktop)]
+/// Fallback when native modal resolution fails: still resolve standalone
+/// `mouse_down` so `rowDoubleTap` and hover listeners keep working.
 fn install_mouse_down_fallback(ix: &LazyIndex<'_>, div: &DivLayout) {
    match crate::located::get("modal::dismiss", || modal::dismiss(ix, div)) {
       Ok(found) => {
-         set_dismiss(&found, div.interactivity);
+         set_dismiss(&found);
          log::info!("desktop mouse_down: resolved {found:x?}");
       },
       Err(err) => log::warn!("desktop mouse_down: {err}, rowDoubleTap disabled"),
@@ -2206,12 +2247,11 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
       Ok(m) => m,
       Err(err) => {
          log::warn!("desktop modal: {err}, native modals disabled");
-         #[cfg(arm64_desktop)]
          install_mouse_down_fallback(ix, &gpui_layout.div);
          return;
       },
    };
-   set_dismiss(&found.dismiss, gpui_layout.div.interactivity);
+   set_dismiss(&found.dismiss);
 
    let modal_sym = match (|| -> Result<ModalSymbols, &'static str> {
       let modal_new = sret_wrap(found.modal_new)?;

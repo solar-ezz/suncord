@@ -42,19 +42,27 @@ impl<V> BoundedCache<V> {
    }
 
    pub fn insert(&mut self, key: u64, value: V) -> Option<V> {
+      self.insert_evicting(key, value).0
+   }
+
+   /// Inserts `value` for `key`, returning `(replaced, evicted)` where
+   /// `evicted` carries `(key, value)` if an entry was evicted at capacity.
+   pub fn insert_evicting(&mut self, key: u64, value: V) -> (Option<V>, Option<(u64, V)>) {
       self.next = self.next.wrapping_add(1);
       let revision = self.next;
       if let Some(entry) = self.entries.get_mut(&key) {
-         return Some(std::mem::replace(entry, (revision, value)).1);
+         return (Some(std::mem::replace(entry, (revision, value)).1), None);
       }
-      if self.entries.len() >= self.limit
+      let evicted = if self.entries.len() >= self.limit
          && let Some(oldest) = self.order.pop_front()
       {
-         self.entries.remove(&oldest);
-      }
+         self.entries.remove(&oldest).map(|(_, old)| (oldest, old))
+      } else {
+         None
+      };
       self.order.push_back(key);
       self.entries.insert(key, (revision, value));
-      None
+      (None, evicted)
    }
 
    /// Publish a result without changing the render's revision.
@@ -66,10 +74,12 @@ impl<V> BoundedCache<V> {
       Some(std::mem::replace(old, value))
    }
 
-   pub fn remove(&mut self, key: u64) {
-      if self.entries.remove(&key).is_some() {
+   pub fn remove(&mut self, key: u64) -> Option<V> {
+      let removed = self.entries.remove(&key).map(|(_, value)| value);
+      if removed.is_some() {
          self.order.retain(|entry| *entry != key);
       }
+      removed
    }
 
    pub fn clear(&mut self) {

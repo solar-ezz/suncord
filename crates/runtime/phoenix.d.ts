@@ -1431,13 +1431,33 @@ declare namespace Phoenix {
     | { frames: string[]; frameMs?: number }
   );
 
+  /// A clickable inline action link drawn beside a message accessory line on desktop.
+  interface AccessoryAction {
+    label: string;
+    /// Optional 32-bit ARGB link color.
+    color?: number;
+    onPress(): void;
+  }
+
   /// Text a `render` returns: plain, colored (32-bit ARGB), or nothing. Under a message's content,
   /// `tint` also colors the message's author and text (32-bit ARGB); `text` may then be empty.
   /// `icons` are drawn in place of `text` where the client can draw them (member and header
-  /// decorations), and `text` shows everywhere else.
+  /// decorations), and `text` shows everywhere else. On Desktop Phoenix message accessories:
+  /// `actions` appends clickable inline links and `pending` pulses the body text opacity while
+  /// async work is in flight. On Desktop Phoenix x86-64, `replaceText` also substitutes the
+  /// rendered message body without mutating Discord's store (hovering the row for 150 ms peeks the
+  /// original text).
   type Rendered =
     | string
-    | { text?: string; color?: number; tint?: number; icons?: RenderedIcon[] }
+    | {
+        text?: string;
+        color?: number;
+        tint?: number;
+        icons?: RenderedIcon[];
+        actions?: AccessoryAction[];
+        replaceText?: string;
+        pending?: boolean;
+      }
     | null
     | undefined
     | false;
@@ -1606,6 +1626,18 @@ declare namespace Phoenix {
       priority?: number;
       render(ctx: MessageContext): Rendered | Promise<Rendered>;
     }): Remover;
+    /// A floating button shown on hovered message rows. Supports SVG `icon` (or `label` text),
+    /// optional `tint`, `visible(ctx)`, left-click `onPress`, and right-click `onContextMenu`.
+    /// Drawn on Desktop Phoenix x86-64 only; returns a no-op handle elsewhere.
+    addMessageHoverButton(options: {
+      label: string;
+      icon?: Icon;
+      tint?: number;
+      priority?: number;
+      visible?(ctx: MessageContext): boolean;
+      onPress(ctx: MessageContext): void;
+      onContextMenu?(ctx: MessageContext): void;
+    }): ButtonRemover;
     /// Text or icons after a user's name in the member list and on their DM in the DM list.
     /// Absent on runtimes from before it. It runs once per user, and the result is kept until
     /// `update(userId)`.

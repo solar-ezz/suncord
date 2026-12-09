@@ -1029,6 +1029,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "message text",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         message::message_row(ix)
+            .and_then(|row| message::message_body(ix, row.func))
+            .and_then(|body| message::message_text(ix, body.func))
+            .map(|text| format!("{text:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "settings label",
       families: DESKTOP,
       run:      |ix| {

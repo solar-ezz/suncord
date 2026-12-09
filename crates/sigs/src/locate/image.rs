@@ -360,6 +360,8 @@ mod tests {
          op,
          writeback: None,
          writes,
+         mem_write: crate::index::MemWrite::None,
+         narrow: false,
          native: Native::Thumb(0),
       }
    }

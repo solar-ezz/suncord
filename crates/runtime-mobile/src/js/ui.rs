@@ -407,6 +407,15 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          Ok(handle)
       })?,
    )?;
+   // Message hover buttons are drawn on Desktop Phoenix x86-64 only.
+   ui.set(
+      "addMessageHoverButton",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Function<'js>> {
+         let handle = remover(&ctx, |_| {}, None)?;
+         handle.set("update", Function::new(ctx.clone(), || {})?)?;
+         Ok(handle)
+      })?,
+   )?;
    ui.set(
       "copy",
       Function::new(ctx.clone(), |text: String| {

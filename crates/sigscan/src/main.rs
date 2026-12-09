@@ -397,18 +397,36 @@ fn check(
             "icon names",
             locate::menu::icon_names(image).map(|names| format!("{} names", names.len())),
          );
+         let modal_found = gpui
+            .as_ref()
+            .map_err(|_| "needs the builders".to_owned())
+            .and_then(|gpui| {
+               let layouts = layouts
+                  .as_ref()
+                  .map_err(|_| "needs the layouts".to_owned())?;
+               locate::modal::modal(ix, gpui.div_into_any, &layouts.div)
+            });
          report(
             "native modal",
-            gpui
+            modal_found.as_ref().map(modal_line).map_err(Clone::clone),
+         );
+         report(
+            "mouse buttons",
+            modal_found
                .as_ref()
-               .map_err(|_| "needs the builders".to_owned())
-               .and_then(|gpui| {
-                  let layouts = layouts
+               .map(|found| found.dismiss)
+               .or_else(|_| {
+                  layouts
                      .as_ref()
-                     .map_err(|_| "needs the layouts".to_owned())?;
-                  locate::modal::modal(ix, gpui.div_into_any, &layouts.div)
+                     .map_err(|_| "needs the layouts".to_owned())
+                     .and_then(|layouts| locate::modal::dismiss(ix, &layouts.div))
                })
-               .map(|found| modal_line(&found)),
+               .and_then(|dismiss| {
+                  dismiss
+                     .button
+                     .map(|button| format!("{button:x?}"))
+                     .ok_or_else(|| "mouse button layout not decoded".to_owned())
+               }),
          );
          let header = locate::header::message_header(ix);
          report(
