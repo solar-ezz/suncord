@@ -65,7 +65,7 @@ impl Plugin for DoubleClickVoiceChannel {
       let is_double = LAST_CLICK.with_borrow_mut(|last| {
          if let Some((prev_channel, prev_at)) = *last
             && prev_channel == channel
-            && now.saturating_sub(prev_at) <= window
+            && now.checked_sub(prev_at).is_some_and(|elapsed| elapsed <= window)
          {
             *last = None;
             return true;

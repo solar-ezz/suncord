@@ -17,7 +17,10 @@ use std::collections::{
 
 use crate::{
    Found,
-   index::Index,
+   index::{
+      Func,
+      Index,
+   },
    locate::stack_arity,
    only,
 };
@@ -102,16 +105,7 @@ pub fn voice_join(ix: &Index<'_>) -> Found<VoiceJoin> {
 
    let mut wrappers = BTreeSet::new();
    for caller in gate_func.callers().iter() {
-      let parents = caller.callers();
-      if parents.len() == 1 && parents.iter().all(|parent| join_callers.contains(&parent.start)) {
-         if let Some(arity) = stack_arity(ix, caller)
-            && arity > MAX_WRAPPER_ARGS
-         {
-            return Err(format!(
-               "voice join wrapper at {:#x} takes {arity} arguments, expected at most {MAX_WRAPPER_ARGS}",
-               caller.start
-            ));
-         }
+      if is_join_target(ix, caller, &join_callers, MAX_WRAPPER_ARGS, "voice join wrapper")? {
          wrappers.insert(caller.start);
       }
    }
@@ -130,20 +124,7 @@ pub fn voice_join(ix: &Index<'_>) -> Found<VoiceJoin> {
    {
       for builder in op.callers().iter() {
          for join_fn in builder.callers().iter() {
-            let parents = join_fn.callers();
-            if parents.len() == 1
-               && parents
-                  .iter()
-                  .all(|parent| join_callers.contains(&parent.start))
-            {
-               if let Some(arity) = stack_arity(ix, join_fn)
-                  && arity > MAX_JOIN_ARGS
-               {
-                  return Err(format!(
-                     "direct voice join at {:#x} takes {arity} arguments, expected at most {MAX_JOIN_ARGS}",
-                     join_fn.start
-                  ));
-               }
+            if is_join_target(ix, join_fn, &join_callers, MAX_JOIN_ARGS, "direct voice join")? {
                joins.insert(join_fn.start);
             }
          }
@@ -159,6 +140,40 @@ pub fn voice_join(ix: &Index<'_>) -> Found<VoiceJoin> {
       wrappers,
       joins,
    })
+}
+
+/// Checks whether `func` is called by a `"join voice"` parent, rejecting any
+/// candidate that is shared with other callers or exceeds `max_args`.
+fn is_join_target(
+   ix: &Index<'_>,
+   func: &Func<'_>,
+   join_callers: &HashSet<usize>,
+   max_args: usize,
+   kind: &str,
+) -> Found<bool> {
+   let parents = func.callers();
+   if !parents
+      .iter()
+      .any(|parent| join_callers.contains(&parent.start))
+   {
+      return Ok(false);
+   }
+   if parents.len() != 1 {
+      return Err(format!(
+         "{kind} at {:#x} has {} callers, refusing shared target",
+         func.start,
+         parents.len()
+      ));
+   }
+   if let Some(arity) = stack_arity(ix, func)
+      && arity > max_args
+   {
+      return Err(format!(
+         "{kind} at {:#x} takes {arity} arguments, expected at most {max_args}",
+         func.start
+      ));
+   }
+   Ok(true)
 }
 
 /// Finds the unique small callee common to every wrapper in `wrappers`, which
