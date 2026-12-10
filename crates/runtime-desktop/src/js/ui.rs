@@ -20,6 +20,7 @@ use std::{
 
 use phoenix_runtime::{
    ChoiceSpec,
+   HeldKeys,
    IconSpec,
    MenuTarget,
    arguments::Input,
@@ -2325,7 +2326,8 @@ pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
    });
 }
 
-/// `phoenix.ui.onEvent`. Desktop sends `rowDoubleTap`, on message rows.
+/// `phoenix.ui.onEvent`. Desktop sends `rowClick` and `rowDoubleTap`, on
+/// message rows.
 fn on_event<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -2337,26 +2339,98 @@ fn on_event<'js>(
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
-   if event != "rowDoubleTap" {
-      return noop_handle(ctx);
-   }
+   let single = match event {
+      "rowClick" => true,
+      "rowDoubleTap" => false,
+      _ => return noop_handle(ctx),
+   };
    let id = NEXT_TAP.fetch_add(1, Ordering::Relaxed);
-   let mut taps = registry.double_taps.borrow_mut();
-   taps.push((id, plugin.to_owned(), handler));
-   double_click::set_active(true);
-   drop(taps);
+   row_handlers(&registry, single)
+      .borrow_mut()
+      .push((id, plugin.to_owned(), handler));
+   refresh_row_clicks(&registry);
+   drop(registry);
    Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-         let mut taps = registry.double_taps.borrow_mut();
-         taps.retain(|(held, ..)| *held != id);
-         double_click::set_active(!taps.is_empty());
+         row_handlers(&registry, single)
+            .borrow_mut()
+            .retain(|(held, ..)| *held != id);
+         refresh_row_clicks(&registry);
       }
+   })
+}
+
+type RowHandlers<'js> = RefCell<Vec<(u64, String, Function<'js>)>>;
+
+const fn row_handlers<'a, 'js>(registry: &'a Desktop<'js>, single: bool) -> &'a RowHandlers<'js> {
+   if single {
+      &registry.row_clicks
+   } else {
+      &registry.double_taps
+   }
+}
+
+/// Listens on message rows while any `rowClick` or `rowDoubleTap` handler is
+/// registered.
+pub fn refresh_row_clicks(registry: &Desktop<'_>) {
+   double_click::set_active(
+      !registry.double_taps.borrow().is_empty(),
+      !registry.row_clicks.borrow().is_empty(),
+   );
+}
+
+/// The `held` keys of a row event, absent where the OS can't tell.
+fn set_held<'js>(ctx: &Ctx<'js>, ev: &Object<'js>, held: Option<HeldKeys>) -> rquickjs::Result<()> {
+   let Some(held) = held else {
+      return Ok(());
+   };
+   let keys = Object::new(ctx.clone())?;
+   keys.set("backspace", held.backspace)?;
+   keys.set("shift", held.shift)?;
+   keys.set("ctrl", held.ctrl)?;
+   keys.set("alt", held.alt)?;
+   ev.set("held", keys)
+}
+
+/// Runs the `rowClick` handlers for a click on `message_id`. Whether one
+/// returned `true`, taking the click from Discord.
+pub fn row_click(engine: &Engine, message_id: u64, held: Option<HeldKeys>) -> bool {
+   engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
+         return false;
+      };
+      let handlers = registry
+         .row_clicks
+         .borrow()
+         .iter()
+         .map(|(_, plugin, handler)| (plugin.clone(), handler.clone()))
+         .collect::<Vec<_>>();
+      drop(registry);
+      let mut taken = false;
+      for (plugin, handler) in handlers {
+         let ev = match build_message_context(&ctx, message_id, 0, true) {
+            Ok(ev) => ev,
+            Err(err) => {
+               log::warn!("[{plugin}] onEvent rowClick: building the event: {err}");
+               return taken;
+            }
+         };
+         if let Err(err) = set_held(&ctx, &ev, held) {
+            log::warn!("[{plugin}] onEvent rowClick: setting held keys: {err}");
+            return taken;
+         }
+         match handler.call::<_, Value<'_>>((ev,)).catch(&ctx) {
+            Ok(result) => taken |= result.as_bool() == Some(true),
+            Err(err) => log::error!("[{plugin}] onEvent rowClick: {err}"),
+         }
+      }
+      taken
    })
 }
 
 /// Runs the `rowDoubleTap` handlers for a double click on `message_id`, and
 /// returns the message menu item one pressed with `ev.press`.
-pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
+pub fn double_tap(engine: &Engine, message_id: u64, held: Option<HeldKeys>) -> Option<String> {
    engine.with(|ctx| {
       let handlers = ctx
          .userdata::<Desktop<'_>>()?
@@ -2367,7 +2441,17 @@ pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
          .collect::<Vec<_>>();
       let pressed = Rc::new(RefCell::new(None::<String>));
       for (plugin, handler) in handlers {
-         let ev = build_message_context(&ctx, message_id, 0, true).ok()?;
+         let ev = match build_message_context(&ctx, message_id, 0, true) {
+            Ok(ev) => ev,
+            Err(err) => {
+               log::warn!("[{plugin}] onEvent rowDoubleTap: building the event: {err}");
+               return None;
+            }
+         };
+         if let Err(err) = set_held(&ctx, &ev, held) {
+            log::warn!("[{plugin}] onEvent rowDoubleTap: setting held keys: {err}");
+            return None;
+         }
          let into = Rc::clone(&pressed);
          let press = Function::new(ctx.clone(), move |action: String| {
             let item = action.strip_prefix("message.actions.").unwrap_or(&action);

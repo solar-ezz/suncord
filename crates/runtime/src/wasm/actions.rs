@@ -323,6 +323,59 @@ const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapMod
    }
 }
 
+/// Plugins asking about single clicks, as `(mount id, session, tag)`.
+static CLICKS: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
+
+/// Holds the list while it turns the platform's clicks on, like [`add_tap`].
+pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(), ui::UiError> {
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   let mut clicks = lock(&CLICKS);
+   if clicks.is_empty() {
+      platform.message_clicks(true).map_err(refusal)?;
+   }
+   clicks.push((id, session, tag));
+   drop(clicks);
+   Ok(())
+}
+
+pub(crate) fn remove_click(id: u64) {
+   let mut clicks = lock(&CLICKS);
+   clicks.retain(|(click, ..)| *click != id);
+   if clicks.is_empty()
+      && let Some(platform) = crate::platform()
+   {
+      let _ = platform.message_clicks(false);
+   }
+}
+
+/// Asks every plugin, so one that only watches still hears a click another
+/// takes.
+#[must_use]
+pub fn clicked(message: &str) -> bool {
+   let clicks = lock(&CLICKS).clone();
+   let lease = lease_of(message);
+   let mut taken = false;
+   for (_, session, tag) in clicks {
+      let Some(session) = session.upgrade() else {
+         continue;
+      };
+      let root = lease.root();
+      let took = session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.click.as_ref() else {
+            return Ok(false);
+         };
+         let message = accessor.with(|mut access| access.get().table.push(root))?;
+         let borrowed = Resource::new_borrow(message.rep());
+         let took = handler.call_message_clicked(accessor, tag, borrowed).await;
+         accessor.with(|mut access| access.get().table.delete(message))?;
+         took
+      });
+      taken |= took == Some(true);
+   }
+   lease.end();
+   taken
+}
+
 fn lease_of(message: &str) -> Lease {
    let parsed = serde_json::from_str::<Json>(message).unwrap_or(Json::Null);
    Lease::new(&Doc::shared(parsed), false)

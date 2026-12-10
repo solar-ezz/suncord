@@ -22,7 +22,6 @@ use rquickjs::{
 use crate::{
    accessories,
    context_menu,
-   double_click,
    emoji,
    holds,
    js::{
@@ -71,6 +70,8 @@ pub struct Desktop<'js> {
    pub sticker_pickers:  RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.onEvent("rowDoubleTap")` handlers by id and plugin.
    pub double_taps:      RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.onEvent("rowClick")` handlers by id and plugin.
+   pub row_clicks:       RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addHeaderButton` handlers by id and plugin.
    pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addComposerButton` presses by id and plugin.
@@ -174,10 +175,9 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    registry.sticker_pickers.borrow_mut().retain(|(_, plugin, _)| plugin != name);
    sticker::set_active(!registry.sticker_pickers.borrow().is_empty());
 
-   let mut taps = registry.double_taps.borrow_mut();
-   taps.retain(|(_, plugin, _)| plugin != name);
-   double_click::set_active(!taps.is_empty());
-   drop(taps);
+   registry.double_taps.borrow_mut().retain(|(_, plugin, _)| plugin != name);
+   registry.row_clicks.borrow_mut().retain(|(_, plugin, _)| plugin != name);
+   ui::refresh_row_clicks(&registry);
 
    registry
       .header_buttons

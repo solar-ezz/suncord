@@ -1,4 +1,5 @@
-//! Double clicks on message rows, for `phoenix.ui.onEvent("rowDoubleTap")`.
+//! Clicks on message rows, for `phoenix.ui.onEvent("rowClick")` and
+//! `phoenix.ui.onEvent("rowDoubleTap")`.
 //! A handler that calls `ev.press(action)` turns the click into the right
 //! click that opens the row's menu, and the menu presses that item for it.
 
@@ -19,7 +20,10 @@ use std::{
    },
 };
 
-use phoenix_runtime::Gesture;
+use phoenix_runtime::{
+   Gesture,
+   HeldKeys,
+};
 
 use crate::{
    gpui::{
@@ -44,7 +48,9 @@ const RIGHT: u8 = 3;
 const PRESS_WINDOW: Duration = Duration::from_secs(2);
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLICKS: AtomicBool = AtomicBool::new(false);
 static WASM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WASM_CLICKS: AtomicBool = AtomicBool::new(false);
 /// The message whose menu a double click pressed, and when: Discord builds a
 /// menu again on each frame it draws, so it stays empty for a moment after.
 static PRESSED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
@@ -80,9 +86,10 @@ static ROW_PRESS_VTBL: RcFnVtbl = RcFnVtbl {
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
-/// Whether a JS plugin listens for double clicks.
-pub fn set_active(active: bool) {
-   ACTIVE.store(active, Ordering::Release);
+/// Whether JS plugins listen for double clicks and for single clicks.
+pub fn set_active(double: bool, single: bool) {
+   ACTIVE.store(double, Ordering::Release);
+   CLICKS.store(single, Ordering::Release);
 }
 
 /// Whether a wasm plugin asks about double clicks.
@@ -90,8 +97,31 @@ pub fn set_wasm_active(active: bool) {
    WASM_ACTIVE.store(active, Ordering::Release);
 }
 
+/// Whether a wasm plugin asks about single clicks.
+pub fn set_wasm_clicks(active: bool) {
+   WASM_CLICKS.store(active, Ordering::Release);
+}
+
 fn active() -> bool {
-   ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire)
+   [&ACTIVE, &CLICKS, &WASM_ACTIVE, &WASM_CLICKS]
+      .iter()
+      .any(|flag| flag.load(Ordering::Acquire))
+}
+
+fn row_json(message: u64) -> String {
+   crate::rows::json(message)
+      .map_or_else(|| format!("{{\"id\":\"{message}\"}}"), |json| json.to_string())
+}
+
+/// Whether a JS or wasm plugin took a single click on `message`. Each one
+/// listening hears it.
+fn clicked(message: u64, held: Option<HeldKeys>) -> bool {
+   let js = CLICKS.load(Ordering::Acquire)
+      && phoenix_runtime::engine()
+         .is_some_and(|engine| crate::js::ui::row_click(&engine, message, held));
+   let wasm = WASM_CLICKS.load(Ordering::Acquire)
+      && phoenix_runtime::wasm_message_click(&row_json(message));
+   js || wasm
 }
 
 /// The menu item a wasm plugin picks for a double click on `message`.
@@ -99,9 +129,7 @@ fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<S
    if !WASM_ACTIVE.load(Ordering::Acquire) {
       return None;
    }
-   let json = crate::rows::json(message)
-      .map_or_else(|| format!("{{\"id\":\"{message}\"}}"), |json| json.to_string());
-   let item = match phoenix_runtime::wasm_double_tap(&json, Some(modifiers))? {
+   let item = match phoenix_runtime::wasm_double_tap(&row_json(message), Some(modifiers))? {
       Gesture::Reply => "reply",
       Gesture::Edit => "edit",
    };
@@ -310,13 +338,23 @@ unsafe fn row_press(
             event.add(BUTTON).read(),
          )
       };
-      if count != 2 || button != LEFT {
+      if button != LEFT {
          return;
       }
       let message = data as u64;
+      let held = Os::keys_held();
+      if count == 1 {
+         if clicked(message, held) {
+            modal::stop_propagation(app);
+         }
+         return;
+      }
+      if count != 2 {
+         return;
+      }
       let modifiers = Os::tap_modifiers();
       let Some(item) = phoenix_runtime::engine()
-         .and_then(|engine| crate::js::ui::double_tap(&engine, message))
+         .and_then(|engine| crate::js::ui::double_tap(&engine, message, held))
          .or_else(|| wasm_item(message, modifiers))
       else {
          return;

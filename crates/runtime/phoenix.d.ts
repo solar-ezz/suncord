@@ -1404,6 +1404,16 @@ declare namespace Phoenix {
     /// Desktop, on `rowDoubleTap`: presses the row's message menu item `action`, like
     /// `"message.actions.reply"`, without showing the menu.
     readonly press?: (action: string) => void;
+    /// Desktop, on `rowClick` and `rowDoubleTap`: the keys held down during the click. Absent
+    /// where the OS can't tell (macOS for now).
+    readonly held?: HeldKeys;
+  }
+
+  interface HeldKeys {
+    readonly backspace: boolean;
+    readonly shift: boolean;
+    readonly ctrl: boolean;
+    readonly alt: boolean;
   }
 
   interface PropPatchOptions {
@@ -1770,7 +1780,9 @@ declare namespace Phoenix {
     }): Remover;
     /// Observes or intercepts any Phoenix view event (e.g. `"rowDoubleTap"`, `"press"`),
     /// filtered by event name in Rust. With `intercept: true`, return `false` to pass the event
-    /// back to Phoenix; any other return consumes it.
+    /// back to Phoenix; any other return consumes it. Desktop Phoenix sends `"rowDoubleTap"` and
+    /// `"rowClick"` (a single left click) on message rows; a `rowClick` handler returning `true`
+    /// keeps the click from Discord.
     onEvent(
       event: string,
       handler: (ev: ViewEvent) => boolean | void,

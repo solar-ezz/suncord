@@ -1465,6 +1465,18 @@ unsafe fn swallow_press(
    });
 }
 
+/// Ends the mouse event a listener was handed with `app`, like
+/// `cx.stop_propagation()`.
+pub fn stop_propagation(app: *mut u8) {
+   if let Some(sym) = DISMISS_SYM.get()
+      && !app.is_null()
+   {
+      // SAFETY: `app` is the live `&mut App` GPUI handed the listener, and
+      // `propagate_event` is a `bool` in it, located by `sigs`.
+      unsafe { app.add(sym.propagate_event).write(0) };
+   }
+}
+
 /// Keeps a press on `div` from reaching what is drawn under it. Children
 /// bubble first, so their own listeners still run. Settings closes on a press
 /// on its backdrop, which lies under anything drawn over it.

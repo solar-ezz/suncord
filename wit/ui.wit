@@ -147,6 +147,14 @@ interface ui {
       alt: bool,
    }
 
+   /// Keys held down in Discord's window.
+   record held-keys {
+      backspace: bool,
+      shift: bool,
+      ctrl: bool,
+      alt: bool,
+   }
+
    /// What a double tap on a message starts.
    enum gesture {
       reply,
@@ -410,6 +418,11 @@ interface ui {
    /// id from the user's `guild_folders` settings. The latest picture set for a folder shows, and
    /// until it loads the folder keeps what it drew last. Desktop only.
    set-folder-icon: func(folder: u64, url: string) -> result<mounted, ui-error>;
+   /// Asks `click-handler.message-clicked` on each single left click on a message. Desktop only.
+   add-message-click: func(tag: u32) -> result<mounted, ui-error>;
+   /// The keys held down in Discord's window right now, read from the OS so a click handler sees
+   /// them. `none` on phones and macOS.
+   keys-held: func() -> option<held-keys>;
    toast: func(text: string);
    /// A banner inside Discord naming the plugin, or a system notification where Discord shows
    /// none. It closes after a few seconds unless `sticky`.
@@ -454,6 +467,15 @@ interface ui-handler {
    on-message-action: async func(tag: u32, child: option<u32>, message: borrow<message>);
    /// The first plugin to name a gesture has it run. Asked on Discord's UI thread on Desktop.
    double-tapped: func(tag: u32, message: borrow<message>) -> option<gesture>;
+}
+
+/// Apart from `ui-handler` so components built before it keep their UI callbacks.
+interface click-handler {
+   use entities.{message};
+
+   /// Whether this plugin takes a click on `message` from Discord. Every plugin asking hears each
+   /// click. Asked on Discord's UI thread, so slow work belongs in `host.defer`.
+   message-clicked: func(tag: u32, message: borrow<message>) -> bool;
 }
 
 /// The handlers for rows in the menus that are about one thing rather than a message, apart from

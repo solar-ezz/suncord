@@ -1689,6 +1689,7 @@ pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    DoubleTap(u64),
+   Click(u64),
    Page(u64),
    FolderIcon(u64),
 }
@@ -1715,6 +1716,7 @@ impl Drop for Mounted {
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
+         Self::Click(id) => actions::remove_click(id),
          Self::Page(id) => pages::close(id),
          Self::FolderIcon(id) => {
             if let Some(platform) = crate::platform() {
@@ -2446,6 +2448,25 @@ impl ui::Host for Guest {
          .table
          .push(Mounted::FolderIcon(id))
          .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn add_message_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      actions::add_click(id, self.session.clone(), tag)?;
+      self
+         .table
+         .push(Mounted::Click(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn keys_held(&mut self) -> Option<ui::HeldKeys> {
+      let held = crate::platform()?.keys_held()?;
+      Some(ui::HeldKeys {
+         backspace: held.backspace,
+         shift:     held.shift,
+         ctrl:      held.ctrl,
+         alt:       held.alt,
+      })
    }
 
    fn open_page(
