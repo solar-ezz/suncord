@@ -1073,6 +1073,87 @@ static PAGE_SLIDERS: LazyLock<Mutex<PageSliders>> = LazyLock::new(|| {
    })
 });
 
+/// A page color picker's `Entity<ColorPickerState>`, the revision of the
+/// plugin's color it shows, and the color (0xRRGGBB) last seen in the state.
+struct PageColorState {
+   entity:   RawEntity,
+   revision: Option<u64>,
+   seen:     u32,
+   /// Drawn since its page's last sweep.
+   drawn:    bool,
+}
+
+/// Page color pickers by node id, those of closed pages by page while their
+/// dialog may still fade out, and the states free for the pickers drawn next.
+struct PageColorPickers {
+   live:    HashMap<String, PageColorState>,
+   closing: HashMap<u64, HashMap<String, PageColorState>>,
+   free:    Vec<RawEntity>,
+}
+
+impl PageColorPickers {
+   /// The picker drawn as `id`, on an open page or a closing one.
+   fn find(&self, id: &str) -> Option<&PageColorState> {
+      self
+         .live
+         .get(id)
+         .or_else(|| self.closing.values().find_map(|closed| closed.get(id)))
+   }
+}
+
+static PAGE_COLOR_PICKERS: LazyLock<Mutex<PageColorPickers>> = LazyLock::new(|| {
+   Mutex::new(PageColorPickers {
+      live:    HashMap::new(),
+      closing: HashMap::new(),
+      free:    Vec::new(),
+   })
+});
+
+/// Sets page `page`'s color picker states aside: its dialog still draws them
+/// while it fades out, and the next page drawn frees them.
+pub fn recycle_color_pickers(page: u64) {
+   let prefix = format!("sunbird-tree-{page}-");
+   let mut pickers = PAGE_COLOR_PICKERS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let PageColorPickers { live, closing, .. } = &mut *pickers;
+   let ids = live
+      .keys()
+      .filter(|id| id.starts_with(&prefix))
+      .cloned()
+      .collect::<Vec<String>>();
+   let closed = ids
+      .into_iter()
+      .filter_map(|id| live.remove(&id).map(|picker| (id, picker)))
+      .collect::<HashMap<String, PageColorState>>();
+   // Kept even when empty, so a frame that began before the close makes no
+   // new state for the page, and added to, so closing again loses none.
+   closing.entry(page).or_default().extend(closed);
+   drop(pickers);
+}
+
+/// Hands the states of the pickers page `page` didn't draw this time to the
+/// pickers drawn next: nodes the plugin removed or replaced, which would
+/// otherwise keep theirs until the page closes.
+fn sweep_color_pickers(page: u64) {
+   let prefix = format!("sunbird-tree-{page}-");
+   let mut pickers = PAGE_COLOR_PICKERS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+   let PageColorPickers { live, free, .. } = &mut *pickers;
+   live.retain(|id, picker| {
+      if !id.starts_with(&prefix) {
+         return true;
+      }
+      let drawn = std::mem::replace(&mut picker.drawn, false);
+      if !drawn {
+         free.push(picker.entity);
+      }
+      drawn
+   });
+   drop(pickers);
+}
+
 /// Hands page `page`'s slider states to the sliders drawn next.
 pub fn recycle_sliders(page: u64) {
    let prefix = format!("sunbird-tree-{page}-");
@@ -1093,25 +1174,57 @@ type PageJob = Box<dyn FnOnce() + Send>;
 /// Runs page text box edits and presses on one thread in the order the frames
 /// saw them, so a page never rebuilds from two threads at once.
 fn page_work(job: impl FnOnce() + Send + 'static) {
-   static WORKER: OnceLock<Option<mpsc::Sender<PageJob>>> = OnceLock::new();
-   let worker = WORKER.get_or_init(|| {
-      let (tx, rx) = mpsc::channel::<PageJob>();
-      std::thread::Builder::new()
-         .name("sunbird-page-work".to_owned())
-         .spawn(move || {
-            while let Ok(job) = rx.recv() {
-               if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                  log::error!("desktop modal: a page job panicked");
-               }
-            }
-         })
-         .inspect_err(|err| log::warn!("desktop modal: page worker: {err}"))
-         .ok()
-         .map(|_| tx)
-   });
-   if let Some(worker) = worker {
-      let _ = worker.send(Box::new(job));
+   let _ = queue_page_work(Box::new(job));
+}
+
+/// [`page_work`], telling whether the job was queued.
+fn queued_page_work(job: impl FnOnce() + Send + 'static) -> bool {
+   queue_page_work(Box::new(job)).is_ok()
+}
+
+/// Runs `job` after the page work queued before it, or right away when there
+/// is no worker to queue it on: a page's dismissal mustn't be lost.
+pub fn page_work_or_now(job: impl FnOnce() + Send + 'static) {
+   if let Err(job) = queue_page_work(Box::new(job)) {
+      job();
    }
+}
+
+/// Queues `job` on the page worker, or hands it back when there is none. A
+/// worker that didn't start is tried again for the next job.
+fn queue_page_work(job: PageJob) -> Result<(), PageJob> {
+   static WORKER: Mutex<Option<mpsc::Sender<PageJob>>> = Mutex::new(None);
+   let mut worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner);
+   if worker.is_none() {
+      *worker = start_page_worker();
+   }
+   let sent = match worker.as_ref() {
+      Some(sender) => sender.send(job).map_err(|mpsc::SendError(job)| job),
+      None => Err(job),
+   };
+   if sent.is_err() {
+      // Gone or never started: the next job starts one.
+      *worker = None;
+   }
+   drop(worker);
+   sent
+}
+
+/// The page worker's queue, or `None` when its thread doesn't start.
+fn start_page_worker() -> Option<mpsc::Sender<PageJob>> {
+   let (tx, rx) = mpsc::channel::<PageJob>();
+   std::thread::Builder::new()
+      .name("sunbird-page-work".to_owned())
+      .spawn(move || {
+         while let Ok(job) = rx.recv() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+               log::error!("desktop modal: a page job panicked");
+            }
+         }
+      })
+      .inspect_err(|err| log::warn!("desktop modal: page worker: {err}"))
+      .ok()
+      .map(|_| tx)
 }
 
 /// Fills every page text box from its section's value again on its next
@@ -1227,6 +1340,12 @@ enum ModalAction {
    Switch(Arc<dyn Fn(bool) + Send + Sync>),
    /// A native `Select`'s options, picked by index.
    Select(Vec<OnPress>),
+   /// A page `ColorSwatches`: what picking a swatch's 0xRRGGBB does, given
+   /// the live `App`, and what its custom swatch's popout draws.
+   ColorSwatch {
+      pick:   Arc<dyn Fn(u32, *mut c_void) + Send + Sync>,
+      popout: Arc<dyn Fn() -> Option<gpui::RawAnyElement> + Send + Sync>,
+   },
    SaveCode(String),
    CopyCode,
    TogglePreview,
@@ -1257,6 +1376,9 @@ static MODAL_CLOSE_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_close_callback as *c
 static MODAL_SWITCH_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_switch_callback as *const c_void);
 static MODAL_SELECT_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_select_callback as *const c_void);
 static MODAL_BTN_VTBL: RcFnVtbl = RcFnVtbl::for_u64(modal_button_callback as *const c_void);
+static SWATCH_PICK_VTBL: RcFnVtbl = RcFnVtbl::for_u64(swatch_pick_callback as *const c_void);
+static SWATCH_POPOUT_VTBL: RcFnVtbl = RcFnVtbl::for_u64(swatch_popout_callback as *const c_void);
+static SWATCH_OPEN_VTBL: RcFnVtbl = RcFnVtbl::for_u64(swatch_open_callback as *const c_void);
 
 // `Box<dyn Fn(&MouseDownEvent, DispatchPhase, &Hitbox, &mut Window, &mut App)>`
 // vtables for zero-sized listeners, so the box holds no allocation.
@@ -1568,6 +1690,59 @@ unsafe fn modal_switch_callback(
    });
 }
 
+/// A page `ColorSwatches`' `on_change(&self, rgb, window, app)`, with the
+/// Rust ABI of the `Fn::call` slot it fills.
+unsafe fn swatch_pick_callback(
+   self_ptr: *const u64,
+   rgb: u32,
+   _window: *mut c_void,
+   app: *mut c_void,
+) {
+   if self_ptr.is_null() || app.is_null() {
+      return;
+   }
+   let _ = std::panic::catch_unwind(|| {
+      // SAFETY: `self_ptr` points to `RcInner.action_id`.
+      let id = unsafe { *self_ptr };
+      if let Some(ModalAction::ColorSwatch { pick, .. }) = lookup_modal_action(id) {
+         pick(rgb, app);
+      }
+   });
+}
+
+/// What a page `ColorSwatches`' custom swatch's popout draws, its
+/// `Fn(&self, window, app) -> AnyElement`.
+unsafe fn swatch_popout_callback(
+   self_ptr: *const u64,
+   _window: *mut c_void,
+   _app: *mut c_void,
+) -> gpui::RawAnyElement {
+   let drawn = std::panic::catch_unwind(|| {
+      // SAFETY: `self_ptr` points to `RcInner.action_id`.
+      let id = unsafe { self_ptr.as_ref() }.copied()?;
+      let Some(ModalAction::ColorSwatch { popout, .. }) = lookup_modal_action(id) else {
+         return None;
+      };
+      popout()
+   });
+   // Discord takes an element whatever happens: an empty `div` stands in, which
+   // the swatches' own builders already needed.
+   drawn
+      .ok()
+      .flatten()
+      .or_else(|| gpui::raw_div().and_then(gpui::div_any))
+      .unwrap_or_else(|| std::process::abort())
+}
+
+/// A page `ColorSwatches`' popout opening or closing, which changes nothing.
+const fn swatch_open_callback(
+   _self_ptr: *const u64,
+   _open: u8,
+   _window: *mut c_void,
+   _app: *mut c_void,
+) {
+}
+
 /// A native `Select`'s `on_change(&self, &value, window, app)`, its value
 /// the picked option's index.
 unsafe fn modal_select_callback(
@@ -1665,7 +1840,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
       ModalAction::Close => close_active(),
       ModalAction::PageButton(cb) => page_work(move || cb()),
-      ModalAction::Switch(_) | ModalAction::Select(_) => {},
+      ModalAction::Switch(_) | ModalAction::Select(_) | ModalAction::ColorSwatch { .. } => {},
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
             match phoenix_ui_desktop::copy(&code) {
@@ -3353,9 +3528,11 @@ fn build_page_body(
    page: u64,
    window: *mut c_void,
    app: *mut c_void,
+   fading: bool,
 ) -> Option<RawDiv> {
    let mut body = gpui::v_stack(14.0)?;
    gpui::style_div(&mut body, |s| s.length(s.at.size[0], W_FULL));
+   let mut trees = Vec::new();
    for (sec_idx, section) in spec.sections.iter().enumerate() {
       match section {
          ModalSection::Buttons { title, buttons } => {
@@ -3512,11 +3689,20 @@ fn build_page_body(
                on_event,
                window,
                app,
+               fading,
             };
             if let Some(div) = tree.build(root) {
                body = gpui::push_div(body, div);
             }
+            trees.push(*page);
          },
+      }
+   }
+   // A fading page draws what it had, so only an open one gives back the
+   // states of pickers it no longer draws.
+   if !fading {
+      for page in trees {
+         sweep_color_pickers(page);
       }
    }
    Some(body)
@@ -3589,6 +3775,8 @@ struct Tree<'a> {
    on_event: &'a Arc<dyn Fn(PageEvent) + Send + Sync>,
    window:   *mut c_void,
    app:      *mut c_void,
+   /// The dialog is fading out, and takes no input.
+   fading:   bool,
 }
 
 impl Tree<'_> {
@@ -3759,6 +3947,13 @@ impl Tree<'_> {
             value,
             marks,
          } => self.slider(node, [*min, *max, *step, *value], marks),
+         PageKind::ColorPicker { color, revision } => self.color_picker(node, *color, *revision),
+         PageKind::ColorSwatches {
+            color,
+            default,
+            presets,
+            revision,
+         } => self.color_swatches(node, [*color, *default], presets, *revision),
          PageKind::Progress { value, label } => {
             let mut bar = gpui::hosted::progress(&self.id(node), *value, label)?;
             let mut wrap = gpui::raw_div()?;
@@ -3857,6 +4052,189 @@ impl Tree<'_> {
          }
       });
       gpui::push_any(&mut wrap, &mut element).then_some(wrap)
+   }
+
+   /// The node's `Entity<ColorPickerState>` and the color it shows: a color
+   /// the plugin sets goes into the state unless the state shows it already,
+   /// so a pick the plugin hands back doesn't pull a drag back, and a color
+   /// the user picked goes to the plugin as `Typed`.
+   fn picker_state(
+      &self,
+      node: &PageNode,
+      id: &str,
+      color: u32,
+      revision: u64,
+   ) -> Option<(RawEntity, u32)> {
+      gpui::hosted::color_picker_state()?;
+      let mut guard = PAGE_COLOR_PICKERS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      // A page whose dialog fades out draws its pickers as they were, and
+      // makes, sets and reports none. A recycled state no color went into
+      // yet shows another page's, so it isn't drawn.
+      if self.fading || guard.closing.contains_key(&self.page) {
+         let state = guard
+            .find(id)
+            .filter(|picker| picker.seen != u32::MAX)
+            .map(|picker| (picker.entity, picker.seen));
+         drop(guard);
+         return state;
+      }
+      let PageColorPickers { live, closing, free } = &mut *guard;
+      // One page draws at a time, so a page that closed before this one drew
+      // no longer fades out, and its states are free again.
+      for (_, closed) in closing.drain() {
+         free.extend(closed.into_values().map(|picker| picker.entity));
+      }
+      if !live.contains_key(id) {
+         // A recycled state shows another page's color, so the plugin's goes
+         // in first. A new one starts at it.
+         let picker = if let Some(entity) = free.pop() {
+            PageColorState {
+               entity,
+               revision: None,
+               seen:     u32::MAX,
+               drawn:    false,
+            }
+         } else {
+            let mut entity = MaybeUninit::<RawEntity>::uninit();
+            // SAFETY: called while the overlay renders on the GPUI main
+            // thread, with that frame's live `app` and `window`.
+            let made = unsafe {
+               gpui::hosted::new_color_picker_state(
+                  entity.as_mut_ptr().cast(),
+                  self.app,
+                  self.window,
+                  color,
+               )
+            };
+            if !made {
+               return None;
+            }
+            PageColorState {
+               // SAFETY: `new_color_picker_state` wrote the entity.
+               entity:   unsafe { entity.assume_init() },
+               revision: Some(revision),
+               seen:     color,
+               drawn:    false,
+            }
+         };
+         live.insert(id.to_owned(), picker);
+      }
+      let picker = live.get_mut(id)?;
+      picker.drawn = true;
+      // SAFETY: `app` is live and the entity came from it.
+      let state = unsafe { field_ptr(self.app, &picker.entity) }.cast::<u8>();
+      if state.is_null() || state as usize == 1 {
+         return None;
+      }
+      if picker.revision != Some(revision) {
+         // SAFETY: `state` is the live `ColorPickerState`, drawn rather than
+         // updating.
+         if picker.seen != color && !unsafe { gpui::hosted::show_color(state, color) } {
+            // Tried again next frame. Until then the state shows its old
+            // color, or another page's, which isn't drawn.
+            let drawn = picker.seen != u32::MAX;
+            let state = drawn.then_some((picker.entity, picker.seen));
+            drop(guard);
+            return state;
+         }
+         picker.revision = Some(revision);
+         picker.seen = color;
+      }
+      // SAFETY: as above.
+      if let Some(shown) = unsafe { gpui::hosted::shown_color(state) }
+         && shown != picker.seen
+      {
+         let on_event = Arc::clone(self.on_event);
+         let key = node.key;
+         // Seen once queued: a pick no worker took is sent again next frame.
+         if queued_page_work(move || on_event(PageEvent::Typed(key, format!("#{shown:06x}")))) {
+            picker.seen = shown;
+         }
+      }
+      let state = (picker.entity, picker.seen);
+      drop(guard);
+      Some(state)
+   }
+
+   /// Discord's `ColorPicker` over a state entity kept per node, as
+   /// [`Self::picker_state`] keeps it.
+   fn color_picker(&self, node: &PageNode, color: u32, revision: u64) -> Option<RawDiv> {
+      let id = self.id(node);
+      let (entity, _) = self.picker_state(node, &id, color, revision)?;
+      // SAFETY: `entity` is a live `Entity<ColorPickerState>` handle.
+      let mut element = unsafe { gpui::hosted::color_picker(&id, (&raw const entity).cast()) }?;
+      let mut row = gpui::h_row(0.0, false)?;
+      gpui::push_any(&mut row, &mut element).then_some(row)
+   }
+
+   /// Discord's `ColorSwatches`, whose custom swatch opens the node's
+   /// `ColorPicker`. A swatch the user picks goes into the picker's state and
+   /// to the plugin as `Typed`.
+   fn color_swatches(
+      &self,
+      node: &PageNode,
+      [color, default]: [u32; 2],
+      presets: &[u32],
+      revision: u64,
+   ) -> Option<RawDiv> {
+      if !gpui::hosted::has_color_swatches() {
+         return None;
+      }
+      let id = self.id(node);
+      let (_, shown) = self.picker_state(node, &id, color, revision)?;
+      let (on_event, key, node_id) = (Arc::clone(self.on_event), node.key, id.clone());
+      let pick = Arc::new(move |rgb: u32, app: *mut c_void| {
+         let mut pickers = PAGE_COLOR_PICKERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+         let Some(picker) = pickers.live.get_mut(&node_id) else {
+            return;
+         };
+         // SAFETY: `app` is the live `App` the swatches lend, and the entity
+         // came from it.
+         let state = unsafe { field_ptr(app, &picker.entity) }.cast::<u8>();
+         if state.is_null() || state as usize == 1 || picker.seen == rgb {
+            return;
+         }
+         // SAFETY: `state` is the live `ColorPickerState`, which a click on a
+         // swatch doesn't update.
+         if !unsafe { gpui::hosted::show_color(state, rgb) } {
+            return;
+         }
+         let on_event = Arc::clone(&on_event);
+         // Queued before the lock goes, so a dismissal that sets the picker
+         // aside runs after it. A pick no worker took stays unseen, and the
+         // next frame finds the state showing it and sends it.
+         if queued_page_work(move || on_event(PageEvent::Typed(key, format!("#{rgb:06x}")))) {
+            picker.seen = rgb;
+         }
+         drop(pickers);
+      });
+      let drawn = id.clone();
+      let popout = Arc::new(move || {
+         let pickers = PAGE_COLOR_PICKERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+         let entity = pickers.find(&drawn)?.entity;
+         drop(pickers);
+         // SAFETY: `entity` is a live `Entity<ColorPickerState>` handle,
+         // kept while its page is open.
+         unsafe {
+            gpui::hosted::color_picker(&format!("{drawn}-picker"), (&raw const entity).cast())
+         }
+      });
+      let action = register_modal_action(ModalAction::ColorSwatch { pick, popout });
+      let calls = gpui::hosted::SwatchCalls {
+         on_change: &raw const SWATCH_PICK_VTBL,
+         popout:    &raw const SWATCH_POPOUT_VTBL,
+         on_open:   &raw const SWATCH_OPEN_VTBL,
+         action_id: action,
+      };
+      let mut element = gpui::hosted::color_swatches(&id, default, presets, shown, &calls)?;
+      let mut row = gpui::h_row(0.0, false)?;
+      gpui::push_any(&mut row, &mut element).then_some(row)
    }
 
    /// A key no other node's `ElementId` uses: the page id's low half and the
@@ -4254,7 +4632,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       Vec<RawButton>,
    ) = match modal_snapshot {
       Snapshot::Page(spec) => {
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let body = build_page_body(msym, &spec, instance_id, window, app, !interactive);
          let buttons = spec.sections.iter().filter_map(|section| {
             match section {
                ModalSection::Footer(buttons) => Some(buttons),
@@ -4352,7 +4730,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             title: spec.title,
             sections,
          };
-         let body = build_page_body(msym, &spec, instance_id, window, app);
+         let body = build_page_body(msym, &spec, instance_id, window, app, !interactive);
          (spec.title, None, 2, body, footer)
       },
       Snapshot::CodeEditor(ed) => {

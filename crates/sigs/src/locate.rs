@@ -686,6 +686,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "color picker",
+      families: DESKTOP,
+      run:      |ix| hosted::color::color_picker(ix).map(|found| hosted::shown(found.as_ref())),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "color swatches",
+      families: DESKTOP,
+      run:      |ix| {
+         hosted::swatches::color_swatches(ix).map(|found| hosted::shown(found.as_ref()))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "checkbox",
       families: DESKTOP,
       run:      |ix| hosted::checkbox::checkbox(ix).map(|found| hosted::shown(found.as_ref())),

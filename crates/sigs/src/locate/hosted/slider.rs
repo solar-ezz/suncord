@@ -284,7 +284,7 @@ fn reads_only_value(ix: &Index<'_>, steps: &[crate::index::Step], value: Reg) ->
 /// `(base, offset)` of each 4-byte float field a step reads or writes,
 /// which `Op` leaves out: x86 `movss` and arm64 `ldr`, `str`, `ldur`, `stur`,
 /// `ldp` and `stp` of `s` registers.
-fn floats(ix: &Index<'_>, step: &crate::index::Step) -> Vec<(Reg, isize)> {
+pub(crate) fn floats(ix: &Index<'_>, step: &crate::index::Step) -> Vec<(Reg, isize)> {
    use iced_x86::{
       Decoder,
       DecoderOptions,

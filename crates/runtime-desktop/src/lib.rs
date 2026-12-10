@@ -997,7 +997,11 @@ impl Platform for Desktop {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
          modal::recycle_sliders(id);
-         phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
+         modal::recycle_color_pickers(id);
+         // After the picks and edits its last frames queued.
+         modal::page_work_or_now(move || {
+            phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
+         });
       });
       let shown = modal::open_page_closing(page_modal(id, page), Some(dismissed));
       PAGES
@@ -1027,6 +1031,7 @@ impl Platform for Desktop {
          modal::close_page(shown);
       }
       modal::recycle_sliders(id);
+      modal::recycle_color_pickers(id);
    }
 
    fn take(&self, plugin: &str, tweak: Tweak) -> Result<Holding, UiRefusal> {
@@ -1642,6 +1647,8 @@ impl Platform for Desktop {
          PageControl::Radio => gpui::hosted::has_radio(),
          PageControl::Checkbox => gpui::hosted::has_checkbox(),
          PageControl::Badge => gpui::hosted::has_badge(),
+         PageControl::ColorPicker => gpui::hosted::has_color_picker() && modal::has_entities(),
+         PageControl::ColorSwatches => gpui::hosted::has_color_swatches() && modal::has_entities(),
       };
       if drawn && modal::hooked() && gpui::supports_push_any() {
          Ok(())

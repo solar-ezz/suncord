@@ -117,6 +117,14 @@ interface ui {
       color: option<rgb>,
    }
 
+   /// Swatches for `default` and each preset, then a custom one showing `color` when it is
+   /// neither.
+   record color-swatches {
+      color: rgb,
+      default: rgb,
+      presets: list<rgb>,
+   }
+
    enum dialog-size { small, medium, large }
 
    record dialog {
@@ -196,6 +204,18 @@ interface ui {
       create-badge: static func(tag: u32, badge: badge) -> result<node, ui-error>;
       /// `wrong-kind` on a node not made with `create-badge`.
       update-badge: func(badge: badge) -> result<_, ui-error>;
+      /// Discord's color picker at `color`. Picking sends `input` with the color as `#rrggbb`, and
+      /// the pick stays until the plugin sets another color. Refused like `create-segmented` where
+      /// there is none.
+      create-color-picker: static func(tag: u32, color: rgb) -> result<node, ui-error>;
+      /// `wrong-kind` on a node not made with `create-color-picker`.
+      update-color-picker: func(color: rgb) -> result<_, ui-error>;
+      /// Discord's color swatches, whose custom swatch opens the color picker in a popout. Picking
+      /// sends `input` like `create-color-picker`. Refused like `create-segmented` where there are
+      /// none.
+      create-color-swatches: static func(tag: u32, swatches: color-swatches) -> result<node, ui-error>;
+      /// `wrong-kind` on a node not made with `create-color-swatches`.
+      update-color-swatches: func(swatches: color-swatches) -> result<_, ui-error>;
    }
 
    /// 0xAARRGGBB.

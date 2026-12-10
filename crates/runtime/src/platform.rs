@@ -480,6 +480,23 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Discord's color picker at `color` (0xRRGGBB). Picking reports
+   /// [`PageEvent::Typed`] with the color as `#rrggbb`. `revision` changes
+   /// each time the plugin sets the color, even to the one it had, which then
+   /// replaces the user's pick.
+   ColorPicker {
+      color:    u32,
+      revision: u64,
+   },
+   /// Discord's color swatches: one for `default`, one per preset and a
+   /// custom one opening the color picker, each 0xRRGGBB. Picking reports,
+   /// and `revision` changes, like [`PageKind::ColorPicker`].
+   ColorSwatches {
+      color:    u32,
+      default:  u32,
+      presets:  Vec<u32>,
+      revision: u64,
+   },
 }
 
 /// A tick under a [`PageKind::Slider`].
@@ -499,6 +516,8 @@ pub enum PageControl {
    Radio,
    Checkbox,
    Badge,
+   ColorPicker,
+   ColorSwatches,
 }
 
 /// What the user did on a wasm plugin's page.

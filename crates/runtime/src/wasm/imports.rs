@@ -2289,6 +2289,50 @@ impl ui::HostNode for Guest {
       self.update_made(&node, Made::Slider(slider))
    }
 
+   fn create_color_picker(&mut self, tag: u32, color: u32) -> Result<Resource<Node>, ui::UiError> {
+      self.create_control(
+         tag,
+         PageControl::ColorPicker,
+         Made::ColorPicker {
+            color,
+            revision: pages::color_revision(),
+         },
+      )
+   }
+
+   fn update_color_picker(&mut self, node: Resource<Node>, color: u32) -> Result<(), ui::UiError> {
+      self.update_made(&node, Made::ColorPicker {
+         color,
+         revision: pages::color_revision(),
+      })
+   }
+
+   fn create_color_swatches(
+      &mut self,
+      tag: u32,
+      swatches: ui::ColorSwatches,
+   ) -> Result<Resource<Node>, ui::UiError> {
+      self.create_control(
+         tag,
+         PageControl::ColorSwatches,
+         Made::ColorSwatches {
+            swatches,
+            revision: pages::color_revision(),
+         },
+      )
+   }
+
+   fn update_color_swatches(
+      &mut self,
+      node: Resource<Node>,
+      swatches: ui::ColorSwatches,
+   ) -> Result<(), ui::UiError> {
+      self.update_made(&node, Made::ColorSwatches {
+         swatches,
+         revision: pages::color_revision(),
+      })
+   }
+
    fn set_code_highlight(&mut self, node: Resource<Node>, enabled: bool) -> Result<(), ui::UiError> {
       let tree = self.tree(&node)?;
       let mut data = lock(&tree);
