@@ -1666,7 +1666,13 @@ declare namespace Phoenix {
       onPress?(ctx: MessageContext): void;
       /// Makes the row a submenu of these. Desktop shows a native submenu, or the rows inline on a
       /// build without one to copy; phones ignore it for now and need `onPress`.
-      children?: { label: string; icon?: Icon; danger?: boolean; onPress(ctx: MessageContext): void }[];
+      children?: {
+        label: string;
+        icon?: Icon;
+        danger?: boolean;
+        visible?(ctx: MessageContext): boolean | Promise<boolean>;
+        onPress(ctx: MessageContext): void;
+      }[];
     }): Remover;
     /// A row in the context menu on a person (the member list, a message's
     /// author, a voice channel, a DM), on a channel in the channel list, or on
@@ -1684,7 +1690,13 @@ declare namespace Phoenix {
       /// Required unless `children` is given.
       onPress?(ctx: MenuContext): void;
       /// Makes the row a submenu of these.
-      children?: { label: string; icon?: Icon; danger?: boolean; onPress(ctx: MenuContext): void }[];
+      children?: {
+        label: string;
+        icon?: Icon;
+        danger?: boolean;
+        visible?(ctx: MenuContext): boolean | Promise<boolean>;
+        onPress(ctx: MenuContext): void;
+      }[];
       /// Asked as the submenu opens, so a row can say what pressing it will do
       /// for what the menu is on ("Unfavorite" rather than "Favorite"). Return
       /// one entry per `children` row; anything else leaves them as registered.

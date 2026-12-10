@@ -1060,7 +1060,7 @@ fn add_action<'js>(
             icon: checked_icon(ctx, plugin, child.get("icon")?)?,
             danger: child.get::<_, Option<bool>>("danger")?.unwrap_or(false),
             priority: i32::try_from(order).unwrap_or(i32::MAX),
-            visible: None,
+            visible: child.get::<_, Option<Function<'js>>>("visible")?,
             relabel: None,
             on_press: child.get("onPress")?,
             parent: Some(id),

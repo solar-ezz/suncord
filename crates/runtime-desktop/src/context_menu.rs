@@ -1053,6 +1053,37 @@ fn shown(action: u64, target: Target, ask: impl FnOnce() -> Option<bool>) -> boo
    answer
 }
 
+/// Whether `action` (top-level or submenu child) should appear for `target`.
+fn is_action_visible(action: &ActionMeta, target: Target) -> bool {
+   if !action.has_visible {
+      return true;
+   }
+   let kind = target.kind();
+   match (action.owner, target) {
+      (Owner::Wasm { action: id, .. }, Target::Message { id: message, channel }) => {
+         shown(action.id, target, || {
+            phoenix_runtime::wasm_action_asked(id, &message_json(message, channel))
+         })
+      },
+      (Owner::Wasm { action: id, .. }, _) => {
+         shown(action.id, target, || {
+            phoenix_runtime::wasm_menu_asked(id, kind, target.id())
+         })
+      },
+      (Owner::Tab(_), _) => true,
+      (Owner::Js, Target::Message { id, channel }) => shown(action.id, target, || {
+         phoenix_runtime::try_engine().map(|engine| {
+            crate::js::ui::check_action_visible(&engine, action.id, id, channel)
+         })
+      }),
+      (Owner::Js, _) => shown(action.id, target, || {
+         phoenix_runtime::try_engine().map(|engine| {
+            crate::js::ui::check_menu_visible(&engine, action.id, kind, target.id())
+         })
+      }),
+   }
+}
+
 fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Target) {
    let kind = target.kind();
    let actions: Vec<ActionMeta> = ACTIONS.read().map_or_else(
@@ -1072,34 +1103,7 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
    let visible: Vec<&ActionMeta> = actions
       .iter()
       .filter(|action| action.parent.is_none())
-      .filter(|action| {
-         if !action.has_visible {
-            return true;
-         }
-         match (action.owner, target) {
-            (Owner::Wasm { action: id, .. }, Target::Message { id: message, channel }) => {
-               shown(action.id, target, || {
-                  phoenix_runtime::wasm_action_asked(id, &message_json(message, channel))
-               })
-            },
-            (Owner::Wasm { action: id, .. }, _) => {
-               shown(action.id, target, || {
-                  phoenix_runtime::wasm_menu_asked(id, kind, target.id())
-               })
-            },
-            (Owner::Tab(_), _) => true,
-            (Owner::Js, Target::Message { id, channel }) => shown(action.id, target, || {
-               phoenix_runtime::try_engine().map(|engine| {
-                  crate::js::ui::check_action_visible(&engine, action.id, id, channel)
-               })
-            }),
-            (Owner::Js, _) => shown(action.id, target, || {
-               phoenix_runtime::try_engine().map(|engine| {
-                  crate::js::ui::check_menu_visible(&engine, action.id, kind, target.id())
-               })
-            }),
-         }
-      })
+      .filter(|action| is_action_visible(action, target))
       .collect();
    if visible.is_empty() {
       return;
@@ -1138,6 +1142,7 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
             parent: action.id,
             target,
          });
+         inline.retain(|child| is_action_visible(child, target));
          for child in &inline {
             if let Some(mut item) = action_item(syms, child, target) {
                // SAFETY: `vec_push` copies one `MenuItem`, which fits `item`.
@@ -1383,6 +1388,7 @@ unsafe extern "C" fn build_submenu(out: *mut RawMenuVec, data: *const u64) -> *m
          },
       );
       relabel(&mut children, pending);
+      children.retain(|child| is_action_visible(child, pending.target));
       for child in &children {
          if let Some(mut item) = action_item(syms, child, pending.target) {
             // SAFETY: `out` is the empty `Vec<MenuItem>` written above, grown
