@@ -1077,14 +1077,17 @@ declare namespace Phoenix {
     readonly fonts?: Fonts;
   }
 
-  /// Each method is absent when this build's code for it was not found. The change applies while
-  /// any plugin holds it, until the returned function runs.
+  /// Optional methods are absent when this build's code for them was not found. The change applies
+  /// while any plugin holds it, until the returned function runs.
   interface Spotify {
     /// Spotify keeps playing after 30 seconds of talking in voice, instead of pausing.
     keepPlayingInVoice?(): Remover;
     /// The Spotify activity stays in your presence while you are idle. Discord's setting for
     /// showing Spotify still applies.
     keepActivityWhenIdle?(): Remover;
+    /// Allows using Spotify Listen Along without a Spotify Premium subscription. Always present on
+    /// `phoenix.spotify` and returns a no-op handle when this build's sites were not found.
+    freeListenAlong(): Remover;
   }
 
   /// Installed font family names, like `"Pretendard"`. An empty or missing one keeps Discord's.

@@ -1,7 +1,12 @@
 //! Spotify behaviors `phoenix.spotify` turns off, each a one-instruction
 //! rewrite of `libdiscord/crates/ops-spotify` and the presence builder.
 
-use phoenix_hook::pattern::Pattern;
+use std::collections::BTreeSet;
+
+use phoenix_hook::{
+   arm64::Insn,
+   pattern::Pattern,
+};
 
 use crate::{
    Found,
@@ -9,10 +14,15 @@ use crate::{
       Func,
       Index,
       Isa,
+      Native,
       Op,
       Reg,
+      Step,
    },
-   locate::CodePatch,
+   locate::{
+      CodePatch,
+      arm64_b,
+   },
 };
 
 const NO_THUMB: &str = "Desktop Phoenix has no Thumb-2 build";
@@ -168,6 +178,276 @@ pub fn idle_activity(ix: &Index<'_>) -> Found<CodePatch> {
             .ok_or_else(|| format!("{patch_at:#x} is unmapped"))?;
          CodePatch::at(ix, patch_at, &arm64::mov_from_shown(csel).to_le_bytes())
       },
+   }
+}
+
+/// The cached-premium check at the start of every listen-along entry point,
+/// rewritten to take its "already premium" branch unconditionally.
+///
+/// Each listen-along flow checks the cached `Option<bool>` (`0 = Some(false)`,
+/// `1 = Some(true)`, `2 = None`) for `== 1` and jumps straight to the
+/// playback start (just before calling the active-device lookup shared with
+/// `spotify: listen along`). When that branch falls through, it fetches
+/// `/v1/me`, checks `product == "premium"`, and branches past the start on
+/// `!= 1` to return `NotPremium`.
+///
+/// - x86-64 compares the cached byte with `1` (clearing OF for 0, 1 and 2)
+///   and branches with `je`; changing the condition nibble to `jno` (`0x1`)
+///   always takes the jump in one byte.
+/// - arm64 branches with `b.eq`; rewriting it to `b target` always takes it.
+pub fn free_listen_along(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
+   // The active-device lookup is shared by `spotify: listen along` and the
+   // listen-along entry points, and nothing else.
+   const MAX_CALLERS: usize = 16;
+
+   let listen_along = ix
+      .literal(b"spotify: listen along")
+      .one("spotify listen along")?;
+   let mut seen = BTreeSet::new();
+   let mut matched = Vec::new();
+   for callee in listen_along.calls() {
+      if !seen.insert(callee) {
+         continue;
+      }
+      let Ok(helper) = ix.func(callee) else {
+         continue;
+      };
+      let callers = helper.flat_callers();
+      if !(2..=MAX_CALLERS).contains(&callers.len()) {
+         continue;
+      }
+      let entries = callers
+         .into_iter()
+         .filter(|caller| caller.start != listen_along.start)
+         .collect::<Vec<_>>();
+      if entries.is_empty() {
+         continue;
+      }
+      let mut patches = Vec::with_capacity(entries.len());
+      let mut all_ok = true;
+      for entry in &entries {
+         if let Some(patch) = listen_along_patch(ix, entry, callee)? {
+            patches.push(patch);
+         } else {
+            all_ok = false;
+            break;
+         }
+      }
+      if all_ok {
+         matched.push(patches);
+      }
+   }
+   let mut patches = match matched.len() {
+      1 => matched.pop().unwrap_or_default(),
+      count => {
+         return Err(format!(
+            "spotify free listen along helper matched {count} times"
+         ));
+      },
+   };
+   patches.sort_unstable_by_key(|patch| patch.site);
+   Ok(patches)
+}
+
+/// The cached-premium `je` / `b.eq` skip in one listen-along entry function
+/// `entry` calling `active_account`, verified against the post-`/me` reject
+/// guard right before its target.
+fn listen_along_patch(
+   ix: &Index<'_>,
+   entry: &Func<'_>,
+   active_account: usize,
+) -> Found<Option<CodePatch>> {
+   // Instructions between the start-of-sync join point and `active_account`,
+   // and between a compare and its conditional branch.
+   const START_TO_CALL: usize = 48;
+   const CMP_REACH: usize = 2;
+   const GUARD_REACH: usize = 3;
+
+   let steps = entry.steps();
+   let call_indices = steps
+      .iter()
+      .enumerate()
+      .filter_map(|(idx, step)| {
+         let callee = match step.op {
+            Op::Call(target) => entry.through_outlined(target),
+            Op::Jump(target) if !(entry.start..entry.end).contains(&target) => {
+               entry.through_outlined(target)
+            },
+            _ => None,
+         };
+         (callee == Some(active_account)).then_some(idx)
+      })
+      .collect::<Vec<_>>();
+   let mut branches = Vec::new();
+   for call_idx in call_indices {
+      let call_at = steps[call_idx].at;
+      for cmp_idx in 0..call_idx {
+         if !is_cmp_one(steps[cmp_idx]) {
+            continue;
+         }
+         let mut branch = None;
+         for &step in &steps[cmp_idx + 1..call_idx.min(cmp_idx + 1 + CMP_REACH)] {
+            if is_branch_eq(ix, step) {
+               branch = Some(step);
+               break;
+            }
+            if !preserves_flags(ix, step) {
+               break;
+            }
+         }
+         let Some(branch) = branch else {
+            continue;
+         };
+         let Op::Branch(target) = branch.op else {
+            continue;
+         };
+         if !(branch.at < target && target < call_at) {
+            continue;
+         }
+         let Some(target_idx) = steps.iter().position(|step| step.at == target) else {
+            continue;
+         };
+         if call_idx.saturating_sub(target_idx) > START_TO_CALL {
+            continue;
+         }
+         let guard_start = target_idx.saturating_sub(GUARD_REACH);
+         if has_reject_guard(ix, &steps, guard_start, target_idx, target) {
+            branches.push((branch, target));
+         }
+      }
+   }
+   branches.sort_unstable_by_key(|&(branch, _)| branch.at);
+   branches.dedup_by_key(|(branch, _)| branch.at);
+   match branches[..] {
+      [] => Ok(None),
+      [(branch, target)] => patch_always_take(ix, branch, target).map(Some),
+      _ => {
+         Err(format!(
+            "spotify listen along premium check matched {} times in {entry:?}",
+            branches.len()
+         ))
+      },
+   }
+}
+
+const fn is_cmp_one(step: Step) -> bool {
+   matches!(
+      step.op,
+      Op::CmpMem {
+         size: 1,
+         value: 1,
+         ..
+      } | Op::Cmp { value: 1, .. }
+   )
+}
+
+fn is_branch_eq(ix: &Index<'_>, step: Step) -> bool {
+   if !matches!(step.op, Op::Branch(_)) {
+      return false;
+   }
+   match (ix.isa, step.native) {
+      #[cfg(desktop_locators)]
+      (Isa::X86_64 { .. }, Native::X86(mnemonic)) => mnemonic == iced_x86::Mnemonic::Je,
+      (Isa::Aarch64, Native::Arm64(Insn::BCond { cond: 0, .. })) => true,
+      _ => false,
+   }
+}
+
+fn preserves_flags(ix: &Index<'_>, step: Step) -> bool {
+   match (ix.isa, step.native) {
+      #[cfg(desktop_locators)]
+      (Isa::X86_64 { .. }, Native::X86(_)) => {
+         ix.image.read(step.at, usize::from(step.len)).is_some_and(|code| {
+            let insn =
+               iced_x86::Decoder::new(64, code, iced_x86::DecoderOptions::NONE).decode();
+            insn.rflags_modified() == 0
+         })
+      },
+      (
+         Isa::Aarch64,
+         Native::Arm64(
+            Insn::Adrp { .. }
+            | Insn::Adr { .. }
+            | Insn::AddImm { .. }
+            | Insn::Load { .. }
+            | Insn::LoadReg { .. }
+            | Insn::Store { .. }
+            | Insn::MovZ { .. }
+            | Insn::MovK { .. }
+            | Insn::MovN { .. }
+            | Insn::Bic { .. }
+            | Insn::MovReg { .. }
+            | Insn::Cset { .. }
+            | Insn::Csinc { .. },
+         ),
+      ) => true,
+      _ => false,
+   }
+}
+
+fn precedes_cmp_one(ix: &Index<'_>, steps: &[Step], branch_idx: usize) -> bool {
+   for &step in steps[branch_idx.saturating_sub(2)..branch_idx].iter().rev() {
+      if is_cmp_one(step) {
+         return true;
+      }
+      if !preserves_flags(ix, step) {
+         return false;
+      }
+   }
+   false
+}
+
+fn has_reject_guard(
+   ix: &Index<'_>,
+   steps: &[Step],
+   guard_start: usize,
+   target_idx: usize,
+   target: usize,
+) -> bool {
+   (guard_start..target_idx).any(|idx| {
+      let step = steps[idx];
+      let Op::Branch(reject) = step.op else {
+         return false;
+      };
+      if reject <= target {
+         return false;
+      }
+      match (ix.isa, step.native) {
+         #[cfg(desktop_locators)]
+         (Isa::X86_64 { .. }, Native::X86(mnemonic)) if mnemonic == iced_x86::Mnemonic::Jne => {
+            precedes_cmp_one(ix, steps, idx)
+         },
+         (
+            Isa::Aarch64,
+            Native::Arm64(
+               Insn::Cbz { nonzero: false, .. }
+               | Insn::Tbz {
+                  bit: 0,
+                  nonzero: false,
+                  ..
+               },
+            ),
+         ) => true,
+         (Isa::Aarch64, Native::Arm64(Insn::BCond { cond: 1, .. })) => {
+            precedes_cmp_one(ix, steps, idx)
+         },
+         _ => false,
+      }
+   })
+}
+
+fn patch_always_take(ix: &Index<'_>, branch: Step, target: usize) -> Found<CodePatch> {
+   match ix.isa {
+      #[cfg(desktop_locators)]
+      Isa::X86_64 { .. } => {
+         match ix.image.read(branch.at, 2) {
+            Some(&[0x0F, 0x84]) => CodePatch::at(ix, branch.at + 1, &[0x81]),
+            Some(&[0x74, _]) => CodePatch::at(ix, branch.at, &[0x71]),
+            _ => Err(format!("{:#x} is no je branch", branch.at)),
+         }
+      },
+      Isa::Aarch64 => CodePatch::at(ix, branch.at, &arm64_b(branch.at, target)?.to_le_bytes()),
+      Isa::Thumb2 => Err(NO_THUMB.into()),
    }
 }
 

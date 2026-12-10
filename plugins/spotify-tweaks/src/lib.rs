@@ -2,6 +2,14 @@
 #[expect(dead_code, reason = "the host reads these switches itself")]
 struct Options {
    #[setting(
+      key = "freeListenAlong",
+      title = "Free listen along",
+      description = "Listen along with other Spotify listeners without Spotify Premium",
+      default = false,
+      tweak = SpotifyFreeListenAlong
+   )]
+   free_listen_along:       bool,
+   #[setting(
       key = "keepPlayingInVoice",
       title = "No auto-pause",
       description = "Keep Spotify playing after 30 seconds of talking in voice",
@@ -25,8 +33,8 @@ struct SpotifyTweaks;
    platform: "desktop",
    settings: Options,
    grants: [],
-   description: "Keeps Spotify playing while you talk in voice and keeps its activity while you are idle",
-   version: "0.2.0",
+   description: "Keeps Spotify playing in voice, keeps activity while idle, and allows listening along without Spotify Premium",
+   version: "0.3.0",
    author: "spikers",
 )]
 impl Plugin for SpotifyTweaks {}

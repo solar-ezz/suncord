@@ -1611,7 +1611,7 @@ fn hold_handle<'js>(ctx: &Ctx<'js>, plugin: &str, hold: Hold) -> rquickjs::Resul
    let Some(id) = holds::take(plugin, hold) else {
       return noop_handle(ctx);
    };
-   Function::new(ctx.clone(), move || holds::release(id))
+   Function::new(ctx.clone(), move || holds::release(id)).inspect_err(|_| holds::release(id))
 }
 
 /// `phoenix.ui.collapseChannels`: the channel sidebar stays collapsed while
@@ -1642,6 +1642,13 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
          )?;
       }
    }
+   let owner = plugin.to_owned();
+   object.set(
+      "freeListenAlong",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         hold_handle(&ctx, &owner, Hold::Spotify(Tweak::FreeListenAlong))
+      })?,
+   )?;
    Ok(object)
 }
 

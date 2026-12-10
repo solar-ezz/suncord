@@ -556,6 +556,15 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| spotify::idle_activity(ix).map(|patch| format!("{patch:x?}")),
    },
+   Locator {
+      name:     "spotify listen along",
+      families: DESKTOP,
+      run:      |ix| {
+         spotify::free_listen_along(ix).map(|patches| {
+            format!("{} sites {patches:x?}", patches.len())
+         })
+      },
+   },
    #[cfg(desktop_locators)]
    Locator {
       name:     "gpui builders",
@@ -2018,7 +2027,6 @@ fn x86_enforced_shape(ix: &Index<'_>, body: &[Step], this: Reg) -> bool {
 }
 
 /// `b target` at `site`.
-#[cfg(desktop_locators)]
 pub(crate) fn arm64_b(site: usize, target: usize) -> Found<u32> {
    const B: u32 = 0x1400_0000;
    const REACH: isize = 1 << 27;
