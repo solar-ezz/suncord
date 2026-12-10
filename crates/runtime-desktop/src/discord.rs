@@ -1342,17 +1342,17 @@ unsafe fn replace_host_vec(
       vec.len = new_body.len();
       return;
    }
-   // Needs growth: use the host's own `__rust_alloc` and `__rust_dealloc`.
-   let (Some(alloc), Some(dealloc)) = (installed.host_alloc, installed.host_dealloc) else {
+   // Needs growth: use the host's own allocator (`installed.host_alloc` or
+   // `gpui::host_alloc`) and `__rust_dealloc`.
+   let Some(dealloc) = installed.host_dealloc else {
       log::warn!("discord onResponse: cannot grow response body without host allocator");
       return;
    };
    let new_len = new_body.len();
-   // SAFETY: calls host's `__rust_alloc(new_len, 1)`.
-   let new_ptr = unsafe { alloc(new_len, 1) };
-   if new_ptr.is_null() {
+   let Some(new_ptr) = host_alloc(new_len, 1) else {
+      log::warn!("discord onResponse: cannot grow response body without host allocator");
       return;
-   }
+   };
    // SAFETY: copies `new_len` bytes into freshly allocated host buffer.
    unsafe { ptr::copy_nonoverlapping(new_body.as_ptr(), new_ptr, new_len) };
    if vec.cap > 0 && !vec.ptr.is_null() {
