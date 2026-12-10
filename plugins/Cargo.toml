@@ -25,6 +25,8 @@ members  = [
   "hide-composer-buttons",
   "member-count",
   "message-latency",
+  "message-logger",
+  "missmenot-account-backup",
   "more-quick-reactions",
   "native-titlebar",
   "new-guild-settings",

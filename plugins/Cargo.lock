@@ -291,6 +291,22 @@ dependencies = [
 ]
 
 [[package]]
+
+name = "message-logger"
+version = "0.4.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+name = "missmenot-account-backup"
+version = "1.1.2"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
+
 name = "more-quick-reactions"
 version = "0.1.0"
 dependencies = [
