@@ -51,6 +51,7 @@ Read this file before changing code. Every fact here cost someone hours to learn
 | `frida/` | Optional Frida gadget bootstrap for x86 debugging. |
 | `scripts/*.nu` | `phoenix.nu` builds, patches, and installs on a phone; `site.nu` builds the site's native libs and wasm. |
 | `scripts/sunbird-{linux,macos}.sh` | Desktop installers served by the site. Each creates a launcher that fetches the loader before every start and never patches Discord's files (the Linux one swaps in a build the Updater tab staged). |
+| `scripts/package-linux.sh`, `packaging/linux/` | System packages (.deb, .rpm, Arch, relocatable .tar.gz) for x86-64 and arm64, built with cargo-zigbuild and nfpm into `target/packages`. They ship a loader and `sunbird-linux.sh`, and `/usr/bin/sunbird` seeds the per-user launcher home from them on first start, since in-app updates, restarts and the login entry all go through that launcher. |
 | `scripts/install-discord.sh` | Installs a pinned or channel-latest Discord Phoenix into a per-user folder marked `.install-discord`, then Sunbird. On Linux only that folder is updated in place. |
 | `scripts/dev.ps1` | Windows dev loop (details below). |
 | `scripts/dev.nu` | Nushell version of `dev.ps1 -Desktop` and its debug-shell switches (`nu scripts/dev.nu --help`). |

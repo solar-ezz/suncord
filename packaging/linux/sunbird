@@ -1,0 +1,129 @@
+#!/bin/sh
+# Starts Discord Phoenix with Sunbird from a .deb, .rpm, Arch package or
+# tarball. The package carries a loader and the site's installer; this sets up
+# the per-user install that `sunbird-linux.sh` makes, since Sunbird's in-app
+# loader updates, restarts and login entry all go through that launcher.
+#
+#   sunbird [--no-runtime] [discord args...]
+#   sunbird --discord /path/to/discord-phoenix-or.AppImage
+#   sunbird --install-discord [--channel prerelease]
+#   sunbird --uninstall
+set -eu
+
+root=$(dirname "$(dirname "$(realpath "$0")")")
+# The scripts sit beside the loader rather than in share/, which unpacked into
+# ~/.local would be the launcher's own home that --uninstall removes.
+lib=$root/lib/sunbird
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+home=$data/sunbird
+
+say() {
+   echo "sunbird: $1" >&2
+   if [ ! -t 2 ] && command -v notify-send >/dev/null 2>&1; then
+      notify-send -a Sunbird Sunbird "$1" || true
+   fi
+}
+
+usage() {
+   cat <<EOF
+Usage: sunbird [--no-runtime] [discord args...]
+       sunbird --discord PATH        use this Discord Phoenix (binary or AppImage)
+       sunbird --install-discord     download Discord Phoenix into ~/.local/opt/discord-phoenix
+       sunbird --uninstall           remove Sunbird's files from your home folder
+
+The first start finds Discord Phoenix on PATH, in ~/.local/opt/discord-phoenix
+or as an AppImage in ~/Applications, ~/AppImages, ~/Downloads or ~/Desktop.
+SUNBIRD_DISCORD names it too.
+EOF
+}
+
+# Puts the packaged loader in the launcher's home once per package version,
+# unless a newer one is already there. The launcher replaces it with the
+# site's on its next update check, as it does any loader (turn updates off in
+# Sunbird's Updater tab to keep the packaged one).
+seed() {
+   ours=$(cat "$lib/version")
+   [ "$(cat "$home/package-version" 2>/dev/null || true)" = "$ours" ] && [ -f "$home/libphoenix.so" ] &&
+      return 0
+   mkdir -p "$home"
+   have=$(cat "$home/version" 2>/dev/null || true)
+   copy=
+   if [ ! -f "$home/libphoenix.so" ] || [ -z "$have" ]; then
+      copy=1
+   else
+      case $have:$ours in
+         # A prerelease loader stays: the launcher keeps it to its channel.
+         *-pre.*:*) ;;
+         *)
+            [ "$have" != "$ours" ] &&
+               [ "$(printf '%s\n%s\n' "$have" "$ours" | sort -V | tail -n 1)" = "$ours" ] && copy=1
+            ;;
+      esac
+   fi
+   if [ -n "$copy" ]; then
+      tmp=$(mktemp "$home/libphoenix.so.XXXXXX")
+      cp "$lib/libphoenix.so" "$tmp"
+      chmod 644 "$tmp"
+      mv -f "$tmp" "$home/libphoenix.so"
+      printf '%s\n' "$ours" >"$home/version.$$"
+      mv -f "$home/version.$$" "$home/version"
+   fi
+   printf '%s\n' "$ours" >"$home/package-version.$$"
+   mv -f "$home/package-version.$$" "$home/package-version"
+}
+
+# Writes the launcher and menu entries with the packaged installer. With no
+# path it looks where install-discord.sh puts Discord, then lets the installer
+# search PATH and the usual AppImage folders.
+setup() {
+   discord=${1:-${SUNBIRD_DISCORD:-}}
+   if [ -z "$discord" ]; then
+      for app in "$HOME/.local/opt/discord-phoenix/bin/discord-phoenix" \
+         "$HOME/.local/opt/discord-phoenix/bin/DiscordDevelopment"; do
+         [ -x "$app" ] && discord=$app && break
+      done
+   fi
+   seed
+   if ! sh "$lib/sunbird-linux.sh" --launcher-only ${discord:+"$discord"} >&2; then
+      say "Couldn't set Sunbird up. Install Discord Phoenix with 'sunbird --install-discord', or run 'sunbird --discord /path/to/Discord' in a terminal."
+      exit 1
+   fi
+}
+
+case ${1:-} in
+   -h | --help)
+      usage
+      exit 0
+      ;;
+   --uninstall)
+      exec sh "$lib/sunbird-linux.sh" --uninstall
+      ;;
+   --discord)
+      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      setup "$2"
+      echo "Sunbird will start Discord from $2. Open Sunbird from your app menu or run 'sunbird'."
+      exit 0
+      ;;
+   --discord=*)
+      setup "${1#--discord=}"
+      exit 0
+      ;;
+   --install-discord)
+      shift
+      sh "$lib/install-discord.sh" --no-sunbird "$@"
+      setup ""
+      echo "Open Sunbird from your app menu or run 'sunbird'."
+      exit 0
+      ;;
+esac
+
+if [ "$(id -u)" = 0 ]; then
+   echo "sunbird: run Sunbird as your own user, not root." >&2
+   exit 1
+fi
+if [ ! -x "$home/sunbird" ]; then
+   setup ""
+else
+   seed
+fi
+exec "$home/sunbird" "$@"

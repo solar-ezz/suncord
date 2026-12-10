@@ -32,6 +32,8 @@ Open [sunbird.tools](https://sunbird.tools/) and pick your platform. The install
   curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
   ```
 
+  To install Sunbird through your package manager instead, build the .deb, .rpm, Arch package or tarball with `scripts/package-linux.sh` (it writes them to `target/packages`), install one, then run `sunbird --install-discord` once if Discord Phoenix isn't installed yet. `sunbird` starts Discord with the mod loaded, and its first start sets up the same per-user launcher as the command above, so in-app updates keep working. `sunbird --uninstall` removes what it set up in your home folder.
+
 - **macOS (Apple silicon and Intel):** quit Discord Phoenix and Sunbird, then run the same command in Terminal with `brotli` or `node` installed. Pick the recommended build and leave "Install Sunbird for it" selected. Discord Phoenix goes in `~/Applications/Discord Phoenix`, and Sunbird is a separate app that starts a re-signed copy of it with the mod loaded, keeps the copy and loader up to date, and leaves Discord's own app untouched. Open Sunbird from the path the installer prints. The copy may ask you to sign in once. If banners or Dock badges are missing, open **System Settings → Notifications**, select **Discord Phoenix** (or **Sunbird** if listed), and turn on **Allow Notifications** and **Badge application icon**.
 
   ```sh

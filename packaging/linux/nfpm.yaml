@@ -1,0 +1,78 @@
+# Packages scripts/package-linux.sh stages, run from the staging folder so the
+# sources below resolve there. It sets every ${...}.
+name: sunbird
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${SUNBIRD_PACKAGE_VERSION}
+version_schema: none
+release: ${SUNBIRD_PACKAGE_RELEASE}
+section: net
+priority: optional
+maintainer: ${SUNBIRD_MAINTAINER}
+description: |-
+  Plugins and themes for Discord Phoenix, Discord's native desktop client.
+  Sunbird starts Discord Phoenix with its loader preloaded and leaves
+  Discord's own files untouched. Discord Phoenix itself is not included:
+  run `sunbird --install-discord` or point `sunbird --discord` at it.
+vendor: Sunbird
+homepage: https://github.com/sunbird-tools/sunbird
+license: EUPL-1.2
+
+# The launcher downloads with curl and checks CRC-32s with gzip.
+depends:
+  - curl
+  - gzip
+
+contents:
+  - src: ./usr/bin/sunbird
+    dst: /usr/bin/sunbird
+    file_info: { mode: 0755 }
+  - src: ./usr/lib/sunbird/libphoenix.so
+    dst: /usr/lib/sunbird/libphoenix.so
+    file_info: { mode: 0644 }
+  - src: ./usr/lib/sunbird/version
+    dst: /usr/lib/sunbird/version
+    file_info: { mode: 0644 }
+  - src: ./usr/lib/sunbird/sunbird-linux.sh
+    dst: /usr/lib/sunbird/sunbird-linux.sh
+    file_info: { mode: 0755 }
+  - src: ./usr/lib/sunbird/install-discord.sh
+    dst: /usr/lib/sunbird/install-discord.sh
+    file_info: { mode: 0755 }
+  - src: ./usr/share/applications/sunbird.desktop
+    dst: /usr/share/applications/sunbird.desktop
+    file_info: { mode: 0644 }
+  - src: ./usr/share/applications/sunbird-gate-only.desktop
+    dst: /usr/share/applications/sunbird-gate-only.desktop
+    file_info: { mode: 0644 }
+  - src: ./usr/share/icons/hicolor/scalable/apps/sunbird.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/sunbird.svg
+    file_info: { mode: 0644 }
+  - src: ./usr/share/doc/sunbird/README.md
+    dst: /usr/share/doc/sunbird/README.md
+    file_info: { mode: 0644 }
+  - src: ./usr/share/licenses/sunbird/LICENSE
+    dst: /usr/share/licenses/sunbird/LICENSE
+    file_info: { mode: 0644 }
+
+overrides:
+  deb:
+    recommends:
+      - libnotify-bin
+    suggests:
+      - brotli
+  rpm:
+    recommends:
+      - libnotify
+    suggests:
+      - brotli
+
+deb:
+  fields:
+    Bugs: https://github.com/sunbird-tools/sunbird/issues
+rpm:
+  group: Applications/Internet
+  summary: Plugins and themes for Discord Phoenix
+  compression: zstd
+archlinux:
+  packager: ${SUNBIRD_MAINTAINER}

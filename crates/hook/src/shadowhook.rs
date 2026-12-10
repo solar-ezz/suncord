@@ -135,3 +135,42 @@ impl Hook for ShadowHook {
       })
    }
 }
+
+/// shadowhook's recorder calls `strlcpy`, which glibc has only since 2.38, so a
+/// loader linked against 2.35 (the AppImage's baseline) failed to load on
+/// Ubuntu 22.04 and Debian 12 with `strlcpy` undefined. The alias is hidden, so
+/// the reference binds here at link time and Discord's own calls reach glibc.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod strlcpy {
+   use std::{
+      ffi::{
+         CStr,
+         c_char,
+      },
+      ptr,
+   };
+
+   core::arch::global_asm!(
+      ".globl strlcpy",
+      ".hidden strlcpy",
+      ".set strlcpy, {copy}",
+      copy = sym copy,
+   );
+
+   /// BSD `strlcpy`: copies at most `size - 1` bytes, terminates `dst` when
+   /// `size` is nonzero, and returns `strlen(src)`.
+   unsafe extern "C" fn copy(dst: *mut c_char, src: *const c_char, size: usize) -> usize {
+      // SAFETY: shadowhook passes a NUL-terminated `src`.
+      let len = unsafe { CStr::from_ptr(src) }.count_bytes();
+      if let Some(room) = size.checked_sub(1) {
+         let n = len.min(room);
+         // SAFETY: `dst` holds `size` bytes, so `n + 1 <= size` fit, `src` has
+         // `len >= n` readable bytes, and the recorder's buffers never overlap.
+         unsafe {
+            ptr::copy_nonoverlapping(src, dst, n);
+            dst.add(n).write(0);
+         }
+      }
+      len
+   }
+}

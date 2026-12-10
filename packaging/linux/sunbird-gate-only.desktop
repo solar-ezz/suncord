@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sunbird (access gate only)
+Comment=Discord past the access gate, without plugins
+Exec=sunbird --no-runtime %U
+Icon=sunbird
+Terminal=false
+Categories=Network;InstantMessaging;

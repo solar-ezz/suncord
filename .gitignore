@@ -67,6 +67,10 @@
 !nix/*.nix
 !nix/*.nu
 
+!packaging/
+!packaging/linux/
+!packaging/linux/*
+
 !plugins/
 !plugins/*/
 !plugins/.cargo/config.toml
