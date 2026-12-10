@@ -13,6 +13,7 @@ members  = [
   "dearrow",
   "desktop-themes",
   "disable-call-idle",
+  "double-click-voice-channel",
   "emoji-spam",
   "example",
   "favorite-anything",

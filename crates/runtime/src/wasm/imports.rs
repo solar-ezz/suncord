@@ -1689,6 +1689,7 @@ pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    DoubleTap(u64),
+   VoiceJoin(u64),
    Page(u64),
    FolderIcon(u64),
 }
@@ -1715,6 +1716,7 @@ impl Drop for Mounted {
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
+         Self::VoiceJoin(id) => actions::remove_voice_join(id),
          Self::Page(id) => pages::close(id),
          Self::FolderIcon(id) => {
             if let Some(platform) = crate::platform() {
@@ -2423,6 +2425,18 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn on_voice_join(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      if !self.voice_handler {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      actions::add_voice_join(id, self.session.clone(), tag)?;
+      self
+         .table
+         .push(Mounted::VoiceJoin(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
