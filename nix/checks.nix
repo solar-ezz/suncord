@@ -159,6 +159,26 @@ androidChecks
         touch "$out"
       '';
 
+  # The Linux installer and launcher against a fake site (AGENTS.md, "Update signing").
+  launcher-test =
+    pkgs.runCommand "sunbird-launcher-test"
+      {
+        src = lib.fileset.toSource {
+          root = ../.;
+          fileset = lib.fileset.unions [
+            ../crates/runtime/src/signed.rs
+            ../scripts/sunbird-linux.sh
+            ../scripts/sunbird-macos.sh
+            ../scripts/test-launcher.sh
+          ];
+        };
+        nativeBuildInputs = [ pkgs.openssh ];
+      }
+      ''
+        sh "$src/scripts/test-launcher.sh"
+        touch "$out"
+      '';
+
   windows-clippy = craneStable.cargoClippy (
     windowsClippy
     // {

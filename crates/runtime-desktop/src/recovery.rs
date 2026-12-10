@@ -227,7 +227,7 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
    if crc32fast::hash(&have) == expected {
       return Ok(false);
    }
-   let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
+   let bytes = update::download_released(LAUNCHER, b"MZ")?;
    swap(launcher, &bytes)?;
    // Held only when a launcher still runs; its next start removes it then.
    let _ = std::fs::remove_file(launcher.with_file_name("sunbird.exe.old"));
@@ -261,7 +261,7 @@ fn replace_launcher(home: &Path, launcher: &Path, expected: u32) -> Result<bool,
       .map_err(|err| format!("read {}: {err}", script.display()))?;
    let discord = script_value(&text, "discord")
       .ok_or_else(|| format!("{} names no Discord", script.display()))?;
-   let bytes = update::download_verified(LAUNCHER, b"#!/bin/sh", expected)?;
+   let bytes = update::download_verified(LAUNCHER, b"#!/bin/sh")?;
    let tmp = home.join(format!("installer.{}.sh", std::process::id()));
    std::fs::write(&tmp, &bytes).map_err(|err| format!("write {}: {err}", tmp.display()))?;
    let mut command = Command::new("/bin/sh");

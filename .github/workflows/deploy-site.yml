@@ -2,7 +2,9 @@ name: deploy-site
 # The only workflow that deploys assets.sunbird.tools. It builds nothing: it
 # serves the latest release's site.tar.gz at the root and the prerelease-build
 # release's under /prerelease/ (scripts/assemble-site.sh), so any run
-# publishes the current state of both channels.
+# publishes the current state of both channels. It signs each channel's
+# version.json, since it alone holds the update key (AGENTS.md, "Update
+# signing").
 #
 # Circus's release and prerelease effects (nix/publish.nu) start it once their
 # archive is attached, since a release is published before its archive is. They
@@ -39,6 +41,30 @@ jobs:
       - run: sh scripts/assemble-site.sh dist
         env:
           GH_TOKEN: ${{ github.token }}
+      # Clients take a channel's version.json only with this signature (crates/runtime/src/signed.rs),
+      # and a download only when version.json lists its SHA-256. Each check uses the keys in the
+      # sunbird-linux.sh that channel ships, so a deploy whose clients would refuse it fails here.
+      - env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          : "${UPDATE_SIGNING_KEY:?UPDATE_SIGNING_KEY is not set, so version.json would ship unsigned}"
+          trap 'rm -f "$RUNNER_TEMP/update-key" "$RUNNER_TEMP/signers"' EXIT
+          # Only the key is private: Pages serves the signatures.
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" >"$RUNNER_TEMP/update-key")
+          for channel in dist dist/prerelease; do
+            [ -f "$channel/version.json" ] || continue
+            # signed.rs accepts only sha512, while the ssh-keygen check below passes sha256 too.
+            /usr/bin/ssh-keygen -Y sign -O hashalg=sha512 -f "$RUNNER_TEMP/update-key" \
+              -n sunbird-update "$channel/version.json"
+            keys=$(grep -o 'ssh-ed25519 [A-Za-z0-9+/=]*' "$channel/plugins/sunbird-linux.sh" || true)
+            if [ -z "$keys" ]; then
+              echo "::notice::$channel ships launchers from before update signing, which check no signature"
+              continue
+            fi
+            printf '%s\n' "$keys" | sed 's/^/sunbird namespaces="sunbird-update" /' >"$RUNNER_TEMP/signers"
+            /usr/bin/ssh-keygen -Y verify -f "$RUNNER_TEMP/signers" -I sunbird -n sunbird-update \
+              -s "$channel/version.json.sig" <"$channel/version.json"
+          done
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist
