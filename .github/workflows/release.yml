@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  SUNCORD_XCODE_PATH: /Applications/SuncordXcode.app
 concurrency:
   group: suncord-stable-release
   cancel-in-progress: false
@@ -36,10 +38,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - if: runner.os == 'macOS'
+        run: |
+          developer_dir=$(xcode-select --print-path)
+          test -d "$developer_dir/Toolchains/XcodeDefault.xctoolchain"
+          sudo ln -s "${developer_dir%/Contents/Developer}" "$SUNCORD_XCODE_PATH"
       - env:
           PART: ${{ matrix.part }}
         run: |
-          output=$(nix build --no-link --print-build-logs --print-out-paths ".#packages.x86_64-linux.site.parts.$PART")
+          output=$(nix build --impure --no-link --print-build-logs --print-out-paths ".#packages.x86_64-linux.site.parts.$PART")
           nix-store --query --requisites "$output" | xargs nix-store --export > "$RUNNER_TEMP/native.nar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -63,7 +70,7 @@ jobs:
           path: ${{ runner.temp }}/native
       - run: |
           for archive in "$RUNNER_TEMP"/native/*/native.nar; do sudo "$(command -v nix-store)" --import < "$archive"; done
-          nix build --print-build-logs .#site
+          nix build --impure --print-build-logs .#site
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |

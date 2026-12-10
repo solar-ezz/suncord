@@ -10,7 +10,8 @@ let
   # The Mac builders hold this Xcode in their store (dotfiles' modules/darwin/xcode.nix, same
   # hash) and advertise the "xcode" system feature. Dropping the string context keeps Xcode out of
   # the checks' inputs, so CI never copies its 9 GB into the cache.
-  xcode = builtins.unsafeDiscardStringContext "${pkgs.requireFile {
+  runnerXcode = builtins.getEnv "SUNCORD_XCODE_PATH";
+  xcode = if runnerXcode != "" then runnerXcode else builtins.unsafeDiscardStringContext "${pkgs.requireFile {
     name = "Xcode.app";
     hashMode = "recursive";
     hash = "sha256-UBDey19uBljjRw84bY4rzxetFEkHiXLEj39Q578jYL8=";
@@ -70,7 +71,7 @@ let
     pname = "phoenix-apple";
     version = (lib.importTOML ../Cargo.toml).workspace.package.version;
     strictDeps = true;
-    requiredSystemFeatures = [ "xcode" ];
+    requiredSystemFeatures = lib.optional (runnerXcode == "") "xcode";
     # /usr/bin's cc, ld and xcrun are shims that follow DEVELOPER_DIR into the store's Xcode and
     # pick each target's SDK, which Xcode's own clang leaves to the caller.
     __noChroot = true;
