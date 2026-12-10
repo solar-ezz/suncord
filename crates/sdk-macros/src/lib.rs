@@ -472,6 +472,28 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "voice-handler",
+         grant:   None,
+         methods: &["voice_join"],
+         items:   quote! {
+            /// Runs before Discord joins voice channel `channel`. Return `false`
+            /// to cancel the join, or `true` to let it proceed.
+            fn voice_join(_tag: Tag, _channel: u64) -> bool {
+               true
+            }
+         },
+         forward: quote! {
+            impl #handlers::voice_handler::Guest for SunbirdExports {
+               fn on_voice_join(tag: u32, channel: u64) -> bool {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return true;
+                  };
+                  <#ty as Plugin>::voice_join(tag, channel)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "account-handler",
          grant:   None,
          methods: &["account_switched"],

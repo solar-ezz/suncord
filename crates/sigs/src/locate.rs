@@ -101,6 +101,8 @@ pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
+pub mod voice_join;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
@@ -725,6 +727,22 @@ pub const LOCATORS: &[Locator] = &[
       name:     "gif send",
       families: DESKTOP,
       run:      |ix| gif_picker::gif_send(ix).and_then(|func| hookable(ix, func)),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "voice join",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = voice_join::voice_join(ix)?;
+         hookable(ix, found.gate)?;
+         for &wrapper in &found.wrappers {
+            hookable(ix, wrapper)?;
+         }
+         for &join in &found.joins {
+            hookable(ix, join)?;
+         }
+         Ok(format!("{found:x?}"))
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

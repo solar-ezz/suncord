@@ -679,6 +679,14 @@ pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option
    wasm::actions::double_tapped(message, modifiers)
 }
 
+/// Asks wasm plugins registered with `ui.on-voice-join` whether joining
+/// `channel` should proceed. Blocks on each plugin in turn; returns `false` if
+/// any plugin cancels the join.
+#[must_use]
+pub fn wasm_voice_join(channel: u64) -> bool {
+   wasm::actions::voice_join(channel)
+}
+
 /// Passes what the user did on wasm page `page` to the plugin that opened it.
 pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
