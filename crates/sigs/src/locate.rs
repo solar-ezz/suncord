@@ -390,6 +390,8 @@ pub(crate) fn seeded_steps(
          },
          writeback: None,
          writes: 0,
+         mem_write: crate::index::MemWrite::None,
+         narrow: false,
          ..first
       }
    });
@@ -1663,8 +1665,24 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let found = channel::channel_toolbar(ix)?;
+         let gpui = gpui::gpui(ix)?;
+         let layout = gpui_layout::gpui_layouts(ix, &gpui)?;
+         let div_push_any = gpui
+            .div_push_any
+            .ok_or("channel toolbar needs gpui div_push_any")?;
+         if !channel::toolbar_is_div(
+            ix,
+            found.append,
+            found.toolbar_size,
+            layout.div.size,
+            layout.div.children,
+            div_push_any,
+         ) {
+            return Err("channel toolbar append does not push onto a GPUI Div".to_owned());
+         }
          Ok(format!(
-            "button {}, append {}, id {:#x}, sizes {:#x}/{:#x}, click +{:#x}",
+            "button {}, append {}, id {:#x}, sizes {:#x}/{:#x}, click +{:#x}, \
+             div_push_any {div_push_any:#x}",
             hookable(ix, found.button)?,
             hookable(ix, found.append)?,
             found.members_id,

@@ -1577,6 +1577,38 @@ pub fn push_any(parent: &mut RawDiv, child: &mut RawAnyElement) -> bool {
    Builder::new(sym).push_any(parent, child)
 }
 
+/// `(div_size, div_children_offset, div_push_any_addr)` when GPUI's `Div`
+/// layout and `SmallVec<[AnyElement; 2]>::push` resolved.
+pub fn div_push_any_info() -> Option<(usize, usize, usize)> {
+   let sym = SYMBOLS.get()?;
+   Some((sym.layout.div.size, sym.layout.div.children, sym.div_push_any? as usize))
+}
+
+/// Pushes `child` into the `children` `SmallVec` of a live GPUI `Div` at
+/// `div_ptr`.
+///
+/// # Safety
+///
+/// `div_ptr` must point to a live GPUI `Div` whose layout matches `SYMBOLS`.
+pub unsafe fn push_any_div_ptr(div_ptr: *mut u8, child: &mut RawAnyElement) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   let Some(push) = sym.div_push_any else {
+      return false;
+   };
+   if div_ptr.is_null() {
+      return false;
+   }
+   // SAFETY: caller guarantees `div_ptr` points to a live GPUI `Div`, and
+   // `layout.div.children` / `div_push_any` were decoded by `sigs`.
+   unsafe {
+      let children = div_ptr.add(sym.layout.div.children).cast::<c_void>();
+      push(children, child);
+   }
+   true
+}
+
 pub fn str_to_any(text: &str) -> Option<RawAnyElement> {
    let str_into_any = SYMBOLS.get()?.str_into_any?;
    let mut ss = SharedString::from_str(text);
@@ -1815,6 +1847,12 @@ fn rc_u64(sym: &GpuiSymbols, value: u64) -> *mut RcInner {
       });
       ptr
    }
+}
+
+/// Whether SVG elements can be constructed on this build.
+#[must_use]
+pub fn supports_svg() -> bool {
+   SYMBOLS.get().is_some() && SVG.get().is_some()
 }
 
 /// Whether `div_push_any` resolved, which every native modal needs to take

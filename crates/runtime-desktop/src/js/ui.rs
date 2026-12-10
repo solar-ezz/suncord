@@ -763,6 +763,11 @@ fn cached_message_and_me(channel_id: u64, message_id: u64) -> (Option<String>, O
    (msg_json, me_id_in(&db))
 }
 
+fn cached_me_id() -> Option<String> {
+   let state = phoenix_runtime::state()?;
+   store::current_user(&state.files_dir()).map(|id| id.to_string())
+}
+
 /// The channel and author of message `message_id`, and whether the current
 /// user wrote it, from the last menu's message or Phoenix's message cache.
 pub fn message_origin(message_id: u64) -> Option<(u64, u64, bool)> {
@@ -807,7 +812,7 @@ fn build_message_context<'js>(
       let (cached, me) = cached_message_and_me(channel_id, message_id);
       (memory.or(cached), me)
    } else {
-      (None, None)
+      (None, cached_me_id())
    };
    if let Some(json) = msg_json
       && let Ok(parsed) = ctx.json_parse(json)
@@ -1646,7 +1651,9 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
 }
 
 /// `phoenix.ui.addHeaderButton`: a button after the member list toggle in the
-/// channel header toolbar. `update` changes its icon or label.
+/// channel header toolbar. `update` changes its icon, label, tint, or selected
+/// state. Accepts either a Mana icon name or inline SVG source, plus optional
+/// `onContextMenu` for right-clicks.
 fn add_header_button<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -1654,25 +1661,71 @@ fn add_header_button<'js>(
 ) -> rquickjs::Result<Function<'js>> {
    static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
 
-   let icon = options.get::<_, Option<String>>("icon")?;
+   let icon_opt = options.get::<_, Option<String>>("icon")?;
    let label = options
       .get::<_, Option<String>>("label")?
       .unwrap_or_default();
    let priority = options.get::<_, Option<i32>>("priority")?.unwrap_or(0);
+   let tint = options.get::<_, Option<f64>>("tint")?.map(to_argb);
+   let selected = options.get::<_, Option<bool>>("selected")?.unwrap_or(false);
    let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let on_context_menu = options.get::<_, Option<Function<'js>>>("onContextMenu")?;
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
-   let Some(icon) = context_menu::map_icon(icon.as_deref()).filter(|_| toolbar::ready()) else {
+   if !toolbar::ready() {
       return noop_handle(ctx);
+   }
+   let is_svg = icon_opt
+      .as_deref()
+      .is_some_and(|icon| icon.contains("<svg"));
+   let (svg, icon, mana_svg) = if is_svg {
+      let svg = composer_icon(icon_opt);
+      if svg.is_none() {
+         log::warn!("[{plugin}] addHeaderButton: failed to register custom SVG icon");
+      }
+      (svg, context_menu::map_icon(None).unwrap_or(0), None)
+   } else {
+      let Some(icon) = context_menu::map_icon(icon_opt.as_deref()) else {
+         return noop_handle(ctx);
+      };
+      let mana_name = icon_opt.as_deref().unwrap_or("ic_mana_puzzle_piece_plus");
+      let mana_svg = crate::icons::path(&phoenix_runtime::IconSpec::Mana(mana_name.to_owned()));
+      if tint.is_some() && mana_svg.is_none() {
+         log::warn!("[{plugin}] addHeaderButton: Mana icon asset unavailable, tint ignored");
+      }
+      (None, icon, mana_svg)
    };
+   let has_context_menu = on_context_menu.is_some();
+   if ((is_svg || tint.is_some()) && !toolbar::supports_svg_custom(!label.is_empty()))
+      || (has_context_menu && !toolbar::supports_custom())
+   {
+      log::warn!(
+         "[{plugin}] addHeaderButton: custom toolbar support unavailable, custom SVG, tint, and \
+          onContextMenu fall back to native Mana buttons on this build"
+      );
+   }
    let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
    registry
       .header_buttons
       .borrow_mut()
-      .push((id, plugin.to_owned(), on_press));
+      .push(super::ButtonCallback {
+         id,
+         plugin: plugin.to_owned(),
+         on_press,
+         on_context_menu,
+      });
    drop(registry);
-   toolbar::set(id, icon, label, priority);
+   toolbar::set(id, toolbar::HeaderButtonConfig {
+      icon,
+      svg,
+      mana_svg,
+      tint,
+      selected,
+      has_context_menu,
+      label,
+      priority,
+   });
 
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
       let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
@@ -1681,33 +1734,97 @@ fn add_header_button<'js>(
       registry
          .header_buttons
          .borrow_mut()
-         .retain(|(held, ..)| *held != id);
+         .retain(|entry| entry.id != id);
       toolbar::remove(id);
    })?;
    remove.set(
       "update",
       Function::new(
          ctx.clone(),
-         move |patch: Object<'js>| -> rquickjs::Result<()> {
-            let Some(mut button) = toolbar::get(id) else {
-               return Ok(());
-            };
-            if let Some(icon) = patch.get::<_, Option<String>>("icon")? {
-               button.icon = context_menu::map_icon(Some(&icon)).unwrap_or(button.icon);
-            }
-            if let Some(label) = patch.get::<_, Option<String>>("label")? {
-               button.label = label;
-            }
-            toolbar::set(id, button.icon, button.label, button.priority);
-            Ok(())
-         },
+         move |ctx: Ctx<'js>, patch: Object<'js>| update_header_button(&ctx, id, &patch),
       )?,
    )?;
    Ok(remove)
 }
 
-/// Runs the `onPress` of header button `id`.
-pub fn press_header_button(engine: &Engine, id: u64) {
+/// Applies an `addHeaderButton` `update(patch)` after reading every property so
+/// a getter that calls `remove()` cannot resurrect the button.
+fn update_header_button<'js>(
+   ctx: &Ctx<'js>,
+   id: u64,
+   patch: &Object<'js>,
+) -> rquickjs::Result<()> {
+   let icon = patch.get::<_, Option<String>>("icon")?;
+   let label = patch.get::<_, Option<String>>("label")?;
+   let tint = if patch.contains_key("tint")? {
+      Some(patch.get::<_, Option<f64>>("tint")?)
+   } else {
+      None
+   };
+   let selected = patch.get::<_, Option<bool>>("selected")?;
+   let Some(plugin) = ctx.userdata::<Desktop<'js>>().and_then(|registry| {
+      registry
+         .header_buttons
+         .borrow()
+         .iter()
+         .find(|entry| entry.id == id)
+         .map(|entry| entry.plugin.clone())
+   }) else {
+      return Ok(());
+   };
+   let Some(mut button) = toolbar::get(id) else {
+      return Ok(());
+   };
+   if let Some(icon_str) = icon {
+      if icon_str.contains("<svg") {
+         if let Some(svg) = composer_icon(Some(icon_str)) {
+            button.svg = Some(svg);
+            button.mana_svg = None;
+         } else {
+            log::warn!("[{plugin}] addHeaderButton update: failed to register custom SVG icon");
+         }
+      } else if let Some(mana) = context_menu::map_icon(Some(&icon_str)) {
+         button.svg = None;
+         button.icon = mana;
+         button.mana_svg = crate::icons::path(&phoenix_runtime::IconSpec::Mana(icon_str));
+      }
+   }
+   if let Some(label) = label {
+      button.label = label;
+   }
+   if let Some(tint) = tint {
+      button.tint = tint.map(to_argb);
+   }
+   if button.svg.is_none() && button.tint.is_some() && button.mana_svg.is_none() {
+      log::warn!("[{plugin}] addHeaderButton update: Mana icon asset unavailable, tint ignored");
+   }
+   if let Some(selected) = selected {
+      button.selected = selected;
+   }
+   if (button.svg.is_some() || button.tint.is_some())
+      && !toolbar::supports_svg_custom(!button.label.is_empty())
+   {
+      log::warn!(
+         "[{plugin}] addHeaderButton update: custom toolbar support unavailable, falling back to \
+          native Mana button on this build"
+      );
+   }
+   toolbar::set(id, toolbar::HeaderButtonConfig {
+      icon:             button.icon,
+      svg:              button.svg,
+      mana_svg:         button.mana_svg,
+      tint:             button.tint,
+      selected:         button.selected,
+      has_context_menu: button.has_context_menu,
+      label:            button.label,
+      priority:         button.priority,
+   });
+   Ok(())
+}
+
+/// Runs the `onPress` (or `onContextMenu` when `right` is true) of header
+/// button `id`.
+pub fn press_header_button(engine: &Engine, id: u64, right: bool) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
          return;
@@ -1716,17 +1833,26 @@ pub fn press_header_button(engine: &Engine, id: u64) {
          .header_buttons
          .borrow()
          .iter()
-         .find(|(held, ..)| *held == id)
-         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+         .find(|entry| entry.id == id)
+         .and_then(|entry| {
+            let handler = if right {
+               entry.on_context_menu.clone()?
+            } else {
+               entry.on_press.clone()
+            };
+            Some((entry.plugin.clone(), handler))
+         });
       drop(registry);
-      let Some((plugin, press)) = found else {
+      let Some((plugin, handler)) = found else {
          return;
       };
       let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
          return;
       };
-      if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
-         log::error!("[{plugin}] addHeaderButton onPress: {err}");
+      let result = handler.call::<_, Value<'_>>((arg,)).catch(&ctx);
+      let which = if right { "onContextMenu" } else { "onPress" };
+      if let Err(err) = result {
+         log::error!("[{plugin}] addHeaderButton {which}: {err}");
       }
    });
 }
@@ -1736,6 +1862,7 @@ pub fn press_header_button(engine: &Engine, id: u64) {
 /// `place`. `update` changes its label, tint or icon until it is removed.
 /// Where the account row isn't hooked, and for a plugin no longer loaded, it
 /// returns a handle that does nothing.
+#[expect(clippy::too_many_lines, reason = "wires initial state, remove, and update handle")]
 fn add_composer_button<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -1756,9 +1883,10 @@ fn add_composer_button<'js>(
    static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
 
    let label = options.get::<_, String>("label")?;
-   let tint = options.get::<_, Option<u32>>("tint")?;
-   let icon = composer_icon(options.get::<_, Option<String>>("icon")?);
+   let tint = options.get::<_, Option<f64>>("tint")?.map(to_argb);
+   let icon_opt = options.get::<_, Option<String>>("icon")?;
    let on_press = options.get::<_, Function<'js>>("onPress")?;
+   let on_context_menu = options.get::<_, Option<Function<'js>>>("onContextMenu")?;
    if place == buttons::Place::Account && !buttons::account_hooked() {
       log::warn!("[{plugin}] addAccountButton: the account row isn't hooked on this build");
       return noop_handle(ctx);
@@ -1770,11 +1898,23 @@ fn add_composer_button<'js>(
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
+   let icon = composer_icon(icon_opt);
+   if on_context_menu.is_some() && !modal::supports_mouse_buttons() {
+      log::warn!(
+         "[{plugin}] composer/account button: MouseButton layout unavailable, onContextMenu is \
+          disabled on this build"
+      );
+   }
    let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
    registry
       .composer_buttons
       .borrow_mut()
-      .push((id, plugin.to_owned(), on_press));
+      .push(super::ButtonCallback {
+         id,
+         plugin: plugin.to_owned(),
+         on_press,
+         on_context_menu,
+      });
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
    buttons::set(place, Button {
@@ -1792,7 +1932,7 @@ fn add_composer_button<'js>(
       registry
          .composer_buttons
          .borrow_mut()
-         .retain(|(held, ..)| *held != id);
+         .retain(|entry| entry.id != id);
       buttons::remove(&[id]);
    })?;
    remove.set(
@@ -1806,7 +1946,8 @@ fn add_composer_button<'js>(
             // `tint: null` resets the tint, and no `tint` keeps it.
             let tint = if patch.contains_key("tint")? {
                patch
-                  .get::<_, Option<u32>>("tint")?
+                  .get::<_, Option<f64>>("tint")?
+                  .map(to_argb)
                   .map_or(Tint::Clear, Tint::Set)
             } else {
                Tint::Keep
@@ -1821,7 +1962,7 @@ fn add_composer_button<'js>(
                .composer_buttons
                .borrow()
                .iter()
-               .any(|(held, ..)| *held == id);
+               .any(|entry| entry.id == id);
             drop(registry);
             if !live {
                return Ok(());
@@ -2111,18 +2252,19 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
    registry
       .composer_buttons
       .borrow_mut()
-      .retain(|&(id, ref owner, _)| {
-         let held = owner == plugin;
+      .retain(|entry| {
+         let held = entry.plugin == plugin;
          if held {
-            gone.push(id);
+            gone.push(entry.id);
          }
          !held
       });
    composer::buttons::remove(&gone);
 }
 
-/// Runs the `onPress` of composer or account button `id`.
-pub fn press_composer_button(engine: &Engine, id: u64) {
+/// Runs the `onPress` (or `onContextMenu` when `right` is true) of composer
+/// or account button `id`.
+pub fn press_composer_button(engine: &Engine, id: u64, right: bool) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
          return;
@@ -2131,17 +2273,26 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
          .composer_buttons
          .borrow()
          .iter()
-         .find(|(held, ..)| *held == id)
-         .map(|(_, plugin, press)| (plugin.clone(), press.clone()));
+         .find(|entry| entry.id == id)
+         .and_then(|entry| {
+            let handler = if right {
+               entry.on_context_menu.clone()?
+            } else {
+               entry.on_press.clone()
+            };
+            Some((entry.plugin.clone(), handler))
+         });
       drop(registry);
-      let Some((plugin, press)) = found else {
+      let Some((plugin, handler)) = found else {
          return;
       };
       let Ok(arg) = build_message_context(&ctx, 0, 0, false) else {
          return;
       };
-      if let Err(err) = press.call::<_, Value<'_>>((arg,)).catch(&ctx) {
-         log::error!("[{plugin}] button onPress: {err}");
+      let result = handler.call::<_, Value<'_>>((arg,)).catch(&ctx);
+      let which = if right { "onContextMenu" } else { "onPress" };
+      if let Err(err) = result {
+         log::error!("[{plugin}] button {which}: {err}");
       }
    });
 }

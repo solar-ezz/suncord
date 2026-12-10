@@ -44,6 +44,14 @@ use crate::{
    toolbar,
 };
 
+/// Registered callbacks for a clickable desktop plugin button.
+pub struct ButtonCallback<'js> {
+   pub id:              u64,
+   pub plugin:          String,
+   pub on_press:        Function<'js>,
+   pub on_context_menu: Option<Function<'js>>,
+}
+
 /// What plugins registered with the desktop UI, kept in the runtime's userdata
 /// next to the core's registry.
 #[derive(Default)]
@@ -71,10 +79,10 @@ pub struct Desktop<'js> {
    pub sticker_pickers:  RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.onEvent("rowDoubleTap")` handlers by id and plugin.
    pub double_taps:      RefCell<Vec<(u64, String, Function<'js>)>>,
-   /// `phoenix.ui.addHeaderButton` handlers by id and plugin.
-   pub header_buttons:   RefCell<Vec<(u64, String, Function<'js>)>>,
-   /// `phoenix.ui.addComposerButton` presses by id and plugin.
-   pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
+   /// `phoenix.ui.addHeaderButton` handlers (`onPress`, optional `onContextMenu`).
+   pub header_buttons:   RefCell<Vec<ButtonCallback<'js>>>,
+   /// `phoenix.ui.addComposerButton` handlers (`onPress`, optional `onContextMenu`).
+   pub composer_buttons: RefCell<Vec<ButtonCallback<'js>>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addShortcut` handlers by id and plugin.
@@ -182,10 +190,10 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    registry
       .header_buttons
       .borrow_mut()
-      .retain(|(id, plugin, _)| {
-         let held = plugin == name;
+      .retain(|entry| {
+         let held = entry.plugin == name;
          if held {
-            toolbar::remove(*id);
+            toolbar::remove(entry.id);
          }
          !held
       });

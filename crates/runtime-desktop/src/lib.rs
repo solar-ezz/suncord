@@ -889,11 +889,22 @@ impl Platform for Desktop {
                Some(IconSpec::Mana(name)) => Some(name.as_str()),
                Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
             };
-            // The toolbar draws only Mana icons, so anything else shows the
-            // plugin glyph.
+            let svg = match &button.icon {
+               Some(IconSpec::Svg(source)) => icons::register(source),
+               _ => None,
+            };
             let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
             if let Some(icon) = icon {
-               toolbar::set(id, icon, label, 0);
+               toolbar::set(id, toolbar::HeaderButtonConfig {
+                  icon,
+                  svg,
+                  mana_svg: None,
+                  tint: button.active.then_some(ACCENT),
+                  selected: button.active,
+                  has_context_menu: false,
+                  label,
+                  priority: 0,
+               });
             }
          },
          Some(MountSlot::ServerList) => server_list::set(server_list::Button { id, label }),

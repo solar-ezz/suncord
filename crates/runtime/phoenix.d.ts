@@ -1536,8 +1536,14 @@ declare namespace Phoenix {
     label: string;
     /// Optional 32-bit ARGB icon tint.
     tint?: number;
+    /// Active highlight state for header buttons on desktop.
+    selected?: boolean;
     priority?: number;
     onPress(ctx: UiContext): void;
+    /// Right-click handler on desktop header, composer, and account buttons
+    /// (inactive on builds where the required mouse-button or toolbar layouts
+    /// do not decode).
+    onContextMenu?(ctx: UiContext): void;
   }
 
   interface ButtonPatch {
@@ -1545,6 +1551,8 @@ declare namespace Phoenix {
     label?: string;
     /// 32-bit ARGB icon tint; pass `null` to reset to the default color.
     tint?: number | null;
+    /// Active highlight state for header buttons on desktop.
+    selected?: boolean;
   }
 
   interface ButtonRemover {
@@ -1594,17 +1602,25 @@ declare namespace Phoenix {
   /// turned off.
   interface Ui {
     /// In the chat header, left of search. On Desktop Phoenix, in the channel toolbar after the
-    /// member list button (where Discord shows one), with `label` as its tooltip and `icon` mapped
-    /// to Mana's icon of that name (`res://ic_mana_panel_open` is `PanelOpen`); `tint` is ignored.
+    /// member list button (where Discord shows one), with `label` as its tooltip. Accepts either a
+    /// Mana icon name (`res://ic_mana_panel_open` is `PanelOpen`) or inline SVG source. Untinted
+    /// Mana icons keep native button rendering and `selected` styling, adding a right-click
+    /// listener wrapper for `onContextMenu` when the toolbar and mouse-button layouts decode.
+    /// Inline SVG icons and tinted Mana icons draw through the GPUI SVG button renderer (with
+    /// `tint`, `selected` accent highlight when `tint` is unset, and `onContextMenu` when those
+    /// layouts decode). When `tint` is set, the explicit tint takes precedence over the `selected`
+    /// accent highlight.
     addHeaderButton(options: ButtonOptions): ButtonRemover;
     /// In the message box, left of the emoji button. On Desktop Phoenix too when `icon` is SVG
     /// source, drawn in the bar's icon color, or in `tint` while it is set; a `res://` icon shows
-    /// `label` instead.
+    /// `label` instead. Supports optional `onContextMenu` on right-click where the mouse-button
+    /// layout decodes.
     addComposerButton(options: ButtonOptions): ButtonRemover;
     /// In the account row at the foot of the channel list, left of Mute, drawn like its buttons:
     /// `icon` as SVG source in the row's icon color, or in `tint` while it is set, with `label` as
-    /// its tooltip. A `res://` icon shows `label` instead. Only Desktop Phoenix draws it;
-    /// elsewhere it does nothing.
+    /// its tooltip. A `res://` icon shows `label` instead. Supports optional `onContextMenu` on
+    /// right-click where the mouse-button layout decodes. Only Desktop Phoenix draws it; elsewhere
+    /// it does nothing.
     addAccountButton(options: ButtonOptions): ButtonRemover;
     /// A line under each message's content, or after its timestamp with `placement: "header"`.
     /// It runs once per message and place, and the result is kept until `update`.

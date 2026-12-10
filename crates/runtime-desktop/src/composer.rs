@@ -478,8 +478,9 @@ pub mod buttons {
    static CLICKABLE: OnceLock<clickable::Clickable> = OnceLock::new();
    /// Bytes a `Clickable` is built in.
    const CLICKABLE_CAP: usize = 0x400;
-   /// `TooltipPlacement::Above`.
+   /// `TooltipPlacement::Above` and `TooltipPlacement::Below`.
    const TOOLTIP_ABOVE: u8 = 0;
+   const TOOLTIP_BELOW: u8 = 1;
 
    fn install_tooltips(ix: &crate::located::LazyIndex<'_>) {
       let found = crate::located::get("clickable::clickable", || clickable::clickable(ix))
@@ -530,13 +531,45 @@ pub mod buttons {
       found: &clickable::Clickable,
       prefix: &str,
    ) -> RawAnyElement {
+      tooltipped_with(cell, &button.label, button.id, found, prefix, TOOLTIP_ABOVE)
+   }
+
+   /// Whether Mana's `Clickable` tooltip wrapper is available on this build.
+   pub fn supports_tooltips() -> bool {
+      CLICKABLE.get().is_some()
+   }
+
+   /// Wraps `cell` in a Mana `Clickable` tooltip (`below` puts it under the
+   /// button, as channel header buttons do), falling back to a plain `Div`.
+   pub fn tooltip_element(
+      cell: RawDiv,
+      label: &str,
+      id: u64,
+      prefix: &str,
+      below: bool,
+   ) -> Option<RawAnyElement> {
+      let placement = if below { TOOLTIP_BELOW } else { TOOLTIP_ABOVE };
+      match CLICKABLE.get() {
+         Some(found) => Some(tooltipped_with(cell, label, id, found, prefix, placement)),
+         None => gpui::div_any(cell),
+      }
+   }
+
+   fn tooltipped_with(
+      cell: RawDiv,
+      label_text: &str,
+      button_id: u64,
+      found: &clickable::Clickable,
+      prefix: &str,
+      placement: u8,
+   ) -> RawAnyElement {
       type NewFn =
          unsafe extern "C" fn(*mut u8, *const u8, usize, *mut gpui::SharedString) -> *mut u8;
       type IntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut u8) -> *mut RawAnyElement;
       let mut inner = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       write_any(cell, inner.as_mut_ptr());
-      let id = gpui::intern_str(&format!("{prefix}-{}", button.id));
-      let mut label = gpui::SharedString::from_str(&button.label);
+      let id = gpui::intern_str(&format!("{prefix}-{button_id}"));
+      let mut label = gpui::SharedString::from_str(label_text);
       let mut built = gpui::Scratch::<CLICKABLE_CAP>::zeroed();
       let mut out = std::mem::MaybeUninit::<RawAnyElement>::uninit();
       // SAFETY: `found` was located and checked at install: `new` builds a
@@ -554,7 +587,7 @@ pub mod buttons {
          ptr::copy_nonoverlapping(at, div.as_mut_ptr(), found.inner_size);
          push_any(&mut div, &mut inner);
          ptr::copy_nonoverlapping(div.as_mut_ptr(), at, found.inner_size);
-         built.put(found.tooltip, TOOLTIP_ABOVE);
+         built.put(found.tooltip, placement);
          into_any(out.as_mut_ptr(), built.as_mut_ptr());
          out.assume_init()
       }
@@ -569,11 +602,28 @@ pub mod buttons {
       }
    }
 
-   /// A button drawn like the chat bar's own: its icon in Discord's
-   /// interactive icon color, or the plugin's tint while it has one, with
-   /// `pad_rems` around it.
-   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
-      let color = button.tint.map_or_else(
+   /// An icon button drawn with `icon` (or `label` when absent), `tint` (or
+   /// Discord's interactive icon color), `pad_rems` padding, and a mouse-down
+   /// listener carrying `data`.
+   pub fn styled_icon_button(
+      icon: Option<&'static str>,
+      label_text: &str,
+      tint: Option<u32>,
+      pad_rems: f32,
+      icon_rems: f32,
+      data: *mut u8,
+      vtbl: &'static RcFnVtbl,
+   ) -> Option<RawDiv> {
+      // Check every required native capability up front so we never construct
+      // and then abandon a host-owned `RawDiv` or `RawAnyElement`.
+      if !modal::supports_mouse_down() || !gpui::supports_push_any() {
+         return None;
+      }
+      let use_svg = icon.filter(|_| gpui::supports_svg());
+      if use_svg.is_none() && !gpui::supports_accessories() {
+         return None;
+      }
+      let color = tint.map_or_else(
          || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
          gpui::argb_to_hsla,
       );
@@ -588,11 +638,8 @@ pub mod buttons {
             s.lengths(&s.at.corner_radii, gpui_rems(0.5));
          }
       });
-      if let Some(mut icon) = button
-         .icon
-         .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
-      {
-         push_any(&mut cell, &mut icon);
+      if let Some(mut svg) = use_svg.and_then(|path| svg_any(path, gpui_rems(icon_rems), color)) {
+         let _ = push_any(&mut cell, &mut svg);
       } else {
          let mut label = raw_div()?;
          style_div(&mut label, |s| {
@@ -600,41 +647,71 @@ pub mod buttons {
             s.length(s.at.line_height, gpui_px(18.0));
             s.hsla(s.at.text_color, color);
          });
-         let mut text = str_to_any(&button.label)?;
-         push_any(&mut label, &mut text);
+         if let Some(mut text) = str_to_any(label_text) {
+            let _ = push_any(&mut label, &mut text);
+         }
          cell = push_div(cell, label);
       }
-      // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      let _ = modal::listen_mouse_down(&mut cell, data, vtbl);
       Some(cell)
+   }
+
+   /// A button drawn like the chat bar's own: its icon in Discord's
+   /// interactive icon color, or the plugin's tint while it has one, with
+   /// `pad_rems` around it.
+   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
+      styled_icon_button(
+         button.icon,
+         &button.label,
+         button.tint,
+         pad_rems,
+         ICON_REMS,
+         button.id as *mut u8,
+         &MOUSE_VTBL,
+      )
    }
 
    /// A press on a plugin button. It is zero-sized, so the button's id rides in
    /// its data pointer, which GPUI never reads or frees.
-   static MOUSE_VTBL: RcFnVtbl = RcFnVtbl {
-      drop_in_place: noop_drop as *const c_void,
-      size:          0,
-      align:         1,
-      call_once:     mouse_press as *const c_void,
-      call_mut:      mouse_press as *const c_void,
-      call:          mouse_press as *const c_void,
-      extra:         ptr::null(),
-   };
-
-   const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+   static MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(mouse_press as *const c_void);
 
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
       _app: *mut u8,
    ) {
       let _ = panic::catch_unwind(|| {
-         if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
-            let _ = worker().send(data as u64);
+         if phase != modal::PHASE_BUBBLE || !modal::hovered(hitbox, window) {
+            return;
+         }
+         // SAFETY: `event` is GPUI's live `MouseDownEvent`.
+         match unsafe { modal::mouse_button(event) } {
+            Some(modal::MouseButton::Left) => {
+               let _ = worker().send(QueuedPress {
+                  id:   data as u64,
+                  kind: PressKind::Primary,
+               });
+            },
+            Some(modal::MouseButton::Right) => {
+               let _ = worker().send(QueuedPress {
+                  id:   data as u64,
+                  kind: PressKind::ContextMenu,
+               });
+            },
+            None if !modal::supports_mouse_buttons() => {
+               // Explicit undecoded-layout fallback: preserve pre-PR primary
+               // `onPress` dispatch (`onContextMenu` is disabled and warned on
+               // registration), while decoded non-left/right clicks hit `Other`.
+               let _ = worker().send(QueuedPress {
+                  id:   data as u64,
+                  kind: PressKind::Primary,
+               });
+            },
+            Some(modal::MouseButton::Other) | None => {},
          }
       });
    }
@@ -718,7 +795,15 @@ pub mod buttons {
             &raw const PRESS_VTBL,
             button.id,
          ) {
-            row = push_raw_button(row, built);
+            if modal::supports_mouse_buttons()
+               && let Some(mut wrap) = raw_div()
+            {
+               wrap = push_raw_button(wrap, built);
+               modal::listen_mouse_down(&mut wrap, button.id as *mut u8, &FALLBACK_RIGHT_VTBL);
+               row = push_div(row, wrap);
+            } else {
+               row = push_raw_button(row, built);
+            }
          }
       }
       drop(buttons);
@@ -743,6 +828,32 @@ pub mod buttons {
       write_any(push_div(row, bar), sret);
    }
 
+   static FALLBACK_RIGHT_VTBL: RcFnVtbl = RcFnVtbl::zst(fallback_right_press as *const c_void);
+
+   /// Right-click-only listener for the fallback composer row; left clicks are
+   /// handled by `build_raw_button`'s own `PRESS_VTBL`.
+   unsafe fn fallback_right_press(
+      data: *const u8,
+      event: *mut u8,
+      phase: u8,
+      hitbox: *const c_void,
+      window: *const c_void,
+      _app: *mut u8,
+   ) {
+      let _ = panic::catch_unwind(|| {
+         if phase == modal::PHASE_BUBBLE
+            && modal::hovered(hitbox, window)
+            // SAFETY: `event` is GPUI's live `MouseDownEvent`.
+            && unsafe { modal::mouse_button(event) } == Some(modal::MouseButton::Right)
+         {
+            let _ = worker().send(QueuedPress {
+               id:   data as u64,
+               kind: PressKind::ContextMenu,
+            });
+         }
+      });
+   }
+
    static PRESS_VTBL: RcFnVtbl = RcFnVtbl {
       drop_in_place: ptr::null(),
       size:          size_of::<u64>(),
@@ -765,21 +876,39 @@ pub mod buttons {
       // SAFETY: GPUI passes a pointer to the `u64` payload of the `Rc` that
       // `build_raw_button` allocated.
       let id = unsafe { *id };
-      let _ = worker().send(id);
+      let _ = worker().send(QueuedPress {
+         id,
+         kind: PressKind::Primary,
+      });
    }
 
-   fn worker() -> &'static mpsc::Sender<u64> {
-      static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+   #[derive(Clone, Copy)]
+   enum PressKind {
+      Primary,
+      ContextMenu,
+   }
+
+   #[derive(Clone, Copy)]
+   struct QueuedPress {
+      id:   u64,
+      kind: PressKind,
+   }
+
+   fn worker() -> &'static mpsc::Sender<QueuedPress> {
+      static WORKER: OnceLock<mpsc::Sender<QueuedPress>> = OnceLock::new();
       WORKER.get_or_init(|| {
-         let (tx, rx) = mpsc::channel::<u64>();
+         let (tx, rx) = mpsc::channel::<QueuedPress>();
          let _ = std::thread::Builder::new()
             .name("sunbird-composer".to_owned())
             .spawn(move || {
-               while let Ok(id) = rx.recv() {
-                  if id & OWNED != 0 {
-                     imports::pressed(id);
+               while let Ok(press) = rx.recv() {
+                  let right = matches!(press.kind, PressKind::ContextMenu);
+                  if press.id & OWNED != 0 {
+                     if !right {
+                        imports::pressed(press.id);
+                     }
                   } else if let Some(engine) = phoenix_runtime::engine() {
-                     js::ui::press_composer_button(&engine, id);
+                     js::ui::press_composer_button(&engine, press.id, right);
                   }
                }
             });

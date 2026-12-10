@@ -90,6 +90,11 @@ pub const fn calls(step: &Step) -> bool {
       #[cfg(desktop_locators)]
       Native::X86(iced_x86::Mnemonic::Call) => true,
       Native::Arm64(phoenix_hook::arm64::Insn::Blr { .. }) => true,
+      Native::Arm64(phoenix_hook::arm64::Insn::Other(word))
+         if crate::index::op::arm64_is_indirect_call(word) =>
+      {
+         true
+      },
       // `blx rm`.
       Native::Thumb(word) => word >> 16 == 0 && word & 0xFF87 == 0x4780,
       _ => false,
@@ -103,6 +108,11 @@ pub(crate) const fn jumps_away(step: &Step) -> bool {
       #[cfg(desktop_locators)]
       Native::X86(iced_x86::Mnemonic::Jmp) => matches!(step.op, Op::Other),
       Native::Arm64(phoenix_hook::arm64::Insn::Br { .. }) => true,
+      Native::Arm64(phoenix_hook::arm64::Insn::Other(word))
+         if crate::index::op::arm64_is_indirect_branch(word) =>
+      {
+         true
+      },
       // `bx rm`.
       Native::Thumb(word) => word >> 16 == 0 && word & 0xFF87 == 0x4700,
       _ => false,

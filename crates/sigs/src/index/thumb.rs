@@ -110,12 +110,48 @@ pub fn decode(image: &Image<'_>, code: &[u8], start: usize, steps: &mut Vec<Step
          Op::Offset { reg, .. } if reg != SP => 1 << reg,
          _ => 0,
       };
+      let is_push = (!wide && hw1 & 0xFE00 == 0xB400) || (wide && hw1 == 0xE92D);
+      let mem_write = match op {
+         Op::Store {
+            base, offset, size, ..
+         } => crate::index::MemWrite::Base { base, offset, size },
+         Op::StorePair {
+            base, offset, size, ..
+         } => {
+            crate::index::MemWrite::Base {
+               base,
+               offset,
+               size: size.saturating_mul(2),
+            }
+         },
+         Op::Atomic { .. } => crate::index::MemWrite::Unknown,
+         Op::Other if is_push => {
+            match writeback {
+               Some((base, delta)) if delta < 0 => {
+                  u8::try_from(-delta)
+                     .ok()
+                     .filter(|&size| size > 0)
+                     .map_or(crate::index::MemWrite::Unknown, |size| {
+                        crate::index::MemWrite::Base {
+                           base,
+                           offset: delta,
+                           size,
+                        }
+                     })
+               },
+               _ => crate::index::MemWrite::None,
+            }
+         },
+         _ => crate::index::MemWrite::None,
+      };
       steps.push(Step {
          at,
          len: if wide { 4 } else { 2 },
          op,
          writeback,
          writes: (written | by_op) & !(1 << SP | 1 << 15),
+         mem_write,
+         narrow: false,
          native: Native::Thumb(native),
       });
       index += if wide { 2 } else { 1 };

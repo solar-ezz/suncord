@@ -357,7 +357,10 @@ fn vtable_offset(ix: &Index<'_>, slot: usize) -> Option<isize> {
 #[cfg(test)]
 mod tests {
    use super::*;
-   use crate::index::Native;
+   use crate::index::{
+      MemWrite,
+      Native,
+   };
 
    const RAX: Reg = 0;
    const RBX: Reg = 3;
@@ -370,6 +373,8 @@ mod tests {
          op,
          writeback: None,
          writes,
+         mem_write: MemWrite::None,
+         narrow: false,
          native: Native::X86(iced_x86::Mnemonic::Nop),
       }
    }
