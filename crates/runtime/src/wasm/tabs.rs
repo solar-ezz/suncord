@@ -96,7 +96,7 @@ impl ui::HostProfileTab for Guest {
          .map_err(|_| ui::UiError::Failed)?
          .0
          .clone();
-      self.show_page(tab.title.clone(), &root, Some((&tab, user)))
+      self.show_page(tab.title.clone(), &root, super::pages::How::Tab(&tab, user))
    }
 
    fn drop(&mut self, tab: Resource<ProfileTab>) -> wasmtime::Result<()> {

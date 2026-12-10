@@ -22,10 +22,15 @@ use crate::{
    DesktopHost,
    Error,
    Pick,
+   Pointer,
    TrayAction,
 };
 
 const CF_UNICODETEXT: u32 = 13;
+/// The primary mouse button, which Windows maps for left-handed setups.
+const VK_LBUTTON: i32 = 0x01;
+const SM_CXSCREEN: i32 = 0;
+const SM_CYSCREEN: i32 = 1;
 const GMEM_MOVEABLE: u32 = 0x0002;
 const SW_SHOWNORMAL: i32 = 1;
 
@@ -103,6 +108,7 @@ struct Point {
    x: i32,
    y: i32,
 }
+
 
 #[repr(C)]
 struct Msg {
@@ -204,6 +210,8 @@ unsafe extern "system" {
    ) -> i32;
    fn DestroyMenu(menu: *mut c_void) -> i32;
    fn GetCursorPos(pt: *mut Point) -> i32;
+   fn GetAsyncKeyState(key: i32) -> i16;
+   fn GetSystemMetrics(index: i32) -> i32;
    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
    fn PostQuitMessage(code: i32);
    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
@@ -1244,6 +1252,44 @@ fn reg_err(what: &str, code: i32) -> Error {
 pub struct Host;
 
 impl DesktopHost for Host {
+   #[expect(
+      clippy::cast_precision_loss,
+      reason = "screen pixels stay far inside what f32 counts exactly"
+   )]
+   fn pointer() -> Option<Pointer> {
+      let mut at = Point { x: 0, y: 0 };
+      // SAFETY: `at` is a live `POINT` the call only writes.
+      if unsafe { GetCursorPos(&raw mut at) } == 0 {
+         return None;
+      }
+      // The high bit is held now; the low bit only says it was pressed since
+      // the last read, which a drag must not mistake for a held button.
+      // SAFETY: the key state of a constant virtual key, which the call
+      // only reads.
+      let down = unsafe { GetAsyncKeyState(VK_LBUTTON) }.cast_unsigned() & 0x8000 != 0;
+      let scale = crate::webview::window_metrics().map_or(1.0, |(_, scale)| scale);
+      Some(Pointer {
+         x:            at.x as f32 / scale,
+         y:            at.y as f32 / scale,
+         primary_down: down,
+      })
+   }
+
+   fn window_size() -> Option<(f32, f32)> {
+      crate::webview::window_metrics().map(|(size, _)| size)
+   }
+
+   #[expect(
+      clippy::cast_precision_loss,
+      reason = "screen pixels stay far inside what f32 counts exactly"
+   )]
+   fn screen_size() -> Option<(f32, f32)> {
+      // SAFETY: two constant metric indices, which the call only reads.
+      let (width, height) =
+         unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+      (width > 0 && height > 0).then_some((width as f32, height as f32))
+   }
+
    fn alert(title: &str, body: &str) {
       message_box(title, body, MB_ICONWARNING);
    }

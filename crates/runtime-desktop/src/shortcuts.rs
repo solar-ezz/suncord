@@ -446,6 +446,22 @@ pub mod linux {
       })
    }
 
+   /// The pointer now, for `phoenix_ui_desktop`'s drags, in the points GPUI
+   /// lays out in: a Wayland surface reports its coordinates in points
+   /// already, and an X11 window in device pixels, which are the same where X
+   /// is unscaled.
+   ///
+   /// Unscaled on purpose, unlike [`query_window_input`], which multiplies by
+   /// the surface scale for the physical pixels a plugin asks in.
+   pub fn pointer_now() -> Option<phoenix_ui_desktop::Pointer> {
+      let ([x, y], down) = input::pointer_now()?;
+      Some(phoenix_ui_desktop::Pointer {
+         x,
+         y,
+         primary_down: down,
+      })
+   }
+
    /// Tracks pointer, focus and buffer scale across Discord's Linux windows
    /// from the Wayland and XCB hooks above.
    mod input {
@@ -543,6 +559,15 @@ pub mod linux {
             focused: !state.focus_seen || state.focus == Some(window),
             scale,
          }
+      }
+
+      /// The last position reported for the window the pointer is over, with
+      /// the left button, unscaled.
+      pub fn pointer_now() -> Option<([f32; 2], bool)> {
+         let state = state();
+         let over = state.over?;
+         let at = state.places.iter().find(|(known, _)| *known == over)?.1;
+         Some((at, state.down))
       }
 
       pub fn keyboard_focus(surface: Option<usize>) {

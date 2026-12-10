@@ -44,6 +44,32 @@ use crate::{
    toolbar,
 };
 
+/// What a floating panel's plugin asked to hear about it. The panel itself
+/// lives in `crate::floating_panels`, which only knows ids.
+pub struct PanelHandlers<'js> {
+   /// The plugin that opened it, so unloading one takes its panels with it.
+   pub plugin:      String,
+   pub on_close:    Option<Function<'js>>,
+   pub on_move:     Option<Function<'js>>,
+   pub on_minimize: Option<Function<'js>>,
+}
+
+/// Which kind of section a handler belongs to, so a report is only run by
+/// the handler of the kind that sent it: a plugin can put something else in
+/// a section's place while its drag or its keystroke is still in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+   /// A slider or a range, both of which report a pair.
+   Track,
+   Toggle,
+   Text,
+   Pick,
+}
+
+/// A page's or panel's section handler: whose plugin it is, which kind of
+/// section it belongs to, and the function itself.
+pub type PageControl<'js> = (String, ControlKind, Function<'js>);
+
 /// What plugins registered with the desktop UI, kept in the runtime's userdata
 /// next to the core's registry.
 #[derive(Default)]
@@ -62,8 +88,20 @@ pub struct Desktop<'js> {
    pub actions:          RefCell<Vec<DesktopAction<'js>>>,
    /// Active `phoenix.ui.openPage` button callbacks, keyed by button ID.
    pub page_buttons:     RefCell<HashMap<u64, (u64, String, Function<'js>)>>,
+   /// The handler of a page's or floating panel's slider, range, switch or
+   /// field, keyed by the page and the section's place in it. Not by a fresh
+   /// id per redraw like the buttons: a drag or a keystroke holds one
+   /// callback across the redraws it causes, so the key has to outlive them.
+   pub page_controls:    RefCell<HashMap<(u64, usize), PageControl<'js>>>,
+   /// What a floating panel's own header items press, keyed by the panel and
+   /// the item's place in its header. Kept apart from `page_controls`
+   /// because a header is replaced on its own, which is how a plugin feeds
+   /// it a new count, and that must leave the body's handlers alone.
+   pub panel_headers:    RefCell<HashMap<(u64, usize), (String, Function<'js>)>>,
    /// `phoenix.ui.notify` `onPress` callbacks, keyed by banner ID.
    pub notices:          RefCell<HashMap<u64, (String, Function<'js>)>>,
+   /// `phoenix.ui.showFloatingPanel` panels, keyed by floating panel id.
+   pub floating_panels:  RefCell<HashMap<u64, PanelHandlers<'js>>>,
    /// `phoenix.messages.onEmojiPick` handlers by id and plugin. Desktop has
    /// no picker presses to give them, only the unlock they turn on.
    pub emoji_pickers:    RefCell<Vec<(u64, String)>>,
@@ -165,6 +203,19 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       .borrow_mut()
       .retain(|_, (plugin, _)| plugin != name);
    crate::notices::remove_plugin(name);
+   registry
+      .floating_panels
+      .borrow_mut()
+      .retain(|_, handlers| handlers.plugin != name);
+   registry
+      .page_controls
+      .borrow_mut()
+      .retain(|_, (plugin, ..)| plugin != name);
+   registry
+      .panel_headers
+      .borrow_mut()
+      .retain(|_, (plugin, _)| plugin != name);
+   crate::floating_panels::close_owner(name);
 
    let mut pickers = registry.emoji_pickers.borrow_mut();
    pickers.retain(|(_, plugin)| plugin != name);

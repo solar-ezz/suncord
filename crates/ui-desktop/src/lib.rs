@@ -17,7 +17,9 @@ use std::{
    path::PathBuf,
    sync::{
       Arc,
+      Mutex,
       OnceLock,
+      PoisonError,
       atomic::{
          AtomicBool,
          Ordering,
@@ -193,11 +195,41 @@ pub enum Autostart {
    Minimized,
 }
 
+/// Where the pointer is and whether its primary button is held.
+///
+/// Coordinates are in the points GPUI lays out in, from whatever origin the
+/// OS reports: a drag only ever uses the difference between two readings, so
+/// the origin never matters and no window has to be resolved.
+#[derive(Clone, Copy, Debug)]
+pub struct Pointer {
+   pub x:            f32,
+   pub y:            f32,
+   pub primary_down: bool,
+}
+
 /// The OS primitives a desktop backend provides. The defaults are what a
 /// target without a backend gets.
 trait DesktopHost {
    fn copy(_text: &str) -> Result<(), Error> {
       Err(Error::Unsupported)
+   }
+
+   /// The pointer now, for dragging an element GPUI gives no move events.
+   /// `None` leaves dragging off rather than guessing a position.
+   fn pointer() -> Option<Pointer> {
+      None
+   }
+
+   /// The primary screen in pixels, for keeping a dragged element reachable.
+   fn screen_size() -> Option<(f32, f32)> {
+      None
+   }
+
+   /// Discord's own window in points, which is what a floating element is
+   /// placed inside. `None` where this OS cannot find it, leaving a caller
+   /// the screen to fall back on.
+   fn window_size() -> Option<(f32, f32)> {
+      None
    }
 
    /// Opens a URL or local path with the system handler. Callers have
@@ -392,6 +424,60 @@ impl Pick {
 #[must_use]
 pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Os::pick_path(pick)
+}
+
+/// The pointer now, or `None` where this OS has no reader yet.
+#[must_use]
+pub fn pointer() -> Option<Pointer> {
+   Os::pointer()
+}
+
+/// What answers [`pointer`] on Linux, where neither this crate nor GPUI has a
+/// reader of its own. The runtime hooks libwayland-client and libxcb for its
+/// shortcuts and keeps the pointer from the same events, so it hands that
+/// reader in rather than this crate linking a display library.
+static SOURCE: OnceLock<fn() -> Option<Pointer>> = OnceLock::new();
+
+/// Sets what [`pointer`] answers on Linux. Only the first source counts, and
+/// every other OS asks its own API and ignores it.
+pub fn set_pointer_source(source: fn() -> Option<Pointer>) {
+   let _ = SOURCE.set(source);
+}
+
+/// The last window `note_window` recorded, which is what Linux reports.
+static WINDOW: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+
+/// Records Discord's window, in points, measured from an element laid out
+/// across it.
+///
+/// Linux reads the window this way, since Wayland hands a client no geometry
+/// and X cannot see its surface; every other OS asks its own API.
+pub fn note_window(width: f32, height: f32) {
+   if width > 0.0 && height > 0.0 {
+      *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Some((width, height));
+   }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn noted_window() -> Option<(f32, f32)> {
+   *WINDOW.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pointer_source() -> Option<Pointer> {
+   SOURCE.get().and_then(|source| source())
+}
+
+/// The primary screen's size, or `None` where this OS has no reader yet.
+#[must_use]
+pub fn screen_size() -> Option<(f32, f32)> {
+   Os::screen_size()
+}
+
+/// Discord's own window in points, or `None` where this OS has no reader yet.
+#[must_use]
+pub fn window_size() -> Option<(f32, f32)> {
+   Os::window_size()
 }
 
 /// Opens the native OS file picker for choosing a `.js` or `.wasm` plugin to

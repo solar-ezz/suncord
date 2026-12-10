@@ -33,6 +33,7 @@ use crate::{
    DesktopHost,
    Error,
    Pick,
+   Pointer,
    TrayAction,
 };
 
@@ -105,6 +106,18 @@ const fn platform(message: String) -> Error {
 pub struct Host;
 
 impl DesktopHost for Host {
+   fn pointer() -> Option<Pointer> {
+      input::pointer()
+   }
+
+   fn window_size() -> Option<(f32, f32)> {
+      input::window_size()
+   }
+
+   fn screen_size() -> Option<(f32, f32)> {
+      input::screen_size()
+   }
+
    fn alert(title: &str, body: &str) {
       let _ = osascript(
          "display alert (item 1 of argv) message (item 2 of argv) as warning",

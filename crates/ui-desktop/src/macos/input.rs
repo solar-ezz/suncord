@@ -1,8 +1,9 @@
-//! Screenshots of Discord's window and input posted into its own event queue,
-//! for driving it from the debug shell.
+//! Where the pointer is and how big Discord's window is, plus screenshots of
+//! that window and input posted into its own event queue for driving it from
+//! the debug shell.
 //!
-//! A process may capture its own windows and post events to itself without
-//! Screen Recording or Accessibility.
+//! A process may read the pointer, capture its own windows and post events to
+//! itself without Screen Recording or Accessibility.
 
 use std::{
    ffi::{
@@ -22,6 +23,7 @@ use super::{
    class,
    objc_msgSend,
    on_main,
+   pthread_main_np,
    sel,
    send,
    send_id,
@@ -29,6 +31,7 @@ use super::{
    send_tag,
    send_usize,
 };
+use crate::Pointer;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -98,6 +101,14 @@ unsafe extern "C" {
 }
 
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+/// `name` in the images already loaded, so a framework is reached without
+/// the crate linking it.
+fn symbol(name: &CStr) -> Option<*mut c_void> {
+   // SAFETY: a lookup by NUL-terminated name, null when missing.
+   let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+   (!found.is_null()).then_some(found)
+}
 
 const LEFT_MOUSE_DOWN: u64 = 1;
 const LEFT_MOUSE_UP: u64 = 2;
@@ -209,6 +220,105 @@ fn with_window<T: Send + 'static>(work: impl FnOnce(Id) -> T + Send + 'static) -
    answered.recv_timeout(Duration::from_secs(5)).ok().flatten()
 }
 
+/// Where the pointer is and whether its primary button is held.
+///
+/// The position is in the global display points `CGEvent` counts in. GPUI
+/// lays out in points too, and a drag only ever uses the difference between
+/// two readings, so the origin never matters.
+#[must_use]
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "display points fit f32 exactly"
+)]
+pub fn pointer() -> Option<Pointer> {
+   type Create = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+   type Location = unsafe extern "C" fn(*mut c_void) -> Point;
+   type ButtonState = unsafe extern "C" fn(i32, u32) -> bool;
+   type Release = unsafe extern "C" fn(*mut c_void);
+   /// `kCGEventSourceStateCombinedSessionState`: every device of this login
+   /// session, which is where the hand holding the button is.
+   const COMBINED_SESSION: i32 = 0;
+   /// `kCGMouseButtonLeft`, the primary button whichever way the OS maps it
+   /// for a left-handed setup.
+   const PRIMARY: u32 = 0;
+
+   let (Some(create), Some(location), Some(button), Some(release)) = (
+      symbol(c"CGEventCreate"),
+      symbol(c"CGEventGetLocation"),
+      symbol(c"CGEventSourceButtonState"),
+      symbol(c"CFRelease"),
+   ) else {
+      return None;
+   };
+   // SAFETY: CoreGraphics' own signatures. A null source is the pointer as
+   // it is now, and the event is released once its location is read out.
+   unsafe {
+      let create = std::mem::transmute::<*mut c_void, Create>(create);
+      let location = std::mem::transmute::<*mut c_void, Location>(location);
+      let button = std::mem::transmute::<*mut c_void, ButtonState>(button);
+      let release = std::mem::transmute::<*mut c_void, Release>(release);
+      let event = create(ptr::null_mut());
+      if event.is_null() {
+         return None;
+      }
+      let at = location(event);
+      release(event);
+      Some(Pointer {
+         x:            at.x as f32,
+         y:            at.y as f32,
+         primary_down: button(COMBINED_SESSION, PRIMARY),
+      })
+   }
+}
+
+/// Discord's own window in points.
+///
+/// `AppKit` answers window geometry on the main thread only, which is the
+/// thread a frame asks from, so anywhere else this answers `None` and leaves
+/// the caller the screen to fall back on, rather than blocking the main
+/// thread on itself.
+#[must_use]
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "a window's points fit f32 exactly"
+)]
+pub fn window_size() -> Option<(f32, f32)> {
+   // SAFETY: a thread identity query, then `NSWindow::frame` on the main
+   // thread, where `window` is safe to call.
+   let frame = unsafe {
+      if pthread_main_np() == 0 {
+         return None;
+      }
+      send_rect(window()?, sel(c"frame"))
+   };
+   let size = (frame.width as f32, frame.height as f32);
+   (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+}
+
+/// The main display, in the same points as [`pointer`], which is what a
+/// window too small to bound an overlay leaves to fall back on.
+#[must_use]
+#[expect(
+   clippy::cast_possible_truncation,
+   reason = "display points fit f32 exactly"
+)]
+pub fn screen_size() -> Option<(f32, f32)> {
+   type MainDisplay = unsafe extern "C" fn() -> u32;
+   type Bounds = unsafe extern "C" fn(u32) -> Rect;
+
+   let (Some(main), Some(bounds)) = (symbol(c"CGMainDisplayID"), symbol(c"CGDisplayBounds")) else {
+      return None;
+   };
+   // SAFETY: CoreGraphics' own signatures, both of which only read.
+   let frame = unsafe {
+      let main = std::mem::transmute::<*mut c_void, MainDisplay>(main);
+      let bounds = std::mem::transmute::<*mut c_void, Bounds>(bounds);
+      bounds(main())
+   };
+   let size = (frame.width as f32, frame.height as f32);
+   (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+}
+
 /// The window as a PNG, one pixel per point.
 #[must_use]
 pub fn screenshot() -> Option<Vec<u8>> {
@@ -219,11 +329,6 @@ pub fn screenshot() -> Option<Vec<u8>> {
    const NOMINAL_RESOLUTION: u32 = 1 << 4;
    const PNG: usize = 4;
 
-   let symbol = |name: &CStr| {
-      // SAFETY: a lookup in the images already loaded.
-      let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
-      (!found.is_null()).then_some(found)
-   };
    // Deprecated in the SDK since macOS 14, still exported.
    let create = symbol(c"CGWindowListCreateImage")?;
    let release = symbol(c"CGImageRelease")?;
@@ -371,11 +476,6 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
    type SetLocation = unsafe extern "C" fn(*mut c_void, Point);
    type Release = unsafe extern "C" fn(*mut c_void);
 
-   let symbol = |name: &CStr| {
-      // SAFETY: a lookup in the images already loaded.
-      let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
-      (!found.is_null()).then_some(found)
-   };
    let (Some(create), Some(set_location), Some(release)) = (
       symbol(c"CGEventCreateScrollWheelEvent2"),
       symbol(c"CGEventSetLocation"),

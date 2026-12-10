@@ -1,0 +1,1026 @@
+//! Floating panels (`phoenix.ui.showFloatingPanel`): plugin overlays Discord
+//! draws over its own window, moved by dragging their header.
+//!
+//! They ride the overlay stack [`crate::modal`] hooks, so a panel needs no
+//! window of ours and no `WebView`, and it is drawn by the same section
+//! renderer as `phoenix.ui.openPage`. GPUI hands a listener mouse-down
+//! events only, so a drag follows the OS pointer between frames rather than
+//! through a move listener we would have to locate in the binary.
+
+use std::{
+   ffi::c_void,
+   sync::{
+      Arc,
+      Mutex,
+      MutexGuard,
+      PoisonError,
+      atomic::{
+         AtomicBool,
+         AtomicU32,
+         Ordering,
+      },
+   },
+   thread,
+   time::Duration,
+};
+
+use phoenix_runtime::{
+   PageEvent,
+   PageNode,
+};
+
+use crate::{
+   gpui::{
+      self,
+      RawDiv,
+      RcFnVtbl,
+      argb_to_hsla,
+      gpui_px,
+   },
+   modal::PageModalSpec,
+};
+
+const WIDTH: f32 = 340.0;
+const PADDING: f32 = 12.0;
+/// Minimized a panel is only its header, kept wide enough that the title and
+/// both controls stay apart.
+const MINIMIZED_WIDTH: f32 = 180.0;
+/// How much of a panel stays reachable when it is dragged past an edge.
+const KEEP_VISIBLE: f32 = 48.0;
+/// The strip at the top of Discord's window that its own titlebar claims from
+/// the window manager. A press there moves Discord's window and never reaches
+/// our overlay, so a card whose header sat inside it could not be grabbed
+/// again: no panel is drawn above this line.
+const TITLEBAR: f32 = 35.0;
+/// The header's height: its controls' line, taller than the title's.
+const HEADER_LINE: f32 = 20.0;
+const BODY_GAP: f32 = 10.0;
+const BORDER: f32 = 1.0;
+/// What a card keeps where the window leaves it less, since a sliver of body
+/// is still worth scrolling.
+const MIN_CARD: f32 = 120.0;
+const POSITION_ABSOLUTE: u8 = 1;
+const ALIGN_CENTER: u8 = 4;
+
+/// One floating panel. `spec` is replaced whole on an update, the way a page
+/// modal is, so a plugin redraws by sending its sections again.
+struct FloatingPanel {
+   id:        u64,
+   /// Which [`take_slot`] slot its scroll box draws under.
+   slot:      u32,
+   /// A reused slot's scroll, which only the render may rewind.
+   rewind:    bool,
+   /// The plugin that opened it, so unloading one takes its panels with it.
+   owner:     String,
+   spec:      PageModalSpec,
+   /// Window-relative top-left corner, in pixels.
+   at:        (f32, f32),
+   minimized: bool,
+   chrome:    Chrome,
+   /// What the plugin draws in the header, if anything.
+   header:    Option<Arc<HeaderExtra>>,
+   /// Run when its own cross closed it, for a caller with no JS handler of
+   /// its own, like a wasm plugin's page.
+   on_close:  Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// What a plugin draws in a panel's header, before the collapse and close
+/// controls: the nodes a page is built from, so a count badge, a button, or
+/// a row of them. A press or a pick in one reports through `on_event` the
+/// way the body's sections do, and the plugin feeds it new numbers by
+/// handing the panel a new tree ([`set_header`]).
+pub struct HeaderExtra {
+   pub root:     PageNode,
+   pub on_event: Arc<dyn Fn(PageEvent) + Send + Sync>,
+}
+
+/// A panel as one frame draws it, taken under the lock and used after it.
+struct Drawn {
+   id:        u64,
+   slot:      u32,
+   rewind:    bool,
+   spec:      PageModalSpec,
+   at:        (f32, f32),
+   minimized: bool,
+   chrome:    Chrome,
+   header:    Option<Arc<HeaderExtra>>,
+}
+
+/// A drag in progress: which panel, where the pointer was when it started,
+/// and where the panel was then. Only the difference of two pointer readings
+/// is used, so the OS origin never matters.
+struct Drag {
+   panel: u64,
+   grab:  (f32, f32),
+   from:  (f32, f32),
+}
+
+static FLOATING_PANELS: Mutex<Vec<FloatingPanel>> = Mutex::new(Vec::new());
+static DRAG: Mutex<Option<Drag>> = Mutex::new(None);
+/// Whether the press being dispatched landed on a control inside a card. A
+/// card that drags anywhere hears a press after the control under the
+/// pointer does, since the bubble phase runs innermost first, so a mark left
+/// here leaves that press to the control.
+static CONTROL_PRESS: AtomicBool = AtomicBool::new(false);
+/// Whether [`pump_drag`] already has a thread forcing frames.
+static PUMPING: AtomicBool = AtomicBool::new(false);
+/// A drag's frame interval where frames have to be forced, near 60 Hz.
+const PUMP_TICK: Duration = Duration::from_millis(16);
+
+/// Closed panels' slots, which the next panel takes. A scroll box's element
+/// id is built from its panel's slot rather than its id: GPUI interns an
+/// element id for the life of the process and keeps a scroll handle per id,
+/// so a fresh id per panel would grow both without end, while slots are
+/// bounded by how many panels are open at once.
+static FREE_SLOTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static NEXT_SLOT: AtomicU32 = AtomicU32::new(0);
+
+/// The element id of slot `slot`'s scroll box.
+fn body_id(slot: u32) -> String {
+   format!("sunbird-panel-{slot}")
+}
+
+/// A slot and whether it was used before, since the box GPUI kept for it
+/// still holds the last panel's scroll. Rewinding it is the render's job:
+/// a panel can be opened from a section's callback, which runs off the UI
+/// thread, and the offset cell belongs to GPUI.
+fn take_slot() -> (u32, bool) {
+   let taken = FREE_SLOTS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .pop();
+   taken.map_or_else(|| (NEXT_SLOT.fetch_add(1, Ordering::Relaxed), false), |slot| {
+      (slot, true)
+   })
+}
+
+fn give_slot(slot: u32) {
+   FREE_SLOTS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .push(slot);
+}
+
+/// Whether a panel is open at all, which the shared page press handlers ask
+/// before they answer with no modal on screen.
+pub fn any() -> bool {
+   !panels().is_empty()
+}
+
+fn panels() -> MutexGuard<'static, Vec<FloatingPanel>> {
+   FLOATING_PANELS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn drag() -> MutexGuard<'static, Option<Drag>> {
+   DRAG.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Leaves a press on `div` to the control it holds: without this a panel set
+/// to drag anywhere moves under a slider's knob or a dropdown instead of
+/// letting it be used. Only while a panel is open, so a page in Settings
+/// draws the same controls with no listener of ours on them.
+pub fn leave_press_to_control(div: &mut RawDiv) {
+   if any() {
+      crate::modal::listen_mouse_down(div, std::ptr::null_mut(), &CONTROL_VTBL);
+   }
+}
+
+/// Whether the press being dispatched landed on a control first. Read rather
+/// than taken, because one press reaches the header's listener and the card's
+/// (a panel dragged anywhere) and both have to leave it alone. What keeps a
+/// mark out of the next press is [`clear_control_press`], which GPUI runs for
+/// every press before any listener reads one.
+fn control_pressed() -> bool {
+   CONTROL_PRESS.load(Ordering::Relaxed)
+}
+
+/// Forgets a control's mark, in the capture phase that opens a press. GPUI
+/// offers every mouse-down listener both phases of every press, whether or
+/// not the pointer is over it, so the mark a press leaves cannot reach the
+/// next one: capture runs before any bubble listener reads it.
+fn clear_control_press() {
+   CONTROL_PRESS.store(false, Ordering::Relaxed);
+}
+
+/// How wide a floating panel's card is drawn.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Width {
+   /// The host's own width, which its sections are laid out for.
+   Default,
+   /// Exactly this many pixels.
+   Fixed(f32),
+   /// As wide as its widest row, so a row that would run off the card's
+   /// right edge widens the card instead. Bounded only by `min_width` and
+   /// `max_width`, which the plugin sets or leaves open.
+   Fit,
+}
+
+/// How tall a floating panel's body may grow before it scrolls.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Height {
+   /// The host's own cap, [`default_max_height`].
+   Default,
+   Fixed(f32),
+   /// No cap: as tall as its sections, which then never scroll.
+   Fit,
+}
+
+/// What a floating panel draws around its sections.
+#[derive(Clone, Copy)]
+pub struct Chrome {
+   /// Whether a press anywhere on the card drags it, not only its header.
+   pub drag_anywhere: bool,
+   /// Which header controls it draws. Without either, only the plugin can
+   /// collapse or close it.
+   pub minimizable:   bool,
+   pub closable:      bool,
+   pub max_height:    Height,
+   pub width:         Width,
+   /// What the plugin allows the card's width to be. None either way is no
+   /// bound at all: a fitted card may then be as narrow or as wide as its
+   /// content, including wider than the screen.
+   pub min_width:     Option<f32>,
+   pub max_width:     Option<f32>,
+}
+
+/// How a floating panel opens.
+pub struct Look {
+   pub at:        (f32, f32),
+   pub minimized: bool,
+   pub chrome:    Chrome,
+   pub header:    Option<Arc<HeaderExtra>>,
+   pub on_close:  Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Just over half the screen, as the panel this follows caps itself at 52vh.
+fn default_max_height() -> f32 {
+   phoenix_ui_desktop::screen_size().map_or(520.0, |(_, height)| height * 0.52)
+}
+
+/// Opens a panel at `at` under the id its caller allocated, which also
+/// numbers the buttons and fields its sections draw. A panel is drawn by
+/// Discord's own render, so this never has to run on the UI thread.
+pub fn open(id: u64, owner: &str, spec: PageModalSpec, look: Look) {
+   let (slot, rewind) = take_slot();
+   panels().push(FloatingPanel {
+      id,
+      slot,
+      rewind,
+      owner: owner.to_owned(),
+      spec,
+      at: look.at,
+      minimized: look.minimized,
+      chrome: look.chrome,
+      header: look.header,
+      on_close: look.on_close,
+   });
+   crate::modal::refresh_overlays();
+}
+
+/// Replaces `id`'s sections, keeping where it sits and whether it is
+/// minimized. False when it is already closed.
+pub fn update(id: u64, spec: PageModalSpec) -> bool {
+   let mut panels = panels();
+   let Some(panel) = panels.iter_mut().find(|panel| panel.id == id) else {
+      return false;
+   };
+   panel.spec = spec;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   true
+}
+
+/// Replaces what `id` draws in its header, or clears it with None. False
+/// when it is already closed. This is how a plugin feeds a header new
+/// numbers: the card is rebuilt from it every frame, so a badge's count
+/// changes on the next one without the body being touched.
+pub fn set_header(id: u64, header: Option<Arc<HeaderExtra>>) -> bool {
+   let mut panels = panels();
+   let Some(panel) = panels.iter_mut().find(|panel| panel.id == id) else {
+      return false;
+   };
+   panel.header = header;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   true
+}
+
+/// Replaces what `id` draws around its sections. False when it is already
+/// closed. The card is rebuilt from this every frame, so a change shows at
+/// once instead of needing the panel reopened.
+pub fn set_chrome(id: u64, chrome: Chrome) -> bool {
+   let mut panels = panels();
+   let Some(panel) = panels.iter_mut().find(|panel| panel.id == id) else {
+      return false;
+   };
+   panel.chrome = chrome;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   true
+}
+
+/// What `id` draws around its sections now, for a caller changing one part
+/// of it. None when it is already closed.
+pub fn chrome(id: u64) -> Option<Chrome> {
+   let panels = panels();
+   let found = panels
+      .iter()
+      .find(|panel| panel.id == id)
+      .map(|panel| panel.chrome);
+   drop(panels);
+   found
+}
+
+/// Collapses `id` to its header or opens it again, as its own control does.
+/// False when it is already closed.
+pub fn set_minimized(id: u64, minimized: bool) -> bool {
+   let mut panels = panels();
+   let Some(panel) = panels.iter_mut().find(|panel| panel.id == id) else {
+      return false;
+   };
+   panel.minimized = minimized;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   true
+}
+
+/// Moves `id` to `at`. False when it is already closed. A corner outside
+/// the window is kept as it was asked for and drawn inside, so a plugin that
+/// puts a panel where a narrow window cannot hold it gets it there once the
+/// window is wide enough.
+pub fn move_to(id: u64, at: (f32, f32)) -> bool {
+   let mut panels = panels();
+   let Some(panel) = panels.iter_mut().find(|panel| panel.id == id) else {
+      return false;
+   };
+   panel.at = at;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   true
+}
+
+pub fn close(id: u64) -> bool {
+   let mut panels = panels();
+   let before = panels.len();
+   let found = panels
+      .iter()
+      .find(|panel| panel.id == id)
+      .map(|panel| (panel.slot, panel.owner.is_empty()));
+   panels.retain(|panel| panel.id != id);
+   let closed = panels.len() != before;
+   drop(panels);
+   if let Some((slot, _)) = found {
+      give_slot(slot);
+   }
+   if closed {
+      drag().take_if(|drag| drag.panel == id);
+      recycle(id, found.is_some_and(|(_, wasm)| wasm));
+      crate::modal::refresh_overlays();
+   }
+   closed
+}
+
+/// Hands a closed panel's text boxes and slider states to the ones drawn
+/// next. Its header's nodes are keyed by the page it is drawn outside a
+/// modal as, its body by the wasm page's own id or, for a JS panel, by the
+/// sections the plugin numbered. Only the spaces it drew in are named, since
+/// the counters overlap and a stray key would free another page's boxes.
+fn recycle(id: u64, wasm: bool) {
+   let header = crate::modal::page_outside_modal(id);
+   let nodes: &[u64] = if wasm { &[id, header] } else { &[header] };
+   crate::modal::recycle_fields((!wasm).then_some(id), nodes);
+   for &page in nodes {
+      crate::modal::recycle_sliders(page);
+   }
+   crate::modal::forget_panel_actions(id);
+}
+
+/// Closes every panel `owner` opened, for an unloaded or reloaded plugin.
+pub fn close_owner(owner: &str) {
+   let mut panels = panels();
+   let gone: Vec<(u64, u32)> = panels
+      .iter()
+      .filter(|panel| panel.owner == owner)
+      .map(|panel| (panel.id, panel.slot))
+      .collect();
+   panels.retain(|panel| panel.owner != owner);
+   drop(panels);
+   for &(_, slot) in &gone {
+      give_slot(slot);
+   }
+   let gone: Vec<u64> = gone.into_iter().map(|(id, _)| id).collect();
+   if !gone.is_empty() {
+      drag().take_if(|drag| gone.contains(&drag.panel));
+      for id in gone {
+         recycle(id, owner.is_empty());
+      }
+      crate::modal::refresh_overlays();
+   }
+}
+
+/// How much of a card has to stay inside the window to its right, which is
+/// the whole of it where its width is known before it is laid out. A fitted
+/// card is as wide as its content, and a minimized one as wide as its title,
+/// so there only what the plugin said it is at least holds it in.
+fn held_width(panel: &FloatingPanel) -> f32 {
+   if panel.minimized {
+      return MINIMIZED_WIDTH;
+   }
+   let drawn = match panel.chrome.width {
+      Width::Default => Some(WIDTH),
+      Width::Fixed(px) => Some(px),
+      Width::Fit => panel.chrome.min_width,
+   };
+   drawn
+      .map_or(KEEP_VISIBLE, |px| bounded_width(&panel.chrome, px))
+      .max(KEEP_VISIBLE)
+}
+
+/// Holds `px` to what a card's own `min_width` and `max_width` allow, which
+/// is what the card is drawn with, so a width read anywhere else is the
+/// width on screen.
+fn bounded_width(chrome: &Chrome, px: f32) -> f32 {
+   let px = chrome.min_width.map_or(px, |min| px.max(min));
+   chrome.max_width.map_or(px, |max| px.min(max))
+}
+
+/// Holds a corner inside Discord's window: `hold` of the card on the right,
+/// so a narrowed window slides a card in rather than cutting it off,
+/// [`TITLEBAR`] at the top, which Discord's window drag owns, and
+/// [`KEEP_VISIBLE`] at the bottom, where how tall a card is drawn is its
+/// content's business. Drawing a panel, starting a drag and ending one all
+/// go through this; the corner a plugin asked for is kept as it was. The
+/// screen stands in where a backend cannot find the window.
+fn clamp(at: (f32, f32), hold: f32) -> (f32, f32) {
+   let (width, height) = phoenix_ui_desktop::window_size()
+      .or_else(phoenix_ui_desktop::screen_size)
+      .unwrap_or((f32::MAX, f32::MAX));
+   (
+      at.0.max(0.0).min((width - hold).max(0.0)),
+      at.1.clamp(TITLEBAR, (height - KEEP_VISIBLE).max(TITLEBAR)),
+   )
+}
+
+/// The window's height, or the screen's where no window answers.
+fn window_height() -> Option<f32> {
+   phoenix_ui_desktop::window_size()
+      .or_else(phoenix_ui_desktop::screen_size)
+      .map(|(_, height)| height)
+}
+
+/// How tall the whole card may be drawn: the room under its corner, so a
+/// panel taller than the window scrolls instead of drawing rows below it.
+/// The card rather than the body, since a plugin's header is a tree of its
+/// own whose height only the layout knows.
+fn card_cap(panel: &Drawn) -> Option<f32> {
+   window_height().map(|height| (height - panel.at.1).max(MIN_CARD))
+}
+
+/// How tall the body may grow before it scrolls: only what the plugin asked
+/// for, since the card's cap is what keeps the panel inside the window. One
+/// as tall as its sections takes the window, which the card then holds it
+/// under.
+fn body_cap(panel: &Drawn) -> f32 {
+   match panel.chrome.max_height {
+      Height::Fit => window_height().unwrap_or(f32::MAX),
+      Height::Default => default_max_height(),
+      Height::Fixed(px) => px,
+   }
+}
+
+/// What the body spans, which is only a slider's business: it maps pointer
+/// travel to the track.
+fn body_width(panel: &Drawn) -> crate::modal::BodyWidth {
+   // Through the card's bounds, so a `maxWidth` that narrows the card
+   // narrows a track inside it by as much and a drag lands where it was
+   // drawn. A scrolling body is narrower again by the bar's strip, which
+   // `scrollbar::bar` pads the column it wraps by.
+   let strip = crate::scrollbar::gutter(&body_id(panel.slot));
+   let inner =
+      |px: f32| (bounded_width(&panel.chrome, px) - PADDING - PADDING - strip).max(1.0);
+   match panel.chrome.width {
+      Width::Default => crate::modal::BodyWidth::Known(inner(WIDTH)),
+      Width::Fixed(px) => crate::modal::BodyWidth::Known(inner(px)),
+      // A fitted card is as wide as its content, which is not known until
+      // it is laid out, so a track inside one takes a width of its own.
+      Width::Fit => crate::modal::BodyWidth::Fitted(inner(WIDTH)),
+   }
+}
+
+/// Advances a drag from the pointer, and reports whether one is still live so
+/// the frame asks for the next one.
+fn step_drag() -> bool {
+   let mut drag = drag();
+   let Some(live) = drag.as_ref() else {
+      return false;
+   };
+   // A released button ends the drag, and so does a pointer that answers
+   // nothing: on Linux the reader goes quiet while the pointer is outside
+   // Discord's window, and a system with no reader never starts a drag. Both
+   // end it where the panel is rather than leaving one live to re-grab the
+   // card when the pointer comes back.
+   let Some(pointer) = phoenix_ui_desktop::pointer().filter(|at| at.primary_down) else {
+      let panel = live.panel;
+      *drag = None;
+      drop(drag);
+      let at = panels()
+         .iter()
+         .find(|found| found.id == panel)
+         .map(|found| found.at);
+      if let Some((x, y)) = at {
+         crate::modal::page_work(move || crate::js::ui::moved_floating_panel(panel, x, y));
+      }
+      return false;
+   };
+   let to = (
+      live.from.0 + pointer.x - live.grab.0,
+      live.from.1 + pointer.y - live.grab.1,
+   );
+   let panel = live.panel;
+   drop(drag);
+   let mut panels = panels();
+   if let Some(found) = panels.iter_mut().find(|found| found.id == panel) {
+      found.at = clamp(to, held_width(found));
+      true
+   } else {
+      // The panel closed under the drag.
+      drop(panels);
+      *self::drag() = None;
+      false
+   }
+}
+
+/// Forces a frame every tick until the drag ends, for a build where
+/// `request_animation_frame` was not located and nothing else repaints while
+/// the pointer sits on our overlay.
+fn pump_drag() {
+   if PUMPING.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   thread::spawn(|| {
+      // Not just a card's: a build starts this pump for a scrollbar's thumb
+      // and a slider's, which follow the pointer between frames too.
+      while crate::modal::drag_live() {
+         thread::sleep(PUMP_TICK);
+         crate::modal::force_redraw();
+      }
+      PUMPING.store(false, Ordering::Release);
+      // A drag that began while the flag was still set found a pump that
+      // was already leaving, so it gets this one.
+      if crate::modal::drag_live() {
+         pump_drag();
+      }
+   });
+}
+
+/// Whether a card is being dragged, for the pump that keeps frames coming.
+pub fn dragging() -> bool {
+   drag().is_some()
+}
+
+/// Whether `id` is an open panel, for a caller that would otherwise build a
+/// whole page for one that closed.
+pub fn holds(id: u64) -> bool {
+   let panels = panels();
+   let found = panels.iter().any(|panel| panel.id == id);
+   drop(panels);
+   found
+}
+
+/// Drops a drag that a press on a slider's thumb started by reaching the
+/// card under it. Which of the two listeners runs first is GPUI's business,
+/// so the thumb cancels this one and this one refuses while a thumb is held.
+pub fn cancel_drag() {
+   *drag() = None;
+}
+
+/// Starts dragging `panel` from where the pointer is now.
+fn begin_drag(panel: u64) {
+   // A thumb under the pointer moves instead of the whole panel, a slider's
+   // and a scrollbar's alike. Both cancel this drag from their own press, but
+   // the card hears that press after they do, so it has to refuse as well or
+   // the panel would follow the pointer with the thumb.
+   if crate::slider::sliding() || crate::scrollbar::dragging() {
+      return;
+   }
+   // So does one of Discord's own controls, which took this press on its way
+   // up to the card.
+   if control_pressed() {
+      return;
+   }
+   let Some(pointer) = phoenix_ui_desktop::pointer() else {
+      return;
+   };
+   // The corner it is drawn at, which a window narrower than the panel's
+   // own corner has pulled inwards: a drag carries on from there, and takes
+   // that corner for its own, or the pointer would move without the panel
+   // until it had made up the difference.
+   let mut held = panels();
+   let Some(found) = held.iter_mut().find(|found| found.id == panel) else {
+      return;
+   };
+   found.at = clamp(found.at, held_width(found));
+   let from = found.at;
+   drop(held);
+   *drag() = Some(Drag {
+      panel,
+      grab: (pointer.x, pointer.y),
+      from,
+   });
+   // Discord repaints for its own reasons only, and the pointer is over our
+   // overlay, so without this the drag waits for an unrelated frame and the
+   // panel looks stuck until one arrives.
+   crate::modal::refresh_overlays();
+}
+
+fn toggle_minimized(panel: u64) {
+   let mut panels = panels();
+   let Some(found) = panels.iter_mut().find(|found| found.id == panel) else {
+      return;
+   };
+   found.minimized = !found.minimized;
+   let now = found.minimized;
+   drop(panels);
+   crate::modal::refresh_overlays();
+   // On the page worker with every other report, so a plugin's redraw of
+   // this panel cannot run beside one a press started.
+   crate::modal::page_work(move || crate::js::ui::minimized_floating_panel(panel, now));
+}
+
+/// Every panel, stacked over the window in one absolutely positioned
+/// container, or `None` when there are none.
+///
+/// # Safety
+///
+/// Called during a GPUI render with its live `window` and `app` pointers.
+pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
+   let dragging = step_drag();
+   let scrolling = crate::scrollbar::step();
+   let drawn: Vec<Drawn> = panels()
+      .iter_mut()
+      .map(|panel| {
+         Drawn {
+            id:        panel.id,
+            spec:      panel.spec.clone(),
+            // Only the drawing is held inside the window; the corner stays
+            // where a drag or the plugin put it, so a window made wide
+            // again puts the panel back out where it was left.
+            at:        clamp(panel.at, held_width(panel)),
+            slot:      panel.slot,
+            // Taken inside the render, so the rewind below happens on the UI
+            // thread and only once, and only for a panel that draws a body:
+            // a minimized one keeps it pending until it is expanded.
+            rewind:    !panel.minimized && std::mem::take(&mut panel.rewind),
+            minimized: panel.minimized,
+            chrome:    panel.chrome,
+            header:    panel.header.clone(),
+         }
+      })
+      .collect();
+   // A close that lands between this snapshot and the draw below leaves a
+   // table the draw registers into again, so each frame drops the tables of
+   // panels the list no longer holds.
+   crate::modal::retain_panel_actions(&drawn.iter().map(|panel| panel.id).collect::<Vec<u64>>());
+   if drawn.is_empty() {
+      return None;
+   }
+   // The container spans the window but carries no background and takes no
+   // press, so it never paints and never swallows one: only the cards below
+   // it get a hitbox.
+   let mut stack = gpui::raw_div()?;
+   gpui::style_div(&mut stack, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+   });
+   // A mouse-move listener takes no press, and this one spans the window, so
+   // its own bounds are the window every panel is held inside.
+   crate::window_track::track(&mut stack);
+   for panel in drawn {
+      // Its actions are registered again below, in the order they were, so
+      // a press from the frame before still runs its own.
+      crate::modal::begin_panel_actions(panel.id);
+      // SAFETY: the render's live window and app, as supplied by the caller.
+      if let Some(card) = unsafe { panel_card(&panel, window, app) }
+         && let Some(frame) = place(card, panel.at)
+      {
+         stack = gpui::push_div(stack, frame);
+      }
+   }
+   if dragging || scrolling {
+      // SAFETY: the render's live window and app, as supplied by the caller.
+      if !unsafe { crate::modal::request_animation_frame(window, app) } {
+         pump_drag();
+      }
+   }
+   Some(stack)
+}
+
+/// Puts `card` with its top-left corner at `at`, which [`clamp`] has already
+/// kept inside the window.
+///
+/// Absolutely, so the corner a panel is drawn at is the corner it is
+/// remembered at: a card laid out against a shrinking spacer would be drawn
+/// somewhere its own position does not say, and the next drag would have to
+/// take up that difference before the panel moved at all.
+fn place(card: RawDiv, at: (f32, f32)) -> Option<RawDiv> {
+   let mut frame = gpui::raw_div()?;
+   gpui::style_div(&mut frame, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui_px(at.1.max(0.0)));
+      s.length(s.at.inset[3], gpui_px(at.0.max(0.0)));
+   });
+   Some(gpui::push_div(frame, card))
+}
+
+/// One panel: a header that drags, a minimize and a close control, and the
+/// page sections below unless it is minimized.
+///
+/// # Safety
+///
+/// Called during a GPUI render with its live `window` and `app` pointers.
+unsafe fn panel_card(panel: &Drawn, window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
+   let (id, minimized) = (panel.id, panel.minimized);
+   let spec = &panel.spec;
+   let pal = crate::mana_theme::sunbird_palette();
+   let mut card = gpui::v_stack(if minimized { 0.0 } else { BODY_GAP })?;
+   gpui::style_div(&mut card, |s| {
+      // Its own width, never squeezed into what is left of the window
+      // beside it.
+      s.float(s.at.flex_shrink, 0.0);
+      if let Some(px) = card_cap(panel).filter(|_| !minimized) {
+         s.length(s.at.max_size[1], gpui_px(px));
+      }
+      // Minimized it hugs its header instead of keeping a body's width.
+      if minimized {
+         s.length(s.at.min_size[0], gpui_px(MINIMIZED_WIDTH));
+      } else {
+         match panel.chrome.width {
+            Width::Default => s.length(s.at.size[0], gpui_px(WIDTH)),
+            Width::Fixed(px) => s.length(s.at.size[0], gpui_px(px)),
+            // No width at all, so the card takes its widest row.
+            Width::Fit => (),
+         }
+         // Only what the plugin asked for: a panel it never bounded is
+         // never bounded here either.
+         if let Some(px) = panel.chrome.min_width {
+            s.length(s.at.min_size[0], gpui_px(px));
+         }
+         if let Some(px) = panel.chrome.max_width {
+            s.length(s.at.max_size[0], gpui_px(px));
+         }
+      }
+      s.lengths(
+         &s.at.padding,
+         gpui_px(if minimized { 8.0 } else { PADDING }),
+      );
+      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      s.lengths(&s.at.border_widths, gpui_px(BORDER));
+      s.hsla(
+         s.at.border_color,
+         crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
+      );
+      s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_code, Some(0.98)));
+   });
+   // A press anywhere on a panel stays on it: under it lies the chat, or
+   // Settings' backdrop, which a fallthrough would close.
+   crate::modal::swallow_presses(&mut card);
+   // After the swallow: the bubble phase runs an element's listeners back to
+   // front, so a drag registered before it would never see the press the
+   // swallow stops.
+   let listening = if panel.chrome.drag_anywhere {
+      crate::modal::listen_mouse_down(&mut card, id as *mut u8, &DRAG_VTBL)
+   } else {
+      true
+   };
+   // A press puts it in front, so the next scroll goes to the panel last
+   // touched rather than whichever happens to be drawn last.
+   if !(listening && crate::modal::listen_mouse_down(&mut card, id as *mut u8, &RAISE_VTBL)) {
+      log::warn!("desktop panels: the card takes no presses, so it neither drags nor raises");
+   }
+   let muted = crate::mana_theme::color_to_argb(pal.text_muted);
+   let title = crate::mana_theme::color_to_hsla(pal.text, None);
+   // SAFETY: the render's live window and app, as supplied by the caller.
+   let head = unsafe { header(panel, &spec.title, muted, title, window, app) }?;
+   card = gpui::push_div(card, head);
+   if !minimized {
+      let page = crate::modal::page_outside_modal(id);
+      // SAFETY: the render's live window and app, as supplied by the caller.
+      let body =
+         unsafe { crate::modal::draw_page_body(spec, page, body_width(panel), window, app)? };
+      // Every panel's body takes the wheel where the pointer is over it,
+      // which is what side by side panels need. Two that overlap both
+      // scroll, since GPUI hands a scroll to every box under the pointer
+      // and only an occluding hitbox would stop the one behind.
+      let scroll = body_id(panel.slot);
+      if panel.rewind {
+         crate::scrollbar::rewind(&scroll);
+      }
+      let mut body = crate::modal::scrollable(body, &scroll, body_cap(panel));
+      gpui::style_div(&mut body, |s| {
+         // The card's cap is what holds a panel inside the window, so the
+         // body is what gives way to it, however tall the header came out.
+         s.length(s.at.min_size[1], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 1.0);
+      });
+      card = gpui::push_div(card, crate::scrollbar::bar(body, &scroll));
+   }
+   Some(card)
+}
+
+/// The title row: the name on the left, then the plugin's own nodes,
+/// minimize and close. The row itself starts a drag, so a press on the title
+/// bar moves the panel.
+///
+/// # Safety
+///
+/// Called during a GPUI render with its live `window` and `app` pointers.
+unsafe fn header(
+   panel: &Drawn,
+   title: &str,
+   muted: u32,
+   title_color: [f32; 4],
+   window: *mut c_void,
+   app: *mut c_void,
+) -> Option<RawDiv> {
+   let id = panel.id;
+   let mut row = gpui::h_row(12.0, true)?;
+   gpui::style_div(&mut row, |s| {
+      s.set(s.at.align_items, ALIGN_CENTER);
+      // A card held under the window's bottom shrinks its body, not the
+      // row that drags it.
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   let heading = gpui::text_line(title, title_color, 14.0, Some(600.0))?;
+   row = gpui::push_div(row, heading);
+   let mut controls = gpui::h_row(4.0, false)?;
+   gpui::style_div(&mut controls, |s| s.set(s.at.align_items, ALIGN_CENTER));
+   // Before the collapse and close controls, where an old client drew a
+   // channel's unread count. Nodes this build cannot draw come back as
+   // nothing, which leaves the controls alone rather than dropping the card.
+   if let Some(extra) = &panel.header {
+      // SAFETY: the render's live window and app, as the caller gives them.
+      let drawn = unsafe {
+         crate::modal::draw_page_nodes(
+            &extra.root,
+            crate::modal::page_outside_modal(id),
+            &extra.on_event,
+            body_width(panel),
+            window,
+            app,
+         )
+      };
+      if let Some(div) = drawn {
+         controls = gpui::push_div(controls, div);
+      }
+   }
+   if panel.chrome.minimizable {
+      let glyph = if panel.minimized {
+         "\u{25a1}"
+      } else {
+         "\u{2013}"
+      };
+      controls = gpui::push_div(controls, control(glyph, muted, id, &MINIMIZE_VTBL)?);
+   }
+   if panel.chrome.closable {
+      controls = gpui::push_div(controls, control("\u{d7}", muted, id, &CLOSE_VTBL)?);
+   }
+   row = gpui::push_div(row, controls);
+   // Pressing the controls bubbles through the header too, which starts a
+   // drag that ends on the same release without moving: harmless, and it
+   // keeps the whole bar draggable.
+   crate::modal::listen_mouse_down(&mut row, id as *mut u8, &DRAG_VTBL).then_some(row)
+}
+
+/// One header control: a glyph that reports to `vtbl` when it is pressed.
+fn control(glyph: &str, argb: u32, id: u64, vtbl: &'static RcFnVtbl) -> Option<RawDiv> {
+   let mut div = gpui::raw_div()?;
+   gpui::style_div(&mut div, |s| {
+      s.length(s.at.font_size, gpui_px(16.0));
+      s.length(s.at.line_height, gpui_px(HEADER_LINE));
+      s.hsla(s.at.text_color, argb_to_hsla(argb));
+      s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
+   });
+   gpui::pointing(&mut div);
+   let mut any = gpui::str_to_any(glyph)?;
+   if !gpui::push_any(&mut div, &mut any) {
+      return None;
+   }
+   crate::modal::listen_mouse_down(&mut div, id as *mut u8, vtbl).then_some(div)
+}
+
+// The listeners are zero-sized, so a panel's id rides in the data pointer
+// GPUI never reads or frees, as `notices` does for its close cross.
+static CONTROL_VTBL: RcFnVtbl = RcFnVtbl::zst(control_press as *const c_void);
+static RAISE_VTBL: RcFnVtbl = RcFnVtbl::zst(raise_press as *const c_void);
+static DRAG_VTBL: RcFnVtbl = RcFnVtbl::zst(drag_press as *const c_void);
+static CLOSE_VTBL: RcFnVtbl = RcFnVtbl::zst(close_press as *const c_void);
+static MINIMIZE_VTBL: RcFnVtbl = RcFnVtbl::zst(minimize_press as *const c_void);
+
+/// A press that landed on a control, which the card above it then leaves
+/// alone. Rust ABI like the `Fn::call` slot it fills, as `drag_press` is.
+unsafe fn control_press(
+   _data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_CAPTURE {
+         clear_control_press();
+      } else if crate::modal::hovered(hitbox, window) {
+         CONTROL_PRESS.store(true, Ordering::Relaxed);
+      }
+   });
+}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+unsafe fn drag_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_CAPTURE {
+         clear_control_press();
+      } else if crate::modal::hovered(hitbox, window) {
+         begin_drag(data as u64);
+      }
+   });
+}
+
+/// Moves a pressed panel to the end of the list, which is drawn last and
+/// so lies over the others.
+unsafe fn raise_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+         return;
+      }
+      let id = data as u64;
+      let mut panels = panels();
+      let Some(at) = panels.iter().position(|panel| panel.id == id) else {
+         return;
+      };
+      if at + 1 == panels.len() {
+         return;
+      }
+      let panel = panels.remove(at);
+      panels.push(panel);
+      drop(panels);
+      crate::modal::refresh_overlays();
+   });
+}
+
+unsafe fn close_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         let id = data as u64;
+         let on_close = panels()
+            .iter()
+            .find(|panel| panel.id == id)
+            .and_then(|panel| panel.on_close.clone());
+         close(id);
+         crate::modal::page_work(move || {
+            if let Some(on_close) = on_close {
+               on_close();
+            }
+            crate::js::ui::closed_floating_panel(id);
+         });
+      }
+   });
+}
+
+unsafe fn minimize_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   _app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         toggle_minimized(data as u64);
+      }
+   });
+}

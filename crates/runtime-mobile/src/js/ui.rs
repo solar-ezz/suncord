@@ -398,6 +398,19 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          Ok(handle)
       })?,
    )?;
+   // Floating panels are drawn on Desktop Phoenix only, where a phone has no
+   // window to float them over. The handle answers as a closed panel's.
+   ui.set(
+      "showFloatingPanel",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Object<'js>> {
+         let handle = Object::new(ctx.clone())?;
+         handle.set("id", 0)?;
+         for method in ["update", "setHeader", "move", "minimize", "close"] {
+            handle.set(method, Function::new(ctx.clone(), || false)?)?;
+         }
+         Ok(handle)
+      })?,
+   )?;
    // The user area panel is drawn on Desktop Phoenix only.
    ui.set(
       "addUserPanel",

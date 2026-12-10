@@ -1556,17 +1556,187 @@ declare namespace Phoenix {
     label: string;
     /// A `res://` drawable URI, or a message action accessibility id to borrow its icon.
     icon?: Icon;
+    /// Which of the two sizes the host reads from Discord's own buttons to draw, `"small"`
+    /// by default. A footer button takes the size Discord's dialog gives it. Desktop only.
+    size?: "small" | "medium";
     danger?: boolean;
+    /// Drawn accented, for the one action a section is about. `danger` wins over it.
+    /// Desktop only: mobile draws every page button the same.
+    primary?: boolean;
     onPress(): void;
   }
 
-  type PageSection =
-    | { type: "code"; title?: string; text: string; monospace?: boolean; highlight?: boolean }
+  /// A track dragged in the section's own units. `onSlide` runs while the thumb moves and
+  /// once more when it is released, so a page that draws from its own state stays in step;
+  /// a thumb is drawn on the value `onSlide` was given for it, `step` included, until the
+  /// drag ends and for a moment after it, whatever an `update` in between says, so that
+  /// the plugin's own redraw of the released value lands before the thumb follows the
+  /// spec again. Desktop only, and dragging needs a pointer reader, which Windows has.
+  interface PageSlider {
+    title?: string;
+    /// Drawn at the row's right end, as the plugin's own text: the host never formats a value.
+    readout?: string;
+    /// Defaults to 0 and 100.
+    min?: number;
+    max?: number;
+    /// Snaps to multiples of this above `min`. Unsnapped when absent.
+    step?: number;
+    /// Which colour the filled part of the track and its thumbs take. Sunbird draws this
+    /// track rather than taking one of Discord's components, so it follows the theme in
+    /// use by default, which a client theme repaints with everything else. `"discord"`
+    /// takes Discord's own brand blue instead, which its hosted slider keeps whatever the
+    /// theme does, for a track drawn beside one.
+    accent?: "theme" | "discord";
+  }
+
+  /// Where a section sits across the width of its page or panel, and how wide it may
+  /// grow. Every section kind takes these, and the host caps nothing on its own.
+  /// Desktop only: mobile lays every section across the width it is given.
+  interface PageSectionLayout {
+    /// `"left"`, `"center"` and `"right"` place a section that no longer fills the width,
+    /// which is what `maxWidth` is for. `"spread"` puts the first button of a `buttons`
+    /// row against the left edge and the last against the right, and does nothing to any
+    /// other kind. The default stretches a section across the whole width.
+    align?: "left" | "center" | "right" | "spread";
+    /// How many pixels wide this one section may grow to. Uncapped by default, which in a
+    /// `width: "fit"` panel is what lets one long row widen the whole card.
+    maxWidth?: number;
+  }
+
+  type PageSection = PageSectionLayout &
+    ({ type: "code"; title?: string; text: string; monospace?: boolean; highlight?: boolean }
     | { type: "text"; title?: string; text: string }
-    | { type: "buttons"; title?: string; buttons: PageButton[] };
+    | { type: "buttons"; title?: string; buttons: PageButton[] }
+    /// A boxed note, `danger` in red. Desktop only, like `switch` and `field`: mobile
+    /// draws `code`, `text` and `buttons`, and leaves out a kind it does not know.
+    | { type: "notice"; title: string; text: string; danger?: boolean }
+    /// A switch row. The page draws from its spec, so `onToggle` sets `value` and redraws.
+    /// Desktop only.
+    | {
+        type: "switch";
+        title: string;
+        description?: string;
+        value: boolean;
+        onToggle(on: boolean): void;
+      }
+    /// A text box the host owns: `value` fills it when it first appears, and `onInput` runs
+    /// on every change. Leave `value` alone while it is being typed in. Desktop only. In a
+    /// floating panel it keeps the keyboard until a press lands on Discord itself, because a
+    /// panel stops a press from reaching what is under it and that press is what clears
+    /// focus. A field has no submit callback of its own: Enter in a page runs that page's
+    /// primary footer button unless the page holds a multiline field, and in a floating
+    /// panel it does nothing.
+    | {
+        type: "field";
+        title: string;
+        description?: string;
+        value?: string;
+        multiline?: boolean;
+        onInput(text: string): void;
+      }
+    /// Discord's own dropdown, the one a Sunbird setting of `type: "select"` draws. An
+    /// option is a value with a label of its own, or a string that is both. `value` names
+    /// the option to show; none of them shows the first. A build whose select the locators
+    /// miss draws a menu of the host's own instead. Desktop only.
+    | {
+        type: "select";
+        title: string;
+        description?: string;
+        value?: string;
+        options: (string | { label?: string; value: string })[];
+        onChange(value: string): void;
+      }
+    | (PageSlider & { type: "slider"; value: number; onSlide(value: number): void })
+    | (PageSlider & {
+        type: "range";
+        low: number;
+        high: number;
+        /// `low` never passes `high`, so the pair stays in order.
+        onSlide(low: number, high: number): void;
+      }));
 
   interface PageHandle {
     close(): void;
+  }
+
+  interface FloatingPanelHandle {
+    /// The floating panel's id, which also numbers the buttons its sections draw.
+    id: number;
+    /// Replaces its sections (and its title, when given), and any of the chrome options
+    /// `showFloatingPanel` takes: a change applies to the open panel at once, with no
+    /// reopening and no loss of where it sits. False once it is closed.
+    update(options: { title?: string; sections: PageSection[] } & FloatingPanelChrome): boolean;
+    /// Replaces what it draws in its header, beside the collapse and close controls, or
+    /// clears it when called with nothing. This is the cheap way to feed a header new
+    /// numbers, a count badge's above all: it leaves the body and everything else about
+    /// the panel alone. False once the panel is closed.
+    setHeader(items?: PanelHeaderItem[] | null): boolean;
+    /// Moves its top-left corner, in window points, kept far enough inside Discord's own
+    /// window that a corner stays grabbable and below Discord's titlebar, whose own drag
+    /// would otherwise take every press on the panel's header. The corner asked for is
+    /// remembered as it was given, so a panel held inside a small window goes where it
+    /// belongs once the window is big enough.
+    move(x: number, y: number): boolean;
+    /// Collapses it to its header, or opens it again. False once it is closed.
+    minimize(minimized: boolean): boolean;
+    close(): boolean;
+  }
+
+  /// One thing a plugin draws in a floating panel's header, before the collapse and close
+  /// controls, the way old Discord clients drew a channel's unread count there. They are the
+  /// components a page's own sections draw, so they match the rest of the client.
+  type PanelHeaderItem =
+    | {
+        type: "badge";
+        text: string;
+        /// 0xRRGGBB, Discord Blurple when left out.
+        color?: number;
+      }
+    | {
+        /// Drawn like the collapse and close controls beside it, a glyph or a short label
+        /// on the header's own line, rather than as one of Discord's buttons, which is
+        /// half again as tall as the header.
+        type: "button";
+        /// Short: a glyph like `"+"` reads better up there than a word.
+        label?: string;
+        /// A mana icon name, drawn in place of the label.
+        icon?: string;
+        /// What colours it: muted like the other controls, the accent, or red.
+        style?: "secondary" | "primary" | "danger";
+        disabled?: boolean;
+        onPress?(): void;
+      }
+    | {
+        type: "text";
+        text: string;
+        /// Dimmed like the header's own controls, which is the default.
+        muted?: boolean;
+        /// 0xRRGGBB.
+        color?: number;
+      };
+
+  /// What a floating panel draws around its sections. Every one of these can be given to
+  /// `showFloatingPanel` and later to the handle's `update`.
+  interface FloatingPanelChrome {
+    /// Where a press starts a drag: its title bar by default, or anywhere on it with
+    /// `"panel"`, whose buttons and sliders stay usable since they take the press first.
+    drag?: "header" | "panel";
+    /// Whether its header draws the collapse and close controls, both by default. Without
+    /// them only the plugin can collapse or close it.
+    minimizable?: boolean;
+    closable?: boolean;
+    /// How tall its body may grow before it scrolls, in pixels, or `"fit"` to be as tall
+    /// as its sections instead. Just over half the screen by default. The bottom of
+    /// Discord's own window caps it either way, so no panel draws rows below it.
+    maxHeight?: number | "fit";
+    /// A width in pixels (340 by default, which is what the sections are laid out for), or
+    /// `"fit"` to be as wide as its widest row, which is for a panel whose rows would
+    /// otherwise run off its right edge where nothing on them can be pressed.
+    width?: number | "fit";
+    /// What the width is held to. Nothing is capped unless the plugin caps it, so a fitted
+    /// panel is as narrow or as wide as its own content, wider than the screen included.
+    minWidth?: number;
+    maxWidth?: number;
   }
 
   interface NotifyOptions {
@@ -1725,6 +1895,27 @@ declare namespace Phoenix {
     /// Pushes a full-screen native Phoenix page onto the active navigator with a header,
     /// working Back button/gesture, scrollable syntax-highlighted code sections, and action buttons.
     openPage(options: { title: string; sections: PageSection[] }): PageHandle;
+    /// Shows a floating panel over Discord's own window, drawn from the same sections as
+    /// `openPage`, dragged by its header and minimized or closed from it. Desktop only, and a
+    /// floating panel closes with the plugin that opened it. `x` and `y` are the window-relative points
+    /// of its top-left corner, held inside the window the way `move` describes, so a position
+    /// saved from `onMove` can be handed straight back here however the window has changed.
+    showFloatingPanel(options: FloatingPanelChrome & {
+      title?: string;
+      sections: PageSection[];
+      x?: number;
+      y?: number;
+      minimized?: boolean;
+      /// What its header draws beside the collapse and close controls. `update` leaves this
+      /// alone; `setHeader` is what changes it.
+      header?: PanelHeaderItem[];
+      /// Runs when its own close control was pressed, not when the plugin closed it.
+      onClose?(): void;
+      /// Runs when a drag of it ends, with where it was left, so a plugin can reopen it there.
+      onMove?(x: number, y: number): void;
+      /// Runs when its own collapse control was pressed.
+      onMinimize?(minimized: boolean): void;
+    }): FloatingPanelHandle;
     /// Hides every Phoenix view matching `accessibilityId` (e.g. `"composer.gift"` or
     /// `"Record Voice Message"`) by omitting it from its parent's child list. Call the returned
     /// function to restore it. Desktop only knows `"composer.gift"`, `"dm.call"` (which there

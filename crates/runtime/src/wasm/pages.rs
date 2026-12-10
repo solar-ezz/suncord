@@ -30,6 +30,7 @@ use crate::{
    SliderMark,
    Space,
    TextStyle,
+   TrackAccent,
    WasmTab,
    wasm::{
       Guest,
@@ -56,6 +57,7 @@ pub(crate) enum Made {
    Segmented(ui::Select),
    Progress(ui::Progress),
    Slider(ui::Slider),
+   Range(ui::Range),
    Radio(ui::Select),
    Checkbox(ui::Checkbox),
    Badge(ui::Badge),
@@ -121,6 +123,8 @@ struct Page {
    root:    Arc<Mutex<NodeData>>,
    /// Set when the plugin opened the page as a dialog.
    dialog:  Option<Dialog>,
+   /// Set when the plugin opened it as a floating panel with a header tree.
+   header:  Option<Arc<Mutex<NodeData>>>,
    /// The node behind each key of the last drawing.
    keys:    BTreeMap<u32, Weak<Mutex<NodeData>>>,
 }
@@ -144,6 +148,7 @@ impl Page {
                footer:   dialog.footer.as_ref().map(|footer| draw(footer, keys)),
             }
          }),
+         header: self.header.as_ref().map(|header| draw(header, keys)),
       }
    }
 
@@ -156,6 +161,9 @@ impl Page {
          .and_then(|dialog| dialog.footer.as_ref())
       {
          lock(footer).page = None;
+      }
+      if let Some(header) = &self.header {
+         lock(header).page = None;
       }
    }
 }
@@ -217,6 +225,32 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
                   }
                })
                .collect(),
+         }
+      },
+      Made::Range(range) => {
+         // What the drag last reported, until `update-range` replaces it,
+         // the way a select keeps what was picked: the platform holds a
+         // drag only for the moment after it ends.
+         let (low, high) = data
+            .typed
+            .as_deref()
+            .and_then(|pair| pair.split_once(','))
+            .and_then(|(low, high)| Some((low.parse().ok()?, high.parse().ok()?)))
+            // A span wide enough to overflow reports NaN, which clamp below
+            // would panic on.
+            .filter(|&(low, high): &(f32, f32)| low.is_finite() && high.is_finite())
+            .unwrap_or((range.low, range.high));
+         let low = low.clamp(range.min, range.max);
+         PageKind::Range {
+            min:    range.min,
+            max:    range.max,
+            step:   range.step,
+            low,
+            high:   high.clamp(low, range.max),
+            accent: match range.accent {
+               ui::TrackAccent::Theme => TrackAccent::Theme,
+               ui::TrackAccent::Discord => TrackAccent::Discord,
+            },
          }
       },
       Made::Progress(progress) => {
@@ -400,16 +434,39 @@ pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
    }
 }
 
+/// Where a page's tree is put on screen.
+#[derive(Clone, Copy)]
+pub(crate) enum How<'a> {
+   /// A page of its own.
+   Page,
+   /// That tab's page on the user's profile.
+   Tab(&'a WasmTab, u64),
+   /// A floating panel over Discord's own window. Desktop only.
+   Floating(crate::platform::FloatingPanelLook),
+}
+
 impl Guest {
-   /// Shows `root`'s tree as a page of its own, or with `tab` as that tab's
-   /// page on the user's profile.
+   /// Shows `root`'s tree the way `how` asks.
    pub(crate) fn show_page(
       &mut self,
       title: String,
       root: &Resource<Node>,
-      tab: Option<(&WasmTab, u64)>,
+      how: How<'_>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      self.show(title, root, None, tab)
+      self.show(title, root, None, None, how)
+   }
+
+   /// Shows `root`'s tree as a floating panel, with `header`'s nodes in its
+   /// header beside the collapse and close controls.
+   pub(crate) fn show_panel(
+      &mut self,
+      title: String,
+      root: &Resource<Node>,
+      header: Option<&Resource<Node>>,
+      look: crate::platform::FloatingPanelLook,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let header = header.map(|header| self.free_tree(header)).transpose()?;
+      self.show(title, root, None, header, How::Floating(look))
    }
 
    /// Shows `root`'s tree as a dialog, with `footer`'s buttons in its footer.
@@ -425,7 +482,7 @@ impl Guest {
          size: dialog.size.into(),
          footer,
       };
-      self.show(dialog.title, root, Some(shown), None)
+      self.show(dialog.title, root, Some(shown), None, How::Page)
    }
 
    /// A tree no page shows and no node holds, which a page can show.
@@ -448,12 +505,19 @@ impl Guest {
       title: String,
       root: &Resource<Node>,
       dialog: Option<Dialog>,
-      tab: Option<(&WasmTab, u64)>,
+      header: Option<Arc<Mutex<NodeData>>>,
+      how: How<'_>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let tree = self.free_tree(root)?;
-      if let Some(footer) = dialog.as_ref().and_then(|dialog| dialog.footer.as_ref())
-         && Arc::ptr_eq(footer, &tree)
+      // Neither the footer nor the header may be the root as well: the page
+      // would hold the same nodes twice and draw them in two places.
+      let twice = |other: &Arc<Mutex<NodeData>>| Arc::ptr_eq(other, &tree);
+      if dialog
+         .as_ref()
+         .and_then(|dialog| dialog.footer.as_ref())
+         .is_some_and(twice)
+         || header.as_ref().is_some_and(twice)
       {
          return Err(ui::UiError::WrongKind);
       }
@@ -463,6 +527,7 @@ impl Guest {
          title,
          root: Arc::clone(&tree),
          dialog,
+         header,
          keys: BTreeMap::new(),
       };
       let mut keys = BTreeMap::new();
@@ -475,10 +540,14 @@ impl Guest {
       {
          lock(footer).page = Some(id);
       }
+      if let Some(header) = &page.header {
+         lock(header).page = Some(id);
+      }
       lock(&PAGES).insert(id, Page { keys, ..page });
-      let shown = match tab {
-         Some((tab, user)) => platform.show_tab(tab, user, id, &spec),
-         None => platform.open_page(id, &spec),
+      let shown = match how {
+         How::Tab(tab, user) => platform.show_tab(tab, user, id, &spec),
+         How::Page => platform.open_page(id, &spec),
+         How::Floating(look) => platform.open_floating_panel(id, &spec, &look),
       };
       if let Err(refused) = shown {
          let page = lock(&PAGES).remove(&id);

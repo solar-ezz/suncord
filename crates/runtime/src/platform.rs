@@ -303,6 +303,53 @@ pub struct WasmTab {
    pub priority: i32,
 }
 
+/// How a floating panel opens, beside the [`PageSpec`] it draws.
+#[expect(
+   clippy::struct_excessive_bools,
+   reason = "the flags of the WIT record it carries"
+)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FloatingPanelLook {
+   /// How wide the card is drawn, and what the plugin bounds that to. None
+   /// either way is unbounded.
+   pub width:         PanelWidth,
+   pub min_width:     Option<f32>,
+   pub max_width:     Option<f32>,
+   /// Window-relative pixels of its top-left corner, or the host's own
+   /// corner without them.
+   pub at:            Option<(f32, f32)>,
+   pub minimized:     bool,
+   /// Whether a press anywhere on it drags it, not only its header.
+   pub drag_anywhere: bool,
+   /// Which header controls it draws.
+   pub minimizable:   bool,
+   pub closable:      bool,
+   /// How tall its body may grow before it scrolls.
+   pub max_height:    PanelHeight,
+}
+
+/// How tall a floating panel's body may grow before it scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PanelHeight {
+   /// The host's own cap, just over half the screen.
+   #[default]
+   Standard,
+   Fixed(f32),
+   /// No cap: as tall as its nodes, which then never scroll.
+   Fit,
+}
+
+/// How wide a floating panel's card is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PanelWidth {
+   /// The host's own width.
+   #[default]
+   Standard,
+   Fixed(f32),
+   /// As wide as its widest row, bounded only by `min_width` and `max_width`.
+   Fit,
+}
+
 /// A wasm plugin's page: its title and the node tree it built.
 #[derive(Clone, Debug)]
 pub struct PageSpec {
@@ -310,6 +357,11 @@ pub struct PageSpec {
    pub root:   PageNode,
    /// Set when the plugin opened it as a dialog.
    pub dialog: Option<DialogSpec>,
+   /// A second tree, drawn in a floating panel's header beside the collapse
+   /// and close controls: a count badge, a button, or a row of them. Only a
+   /// floating panel has a header to draw it in, and every other surface
+   /// leaves it alone.
+   pub header: Option<PageNode>,
 }
 
 /// What makes a page a dialog.
@@ -383,6 +435,18 @@ pub enum TextStyle {
    Heading,
    Label,
    Code { highlight: bool },
+}
+
+/// Which colour a track the platform draws itself takes. Only for what the
+/// platform draws: a client's own slider keeps whatever colour it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackAccent {
+   /// The accent of the theme in use, which a client theme repaints.
+   #[default]
+   Theme,
+   /// Discord's own brand blue, which its hosted slider keeps however the
+   /// client is themed, so a range drawn beside one matches it.
+   Discord,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,6 +529,18 @@ pub enum PageKind {
       value: f32,
       marks: Vec<SliderMark>,
    },
+   /// Two thumbs on one track over `min..=max` in `step`s, the low end kept
+   /// under the high one. A drag reports [`PageEvent::Typed`] with the pair
+   /// as `low,high` decimals. Drawn by the platform itself rather than by a
+   /// component of the client's, so it carries no marks.
+   Range {
+      min:    f32,
+      max:    f32,
+      step:   f32,
+      low:    f32,
+      high:   f32,
+      accent: TrackAccent,
+   },
    /// A radio group. Picks report [`PageEvent::Typed`] like a select.
    Radio {
       entries:  Vec<SelectEntry>,
@@ -489,13 +565,14 @@ pub struct SliderMark {
    pub label: Option<String>,
 }
 
-/// A page control only the client's own component draws, which a platform
-/// offers where it has that component.
+/// A page control a platform draws only where it can: most are the client's
+/// own component, so a platform offers them where it has that component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageControl {
    Segmented,
    Progress,
    Slider,
+   Range,
    Radio,
    Checkbox,
    Badge,
@@ -887,6 +964,22 @@ pub trait Platform: Sync {
    fn show_user_panel(&self, _id: u64, _panel: Option<&PanelSpec>) {}
 
    fn remove_user_panel(&self, _id: u64) {}
+
+   /// Draws `page` as a floating panel over Discord's own window. Desktop
+   /// only, and `close_page` and `update_page` take it as any page.
+   fn open_floating_panel(
+      &self,
+      _id: u64,
+      _page: &PageSpec,
+      _look: &FloatingPanelLook,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Changes an open floating panel in place. Desktop only.
+   fn set_floating_panel(&self, _id: u64, _look: &FloatingPanelLook) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
 
    /// Opens wasm page `id`. What the user does there reaches
    /// [`crate::wasm_page_event`].

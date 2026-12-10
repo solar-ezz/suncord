@@ -1683,6 +1683,29 @@ static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
 pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 
+/// What a `floating-panel` record asks the platform for.
+const fn panel_look(panel: &ui::FloatingPanel) -> crate::platform::FloatingPanelLook {
+   crate::platform::FloatingPanelLook {
+      at:            panel.at,
+      minimized:     panel.minimized,
+      drag_anywhere: panel.drag_anywhere,
+      minimizable:   panel.minimizable,
+      closable:      panel.closable,
+      max_height:    match panel.max_height {
+         ui::PanelHeight::Standard => crate::platform::PanelHeight::Standard,
+         ui::PanelHeight::Fixed(px) => crate::platform::PanelHeight::Fixed(px),
+         ui::PanelHeight::Fit => crate::platform::PanelHeight::Fit,
+      },
+      width:         match panel.width {
+         ui::PanelWidth::Standard => crate::platform::PanelWidth::Standard,
+         ui::PanelWidth::Fixed(px) => crate::platform::PanelWidth::Fixed(px),
+         ui::PanelWidth::Fit => crate::platform::PanelWidth::Fit,
+      },
+      min_width:     panel.min_width,
+      max_width:     panel.max_width,
+   }
+}
+
 /// A mounted button, a held shortcut, an open page or a folder picture, which
 /// comes down when dropped.
 pub enum Mounted {
@@ -2042,6 +2065,18 @@ fn check_slider(slider: &ui::Slider) -> Result<(), ui::UiError> {
    Ok(())
 }
 
+/// Refuses a range that could never be drawn or dragged: ends a float cannot
+/// tell apart divide a fraction by zero, and a low end above the high one
+/// would draw a backwards fill.
+fn check_range(range: &ui::Range) -> Result<(), ui::UiError> {
+   let finite =
+      [range.min, range.max, range.step, range.low, range.high].into_iter().all(f32::is_finite);
+   if !finite || range.min >= range.max || range.step < 0.0 || range.low > range.high {
+      return Err(ui::UiError::Invalid);
+   }
+   Ok(())
+}
+
 fn button_of(node: &NodeData) -> Option<ButtonSpec> {
    let Some(ui::Component::Button(button)) = node.component() else {
       return None;
@@ -2289,6 +2324,16 @@ impl ui::HostNode for Guest {
       self.update_made(&node, Made::Slider(slider))
    }
 
+   fn create_range(&mut self, tag: u32, range: ui::Range) -> Result<Resource<Node>, ui::UiError> {
+      check_range(&range)?;
+      self.create_control(tag, PageControl::Range, Made::Range(range))
+   }
+
+   fn update_range(&mut self, node: Resource<Node>, range: ui::Range) -> Result<(), ui::UiError> {
+      check_range(&range)?;
+      self.update_made(&node, Made::Range(range))
+   }
+
    fn set_code_highlight(&mut self, node: Resource<Node>, enabled: bool) -> Result<(), ui::UiError> {
       let tree = self.tree(&node)?;
       let mut data = lock(&tree);
@@ -2453,7 +2498,32 @@ impl ui::Host for Guest {
       title: String,
       root: Resource<Node>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
-      self.show_page(title, &root, None)
+      self.show_page(title, &root, crate::wasm::pages::How::Page)
+   }
+
+   fn open_floating_panel(
+      &mut self,
+      panel: ui::FloatingPanel,
+      root: Resource<Node>,
+      header: Option<Resource<Node>>,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let look = panel_look(&panel);
+      self.show_panel(panel.title, &root, header.as_ref(), look)
+   }
+
+   fn set_floating_panel(
+      &mut self,
+      panel: Resource<Mounted>,
+      options: ui::FloatingPanel,
+   ) -> Result<(), ui::UiError> {
+      let Ok(Mounted::Page(id)) = self.table.get(&panel) else {
+         return Err(ui::UiError::WrongKind);
+      };
+      let (id, look) = (*id, panel_look(&options));
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .set_floating_panel(id, &look)
+         .map_err(refusal)
    }
 
    fn open_dialog(

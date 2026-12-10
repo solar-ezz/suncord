@@ -14,6 +14,7 @@ use std::{
    ptr,
    sync::atomic::{
       AtomicBool,
+      AtomicIsize,
       Ordering,
    },
    thread,
@@ -66,6 +67,8 @@ unsafe extern "system" {
    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
    fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
    fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+   fn IsWindow(hwnd: *mut c_void) -> i32;
+   fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
    fn GetKeyState(vk: i32) -> i16;
    fn SetWindowsHookExW(id: i32, proc: HookProc, module: *mut c_void, thread: u32) -> *mut c_void;
    fn CallNextHookEx(hook: *mut c_void, code: i32, wparam: usize, lparam: isize) -> isize;
@@ -181,6 +184,57 @@ fn find_discord_hwnd() -> *mut c_void {
       EnumWindows(enum_discord_windows, (&raw mut ctx) as isize);
       ctx.hwnd
    }
+}
+
+/// Discord's main window, kept once found: a drag reads the pointer every
+/// frame, and walking every top-level window of the desktop each time would
+/// be the whole cost of it.
+fn discord_hwnd() -> *mut c_void {
+   static FOUND: AtomicIsize = AtomicIsize::new(0);
+   let cached = FOUND.load(Ordering::Relaxed) as *mut c_void;
+   // SAFETY: a liveness query on a handle this process found itself, which
+   // answers false once that window has been destroyed.
+   if !cached.is_null() && unsafe { IsWindow(cached) } != 0 {
+      return cached;
+   }
+   let found = find_discord_hwnd();
+   FOUND.store(found as isize, Ordering::Relaxed);
+   found
+}
+
+/// Discord's own window in the points GPUI lays out in, and how many of the
+/// window's pixels one point is, so a reading in OS pixels can be taken to
+/// the units an overlay is placed in.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "window pixels stay far inside what f32 counts exactly"
+)]
+pub fn window_metrics() -> Option<((f32, f32), f32)> {
+   let hwnd = discord_hwnd();
+   if hwnd.is_null() {
+      return None;
+   }
+   let mut rect = Rect {
+      left:   0,
+      top:    0,
+      right:  0,
+      bottom: 0,
+   };
+   // SAFETY: Win32 queries on a window handle checked live, writing only
+   // into `rect`.
+   let dpi = unsafe {
+      if GetClientRect(hwnd, &raw mut rect) == 0 {
+         return None;
+      }
+      GetDpiForWindow(hwnd)
+   };
+   // A window off every monitor answers 0, and 96 is one pixel per point.
+   let scale = if dpi == 0 { 1.0 } else { f32::from(u16::try_from(dpi).ok()?) / 96.0 };
+   let size = (
+      (rect.right - rect.left) as f32 / scale,
+      (rect.bottom - rect.top) as f32 / scale,
+   );
+   (size.0 > 0.0 && size.1 > 0.0).then_some((size, scale))
 }
 
 /// Hooks the thread that owns Discord's main window, once it exists.

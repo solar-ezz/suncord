@@ -105,6 +105,29 @@ interface ui {
       marks: list<slider-mark>,
    }
 
+   /// Which colour a track the host draws itself takes, since it is not one of Discord's
+   /// components and so takes no colour from one.
+   enum track-accent {
+      /// The accent of the theme in use, which a client theme repaints with everything else.
+      theme,
+      /// Discord's own brand blue, which its hosted slider keeps whatever the theme does, so
+      /// a range drawn beside one matches it.
+      discord,
+   }
+
+   /// Two thumbs on one track, from `min` to `max`, with `low` never passing `high`. Dragging
+   /// either end sends `input` with the pair it landed on as `low,high`, two decimals the plugin
+   /// parses, and the drag shows until the plugin sets the pair again. A `step` of 0 moves freely.
+   /// The host draws this itself rather than from a component of Discord's, so it has no marks.
+   record range {
+      min: f32,
+      max: f32,
+      step: f32,
+      low: f32,
+      high: f32,
+      accent: track-accent,
+   }
+
    /// Discord's checkbox with `label` beside it. A click sends `toggled`.
    record checkbox {
       label: string,
@@ -147,6 +170,48 @@ interface ui {
       alt: bool,
    }
 
+   /// How wide a floating panel's card is drawn.
+   variant panel-width {
+      /// The host's own width, which its nodes are laid out for.
+      standard,
+      /// Exactly this many pixels.
+      fixed(f32),
+      /// As wide as its widest row, so a row that would run off the card's right edge
+      /// widens the card instead. Bounded only by `min-width` and `max-width`.
+      fit,
+   }
+
+   /// How tall a floating panel's body may grow before it scrolls.
+   variant panel-height {
+      /// The host's own cap, just over half the screen.
+      standard,
+      fixed(f32),
+      /// No cap: as tall as its nodes, which then never scroll.
+      fit,
+   }
+
+   /// How a floating panel opens, so another option later leaves `open-floating-panel` alone.
+   record floating-panel {
+      title: string,
+      /// Window-relative pixels of its top-left corner. The host picks a corner without them.
+      /// A corner is kept as it was asked for and drawn inside the window, below the strip
+      /// Discord's own titlebar drags by and far enough in that the card stays grabbable.
+      at: option<tuple<f32, f32>>,
+      /// Open collapsed to its header.
+      minimized: bool,
+      /// Whether a press anywhere on it drags it, not only its header.
+      drag-anywhere: bool,
+      /// Whether its header draws the collapse and close controls.
+      minimizable: bool,
+      closable: bool,
+      max-height: panel-height,
+      width: panel-width,
+      /// What the card's width is held to. None either way is no bound at all: a fitted
+      /// panel may then be as narrow or as wide as its own content.
+      min-width: option<f32>,
+      max-width: option<f32>,
+   }
+
    /// What a double tap on a message starts.
    enum gesture {
       reply,
@@ -181,6 +246,11 @@ interface ui {
       create-slider: static func(tag: u32, slider: slider) -> result<node, ui-error>;
       /// `wrong-kind` on a node not made with `create-slider`.
       update-slider: func(slider: slider) -> result<_, ui-error>;
+      /// A two-thumb range the host draws. `invalid` unless `min` is below `max`, `step` is 0
+      /// or above and `low` is at most `high`, and `not-on-this-platform` on phones.
+      create-range: static func(tag: u32, range: range) -> result<node, ui-error>;
+      /// `wrong-kind` on a node not made with `create-range`.
+      update-range: func(range: range) -> result<_, ui-error>;
       /// Discord's radio group, one row per entry. A pick sends `input` with its value. Phones draw
       /// the entries as settings rows with a check on the pick. Refused like `create-segmented`
       /// on desktop builds without it.
@@ -365,6 +435,18 @@ interface ui {
    /// gets `dismissed` when the user closes the dialog. Phones show it as a page with the footer
    /// under `root`.
    open-dialog: func(dialog: dialog, root: borrow<node>, footer: option<borrow<node>>) -> result<mounted, ui-error>;
+   /// `root` as a floating panel over Discord's own window, drawn like a page and redrawn as
+   /// nodes change. Desktop only.
+   /// The root's tag gets `dismissed` when the user closes it.
+   /// `header` is a second tree drawn in the panel's header, before the collapse and close
+   /// controls: a count badge, a button, or a row of them. It is redrawn as its own nodes
+   /// change, so a badge's number is `node.update-badge` on the node the plugin kept, with no
+   /// call on the panel itself. A tree already on a page is refused with `wrong-kind`.
+   open-floating-panel: func(panel: floating-panel, root: borrow<node>, header: option<borrow<node>>) -> result<mounted, ui-error>;
+   /// Changes an open floating panel without closing it: everything `floating-panel` carries
+   /// but its `title`, which stays as it opened. `at` of none leaves it where it is.
+   /// `not-found-in-this-build` once it is closed.
+   set-floating-panel: func(panel: borrow<mounted>, options: floating-panel) -> result<_, ui-error>;
    /// Draws in the place named `where`, like `message-content`, which the SDK's `Decoration` names.
    /// At `message-content-markup`, a piece's text is Discord markup (mentions, emojis, timestamps
    /// and markdown) drawn like a message in the message's server and channel, and phones show it

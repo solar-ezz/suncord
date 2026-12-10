@@ -374,6 +374,8 @@ pub(super) fn confirm_developer_mode() {
          },
          ModalSection::Footer(vec![ModalButton {
             label:    "Enable Developer Mode".to_owned(),
+            icon:     None,
+            size:     None,
             danger:   true,
             primary:  false,
             on_press: Arc::new(move || {
@@ -387,6 +389,7 @@ pub(super) fn confirm_developer_mode() {
             }),
          }]),
       ],
+      frames:   Vec::new(),
    });
    let _ = page_id.set(id);
 }

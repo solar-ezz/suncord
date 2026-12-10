@@ -41,7 +41,22 @@ const CLICK_COUNT: usize = 0x8;
 const BUTTON: usize = 0x10;
 const LEFT: u8 = 2;
 const RIGHT: u8 = 3;
+const MIDDLE: u8 = 4;
 const PRESS_WINDOW: Duration = Duration::from_secs(2);
+
+/// Whether a mouse-down event came from the button that works a control,
+/// for a press that would change a value. Only the right and middle bytes
+/// are refused, so an event whose layout moved on a later build keeps
+/// answering presses instead of refusing every one.
+pub const fn primary_press(event: *const c_void) -> bool {
+   if event.is_null() {
+      return true;
+   }
+   // SAFETY: GPUI passes the live `MouseDownEvent`, which outlives the
+   // dispatch this reads one byte of.
+   let button = unsafe { event.cast::<u8>().add(BUTTON).read() };
+   button != RIGHT && button != MIDDLE
+}
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WASM_ACTIVE: AtomicBool = AtomicBool::new(false);

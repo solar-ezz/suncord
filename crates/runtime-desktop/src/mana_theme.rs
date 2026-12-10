@@ -972,6 +972,11 @@ pub struct SunbirdPalette {
    pub icon:       Color,
 }
 
+/// Discord's own brand blue, which its hosted components keep whatever the
+/// theme in use does to the token the rest of the palette reads, so our own
+/// drawing can be asked to match one of them.
+pub const DISCORD_BRAND: Color = Color::rgb(0x58, 0x65, 0xF2);
+
 impl SunbirdPalette {
    const DEFAULT: Self = Self {
       bg_surface: Color::rgb(0x2B, 0x2D, 0x31),
@@ -979,7 +984,7 @@ impl SunbirdPalette {
       border:     Color::rgb(0x3F, 0x41, 0x47),
       text:       Color::rgb(0xF2, 0xF3, 0xF5),
       text_muted: Color::rgb(0xB5, 0xBA, 0xC1),
-      accent:     Color::rgb(0x58, 0x65, 0xF2),
+      accent:     DISCORD_BRAND,
       danger:     Color::rgb(0xFF, 0x7B, 0x72),
       positive:   Color::rgb(0x7E, 0xE7, 0x87),
       icon:       Color::rgb(0xB5, 0xBA, 0xC1),
