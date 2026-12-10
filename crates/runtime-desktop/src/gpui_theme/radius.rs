@@ -444,7 +444,7 @@ mod tests {
       assert_eq!(quads, original);
    }
 
-   // A Sunbird dialog's 1px outline over a transparent fill at its native 12px
+   // A Suncord dialog's 1px outline over a transparent fill at its native 12px
    // radius, as GPUI split it on Windows.
    const CARD: [f32; 4] = [189.0, 277.0, 680.0, 340.0];
    const OUTLINE: [[f32; 4]; 4] = [

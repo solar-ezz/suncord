@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -14,7 +14,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(key = "nitro", title = "Hide the Nitro row", default = true)]
    nitro:  bool,
@@ -57,7 +57,7 @@ fn sync(options: &Options) {
 
 struct NoAds;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [],
    description: "Hides Nitro, Shop and Quests in the DM list and the Gift button in the message box",

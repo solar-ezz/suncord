@@ -66,7 +66,7 @@ pub struct Picture {
 
 #[derive(Clone)]
 pub struct Notice {
-   /// The plugin that sent it, or Sunbird.
+   /// The plugin that sent it, or Suncord.
    pub source:    String,
    pub title:     String,
    pub body:      Option<String>,
@@ -77,11 +77,11 @@ pub struct Notice {
    /// Whether it has an Open button, which runs the plugin's `onPress`.
    pub pressable: bool,
    pub picture:   Option<Picture>,
-   /// Sunbird's own buttons, each closing the banner as it runs.
+   /// Suncord's own buttons, each closing the banner as it runs.
    pub actions:   Vec<NoticeAction>,
 }
 
-/// A button on one of Sunbird's own banners.
+/// A button on one of Suncord's own banners.
 #[derive(Clone)]
 pub struct NoticeAction {
    pub label:   String,
@@ -137,7 +137,7 @@ fn shown() -> MutexGuard<'static, Vec<Shown>> {
    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Turns banners on once the overlay hook is in, and sends Sunbird's own
+/// Turns banners on once the overlay hook is in, and sends Suncord's own
 /// toasts and notifications to them.
 pub fn enable(native_animation: bool) {
    if READY.swap(true, Ordering::AcqRel) {
@@ -145,7 +145,7 @@ pub fn enable(native_animation: bool) {
    }
    std::thread::spawn(move || expire(native_animation));
    phoenix_ui_desktop::show_in_app(|title, body| {
-      show(Notice::plain("Sunbird", title, body)).is_some()
+      show(Notice::plain("Suncord", title, body)).is_some()
    });
 }
 
@@ -342,7 +342,7 @@ unsafe fn close_press(
 /// Ends `header` with a plain `×` that closes banner `id`, light enough to keep
 /// the header as tall as its text.
 fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
-   let muted = crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().text_muted);
+   let muted = crate::mana_theme::color_to_argb(crate::mana_theme::suncord_palette().text_muted);
    let mut cross = text("\u{d7}", muted, 20.0)?;
    gpui::style_div(&mut cross, |s| {
       s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
@@ -355,7 +355,7 @@ fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
 /// How many banners wait behind the shown ones, in a pill on the right styled
 /// like the cards, so it stays readable over chat and pictures.
 fn waiting_pill(waiting: usize) -> Option<RawDiv> {
-   let pal = crate::mana_theme::sunbird_palette();
+   let pal = crate::mana_theme::suncord_palette();
    let mut pill = text(
       &format!("+{waiting} more"),
       crate::mana_theme::color_to_argb(pal.text_muted),
@@ -377,7 +377,7 @@ fn waiting_pill(waiting: usize) -> Option<RawDiv> {
 /// Banners sit on the theme's darkest base, as Discord's own popouts do,
 /// rather than its raised surface, which reads as gray against dark themes.
 fn surface() -> [f32; 4] {
-   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(0.98))
+   crate::mana_theme::color_to_hsla(crate::mana_theme::suncord_palette().bg_code, Some(0.98))
 }
 
 fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
@@ -395,7 +395,7 @@ fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
 /// banners come and go.
 fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<RawDiv> {
    const ALIGN_START: u8 = 2;
-   let pal = crate::mana_theme::sunbird_palette();
+   let pal = crate::mana_theme::suncord_palette();
    let accent_hsla = notice.accent.map_or_else(
       || crate::mana_theme::color_to_hsla(pal.accent, None),
       argb_to_hsla,
@@ -449,7 +449,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    card = gpui::push_div(card, heading);
    if notice.pressable
       && let Some(open) = gpui::build_raw_button(
-         &format!("sunbird-notice-{slot}-open"),
+         &format!("suncord-notice-{slot}-open"),
          "Open",
          BtnVariant::Primary,
          BtnSize::Small,
@@ -470,7 +470,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
             BtnVariant::Secondary
          };
          if let Some(button) = gpui::build_raw_button(
-            &format!("sunbird-notice-{slot}-action-{index}"),
+            &format!("suncord-notice-{slot}-action-{index}"),
             &action.label,
             variant,
             BtnSize::Small,

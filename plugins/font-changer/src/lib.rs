@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    appearance::{
       Face,
       Look,
@@ -205,7 +205,7 @@ async fn select(face: Face, live: bool) {
 
 struct FontChanger;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: ["android", "desktop"],
    grants: [],
    description: "Change Discord's fonts on desktop or import a font on Android",

@@ -1,4 +1,4 @@
-//! `sunbird.exe`, the Windows launcher, also `phoenix-inject [phoenix.dll] [--
+//! `suncord.exe`, the Windows launcher, also `phoenix-inject [phoenix.dll] [--
 //! discord args]`.
 //!
 //! `Discord.exe` resolves its imports from System32 only (`DependentLoadFlags`
@@ -8,17 +8,17 @@
 //! code. Quit Discord first: a second instance hands off to the running one
 //! and exits.
 //!
-//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\Sunbird` with
+//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\Suncord` with
 //! Start Menu and Desktop shortcuts, and fetches the site's newest
 //! `phoenix.dll` there before each launch, replacing itself first when the
 //! site ships a newer launcher. Discord's own files stay untouched, so its
-//! updates never undo Sunbird. `--uninstall` removes both.
+//! updates never undo Suncord. `--uninstall` removes both.
 //!
-//! `--channel <stable|prerelease>`, or `SUNBIRD_CHANNEL`, saves the update
+//! `--channel <stable|prerelease>`, or `SUNCORD_CHANNEL`, saves the update
 //! channel in `launcher.conf` before the download, so an install whose
-//! prerelease won't start can go back to stable without Sunbird's settings.
+//! prerelease won't start can go back to stable without Suncord's settings.
 //!
-//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord Phoenix in
+//! `--discord <dir>`, or `SUNCORD_DISCORD`, starts the Discord Phoenix in
 //! `dir` (an install folder holding `app`, or the folder holding the
 //! executable). Installing saves it in `discord.txt`, which later starts
 //! follow. Without one saved, the launcher looks for Phoenix installs under
@@ -88,14 +88,14 @@ mod windows {
    }
 
    const LAUNCHER_ASSET: &str = if cfg!(target_arch = "aarch64") {
-      "sunbird-windows-aarch64.exe"
+      "suncord-windows-aarch64.exe"
    } else {
-      "sunbird-windows-x86_64.exe"
+      "suncord-windows-x86_64.exe"
    };
-   const SITE: &str = "https://assets.sunbird.tools";
+   const SITE: &str = "https://solar-ezz.github.io/suncord";
    /// The released launchers. Google Safe Browsing flagged the whole site for
    /// serving them unsigned, so GitHub serves them until they are signed.
-   const RELEASES: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download";
+   const RELEASES: &str = "https://github.com/solar-ezz/suncord/releases/latest/download";
    const LOADER_ASSET: &str = if cfg!(target_arch = "aarch64") {
       "phoenix-windows-aarch64.dll"
    } else {
@@ -172,13 +172,13 @@ mod windows {
       fn MessageBoxW(window: Handle, text: *const u16, caption: *const u16, kind: u32) -> i32;
    }
 
-   /// Where the site serves `version.json` and the loaders. `SUNBIRD_SITE`
+   /// Where the site serves `version.json` and the loaders. `SUNCORD_SITE`
    /// points it at a local server for testing; anything else must be https,
    /// since what it serves is loaded into Discord.
    fn site() -> misstep::Result<String> {
-      let site = env::var("SUNBIRD_SITE").unwrap_or_else(|_| SITE.to_owned());
+      let site = env::var("SUNCORD_SITE").unwrap_or_else(|_| SITE.to_owned());
       if !site_allowed(&site) {
-         misstep::bail!("SUNBIRD_SITE must be https:// or a localhost server, not {site}");
+         misstep::bail!("SUNCORD_SITE must be https:// or a localhost server, not {site}");
       }
       Ok(site.trim_end_matches('/').to_owned())
    }
@@ -201,7 +201,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("Suncord").as_ptr(),
             0x10,
          )
       };
@@ -230,7 +230,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("Suncord").as_ptr(),
             0x24,
          ) == 6
       }
@@ -404,14 +404,14 @@ mod windows {
    }
 
    /// Set for the launcher a self-update starts, so it doesn't update again.
-   const SELF_UPDATED: &str = "SUNBIRD_SELF_UPDATED";
+   const SELF_UPDATED: &str = "SUNCORD_SELF_UPDATED";
    /// Picks the update channel like `--channel`.
-   const CHANNEL_VAR: &str = "SUNBIRD_CHANNEL";
+   const CHANNEL_VAR: &str = "SUNCORD_CHANNEL";
    /// Picks the Discord install like `--discord`. Discord inherits it, so
    /// every restart through the launcher starts the same install.
-   const DISCORD_VAR: &str = "SUNBIRD_DISCORD";
+   const DISCORD_VAR: &str = "SUNCORD_DISCORD";
 
-   /// Where the launcher takes Sunbird from, as `crates/runtime/src/update.rs`
+   /// Where the launcher takes Suncord from, as `crates/runtime/src/update.rs`
    /// names them in `launcher.conf`.
    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
    enum Channel {
@@ -539,7 +539,7 @@ mod windows {
    }
 
    /// The folder holding Discord's executable: `--discord`'s, saved when this
-   /// run installs Sunbird, else `SUNBIRD_DISCORD`'s, else the saved one
+   /// run installs Suncord, else `SUNCORD_DISCORD`'s, else the saved one
    /// unless this run installs, else the only Phoenix install found or the
    /// one the user picks, which is saved. `None` when the user closed the
    /// picker.
@@ -635,8 +635,8 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "Sunbird found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
-                Sunbird installer with --discord <folder> to start another.",
+               "Suncord found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
+                Suncord installer with --discord <folder> to start another.",
                apps.len(),
                apps[index].display()
             ));
@@ -675,11 +675,11 @@ mod windows {
          .zip(FIRST..)
          .map(|(text, id)| TaskButton { id, text: text.as_ptr() })
          .collect();
-      let title = wide("Sunbird");
-      let instruction = wide("Which Discord should Sunbird start?");
+      let title = wide("Suncord");
+      let instruction = wide("Which Discord should Suncord start?");
       let content = wide(
-         "Sunbird found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the Sunbird installer again to switch.",
+         "Suncord found more than one Discord Phoenix install and starts the one you pick from \
+          now on. Run the Suncord installer again to switch.",
       );
       let config = TaskConfig {
          size: size_of::<TaskConfig>().try_into().unwrap_or(u32::MAX),
@@ -724,9 +724,9 @@ mod windows {
    }
 
    /// Whether a self-update started this launcher, and the channel
-   /// `SUNBIRD_CHANNEL` asks for. Both are removed, so Discord and the
+   /// `SUNCORD_CHANNEL` asks for. Both are removed, so Discord and the
    /// launcher an in-app restart starts don't inherit them: that restart
-   /// follows a channel switched in Sunbird's settings since.
+   /// follows a channel switched in Suncord's settings since.
    fn take_env() -> (bool, Option<String>) {
       let self_updated = env::var_os(SELF_UPDATED).is_some();
       let channel = env::var(CHANNEL_VAR).ok().filter(|name| !name.is_empty());
@@ -751,20 +751,20 @@ mod windows {
 
    fn named_channel(name: &str) -> misstep::Result<Channel> {
       Channel::parse(name).with_context(|| {
-         format!("There is no Sunbird channel named {name:?}. Use stable or prerelease.")
+         format!("There is no Suncord channel named {name:?}. Use stable or prerelease.")
       })
    }
 
-   /// `launcher.conf` in Sunbird's home beside `app`'s data, which its
+   /// `launcher.conf` in Suncord's home beside `app`'s data, which its
    /// settings write (`crates/runtime-desktop/src/config.rs`).
    fn conf_path(local: &Path, app: &Path) -> PathBuf {
       crate::discord::data_dir(local, app)
-         .join("sunbird")
+         .join("suncord")
          .join("launcher.conf")
    }
 
    /// The channel to update from: the one asked for, saved first so
-   /// Sunbird's settings and later starts follow it, or the saved one.
+   /// Suncord's settings and later starts follow it, or the saved one.
    fn channel(local: &Path, app: &Path, asked: Option<Channel>) -> misstep::Result<Channel> {
       let path = conf_path(local, app);
       let conf = match fs::read_to_string(&path) {
@@ -772,7 +772,7 @@ mod windows {
          Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
          // Saving would drop the file's other settings unseen.
          Err(err) if asked.is_some() => {
-            misstep::bail!("Sunbird couldn't read {}: {err}", path.display());
+            misstep::bail!("Suncord couldn't read {}: {err}", path.display());
          },
          Err(_) => return Ok(Channel::default()),
       };
@@ -785,7 +785,7 @@ mod windows {
          fs::create_dir_all(path.parent().unwrap_or(local))
             .and_then(|()| fs::write(&fresh, with_channel(&conf, asked)))
             .and_then(|()| fs::rename(&fresh, &path))
-            .with_context(|| format!("Sunbird couldn't save its channel in {}.", path.display()))?;
+            .with_context(|| format!("Suncord couldn't save its channel in {}.", path.display()))?;
       }
       Ok(asked)
    }
@@ -813,7 +813,7 @@ mod windows {
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .context("Windows didn't say where your AppData folder is (LOCALAPPDATA is unset).")?;
-      let home = local.join("Sunbird");
+      let home = local.join("Suncord");
       let (self_updated, channel_var) = take_env();
       let mut args = env::args_os().skip(1).peekable();
       if let Some(pid) = wait_pid(&mut args)? {
@@ -827,7 +827,7 @@ mod windows {
       }
       let args: Vec<OsString> = args.collect();
       let installing =
-         !dev_run(&args) && !same_file(&env::current_exe()?, &home.join("sunbird.exe"));
+         !dev_run(&args) && !same_file(&env::current_exe()?, &home.join("suncord.exe"));
       let mut args = args.into_iter().peekable();
       let Some(app) = discord_app(&local, &home, asked_app, installing) else {
          return Ok(());
@@ -850,7 +850,7 @@ mod windows {
       let launcher = if explicit.is_some() {
          env::current_exe()?
       } else {
-         home.join("sunbird.exe")
+         home.join("suncord.exe")
       };
       let dll = if let Some(path) = &explicit {
          PathBuf::from(path)
@@ -861,25 +861,25 @@ mod windows {
       };
       let dll = dll
          .canonicalize()
-         .context("Sunbird couldn't find its phoenix.dll. Open Sunbird again to download it.")?;
+         .context("Suncord couldn't find its phoenix.dll. Open Suncord again to download it.")?;
       args.next_if(|arg| arg == "--");
       let args: Vec<OsString> = args.collect();
 
-      // A second Discord hands off to the running one and exits, so Sunbird
+      // A second Discord hands off to the running one and exits, so Suncord
       // would never run in the Discord the user sees.
       let open = running(&exe);
       if !open.is_empty() {
          let dll_name = dll.file_name().unwrap_or_default();
-         let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
+         let with_suncord = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
-               "Discord is already running.\n\nRestart it without the Sunbird plugin runtime? A \
+               "Discord is already running.\n\nRestart it without the Suncord plugin runtime? A \
                 call you are in will end.",
             )
          } else {
-            !with_sunbird
+            !with_suncord
                && ask(
-                  "Discord is already running without Sunbird.\n\nRestart it with Sunbird? A call \
+                  "Discord is already running without Suncord.\n\nRestart it with Suncord? A call \
                    you are in will end.",
                )
          };
@@ -899,7 +899,7 @@ mod windows {
          }
          if !restart {
             // Brings the running Discord forward, or leaves it as the user chose.
-            if with_sunbird {
+            if with_suncord {
                Command::new(&exe).args(&args).current_dir(&app).spawn()?;
             }
             return Ok(());
@@ -913,7 +913,7 @@ mod windows {
       let exe = crate::discord::client(&app).unwrap_or(exe);
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
       launch(&exe, &app, &dll, &args).context(
-         "Sunbird couldn't start Discord. If an antivirus blocked it, allow Sunbird and open it \
+         "Suncord couldn't start Discord. If an antivirus blocked it, allow Suncord and open it \
           again.",
       )
    }
@@ -925,12 +925,12 @@ mod windows {
       }
       if crate::discord::client(app).is_some() {
          misstep::bail!(
-            "{} holds the Electron Discord app. Sunbird runs on Discord Phoenix only.",
+            "{} holds the Electron Discord app. Suncord runs on Discord Phoenix only.",
             app.display()
          );
       }
       misstep::bail!(
-         "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+         "Discord Phoenix is not installed in {}. Install it first, then open Suncord again.",
          app.display()
       );
    }
@@ -948,10 +948,10 @@ mod windows {
       // SAFETY: the launcher is single-threaded. Discord and its restart helper
       // inherit these settings with the rest of the environment.
       unsafe {
-         env::set_var("SUNBIRD_RESTART_EXE", launcher);
-         env::set_var("SUNBIRD_RESTART_ARGS", OsString::from_wide(&restart_args));
+         env::set_var("SUNCORD_RESTART_EXE", launcher);
+         env::set_var("SUNCORD_RESTART_ARGS", OsString::from_wide(&restart_args));
          if no_runtime {
-            env::set_var("SUNBIRD_GATE_ONLY", "1");
+            env::set_var("SUNCORD_GATE_ONLY", "1");
          }
       }
    }
@@ -1057,7 +1057,7 @@ mod windows {
 
    /// Copies this launcher into `home`, adds its shortcuts once, and brings
    /// the launcher and `phoenix.dll` up to the site's versions. A failed
-   /// update keeps what is already there, so Sunbird still starts offline.
+   /// update keeps what is already there, so Suncord still starts offline.
    /// `None` when a newer launcher took over the start. A loader from another
    /// channel than the one `asked` or saved is replaced even with updates off,
    /// and a Discord build in `app` the newest loader no longer runs on gets
@@ -1072,14 +1072,14 @@ mod windows {
    ) -> misstep::Result<Option<PathBuf>> {
       let channel = channel(local, app, asked)?;
       fs::create_dir_all(home)?;
-      let launcher = home.join("sunbird.exe");
+      let launcher = home.join("suncord.exe");
       // What the last self-update moved aside, once that launcher exited.
-      let _ = fs::remove_file(home.join("sunbird.exe.old"));
+      let _ = fs::remove_file(home.join("suncord.exe.old"));
       let me = env::current_exe()?;
       let copied = !same_file(&me, &launcher);
       if copied {
          fs::copy(&me, &launcher).with_context(|| {
-            format!("Sunbird couldn't install itself into {}.", home.display())
+            format!("Suncord couldn't install itself into {}.", home.display())
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
@@ -1145,8 +1145,8 @@ mod windows {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
             Err(err.context(
-               "Sunbird couldn't download its files, so Discord wasn't started.\n\nCheck your \
-                internet connection, then open Sunbird again. A Wi-Fi sign-in page or an \
+               "Suncord couldn't download its files, so Discord wasn't started.\n\nCheck your \
+                internet connection, then open Suncord again. A Wi-Fi sign-in page or an \
                 antivirus can also block the download.",
             ))
          },
@@ -1155,7 +1155,7 @@ mod windows {
    }
 
    /// The Discord build `site`'s newest loader is released with, when
-   /// `build`, the one this start runs, is older. Sunbird downloads that build
+   /// `build`, the one this start runs, is older. Suncord downloads that build
    /// in the background (`runtime-desktop/src/discord_update.rs`), and the
    /// start that installs it brings the loader too, so a new loader never runs
    /// on the Discord its release replaced. `None` offline or without a pin,
@@ -1170,9 +1170,9 @@ mod windows {
    /// Whether `dll` is a loader that downloads the pinned Discord by itself
    /// (`runtime-desktop/src/discord_update.rs`), and so may be kept until it
    /// has. An older one asks only once, so keeping it after that answer would
-   /// never update Sunbird again.
+   /// never update Suncord again.
    fn fetches_discord(dll: &Path) -> bool {
-      const MARK: &[u8] = b"sunbird-fetches-discord;";
+      const MARK: &[u8] = b"suncord-fetches-discord;";
       fs::read(dll).is_ok_and(|bytes| bytes.windows(MARK.len()).any(|window| window == MARK))
    }
 
@@ -1182,7 +1182,7 @@ mod windows {
       if crc32fast::hash(&fs::read(launcher)?) == expected {
          return Ok(false);
       }
-      let fresh = launcher.with_file_name(format!("sunbird.exe.{}.new", std::process::id()));
+      let fresh = launcher.with_file_name(format!("suncord.exe.{}.new", std::process::id()));
       // A local test site serves its own launcher.
       let url = if site == SITE {
          format!("{RELEASES}/{LAUNCHER_ASSET}")
@@ -1191,7 +1191,7 @@ mod windows {
       };
       let installed = crate::http::download(&url, &fresh, Duration::from_secs(60)).and_then(|()| {
          if !is_launcher(&fs::read(&fresh)?, expected) {
-            misstep::bail!("the downloaded sunbird.exe is not the one version.json lists");
+            misstep::bail!("the downloaded suncord.exe is not the one version.json lists");
          }
          Ok(replace(launcher, &fresh)?)
       });
@@ -1248,7 +1248,7 @@ mod windows {
       Ok(())
    }
 
-   /// Whether `launcher.conf`, which Sunbird's settings write into its home
+   /// Whether `launcher.conf`, which Suncord's settings write into its home
    /// (`crates/runtime-desktop/src/config.rs`), leaves updates on.
    fn auto_update(local: &Path, app: &Path) -> bool {
       fs::read_to_string(conf_path(local, app)).map_or(true, |text| auto_update_in(&text))
@@ -1313,7 +1313,7 @@ mod windows {
          misstep::bail!("the downloaded phoenix.dll doesn't match the one version.json lists");
       }
       if let Err(install) = replace(dll, &fresh) {
-         // A failed swap must not leave Sunbird without a DLL: the one moved
+         // A failed swap must not leave Suncord without a DLL: the one moved
          // aside went back into place, and this launch carries on with it.
          let _ = fs::remove_file(&fresh);
          if dll.is_file() {
@@ -1352,14 +1352,14 @@ mod windows {
          .and_then(crate::discord::app_in)
          .or_else(|| saved_app(home))
          .unwrap_or_else(|| default_app(local));
-      let _ = crate::shortcuts::sync(&app, &home.join("sunbird.exe"), true);
+      let _ = crate::shortcuts::sync(&app, &home.join("suncord.exe"), true);
       // SAFETY: both strings are NUL-terminated and outlive the call. A
       // value that isn't there is not an error worth reporting.
       unsafe {
          RegDeleteKeyValueW(
             HKEY_CURRENT_USER,
             wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("Suncord").as_ptr(),
          );
       }
       match fs::remove_dir_all(home) {
@@ -1370,7 +1370,7 @@ mod windows {
                home.display()
             ));
          },
-         _ => alert("Sunbird is uninstalled. Discord itself was not changed."),
+         _ => alert("Suncord is uninstalled. Discord itself was not changed."),
       }
    }
 
@@ -1402,16 +1402,16 @@ mod windows {
 
       #[test]
       fn reads_listed_crcs() {
-         const EXE: &str = "sunbird-windows-x86_64.exe";
+         const EXE: &str = "suncord-windows-x86_64.exe";
          const DLL: &str = "phoenix-windows-x86_64.dll";
          let manifest = "{\n  \"loader\": \"1\",\n  \"loader_crcs\": {\n    \
                          \"phoenix-windows-x86_64.dll\": 169525743\n  },\n  \
-                         \"launcher_crcs\": {\n    \"sunbird-linux.sh\": 7,\n    \
-                         \"sunbird-windows-x86_64.exe\": 3735928559\n  },\n  \"plugins\": {}\n}";
+                         \"launcher_crcs\": {\n    \"suncord-linux.sh\": 7,\n    \
+                         \"suncord-windows-x86_64.exe\": 3735928559\n  },\n  \"plugins\": {}\n}";
          assert_eq!(super::listed_crc(manifest, EXE), Some(0xDEAD_BEEF));
          assert_eq!(super::listed_crc(manifest, DLL), Some(169_525_743));
          assert_eq!(super::listed_crc("{\"loader\": \"1\"}", DLL), None);
-         assert_eq!(super::listed_crc("{\"sunbird-windows-x86_64.exe\": \"x\"}", EXE), None);
+         assert_eq!(super::listed_crc("{\"suncord-windows-x86_64.exe\": \"x\"}", EXE), None);
       }
 
       #[test]
@@ -1422,10 +1422,10 @@ mod windows {
             Err(std::io::Error::other("HTTP 404")).context("fetching version.json")?;
             Ok(())
          }
-         let err = download().context("Sunbird couldn't download its files.").unwrap_err();
+         let err = download().context("Suncord couldn't download its files.").unwrap_err();
          assert_eq!(
             super::describe(&err),
-            "Sunbird couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
+            "Suncord couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
          );
          let bare: misstep::Report = std::io::Error::other("no context").into();
          assert_eq!(super::describe(&bare), "no context");
@@ -1443,17 +1443,50 @@ mod windows {
       }
 
       #[test]
+      #[ignore = "downloads release artifacts"]
+      fn verifies_release_downloads() -> misstep::Result<()> {
+         let site = super::site()?;
+         let releases = std::env::var("SUNCORD_VERIFY_RELEASES")
+            .unwrap_or_else(|_| super::RELEASES.to_owned());
+         let manifest = crate::http::text(
+            &format!("{site}/version.json"),
+            std::time::Duration::from_secs(10),
+         )?;
+         let home = std::env::temp_dir().join(format!("suncord-downloads-{}", std::process::id()));
+         std::fs::create_dir(&home)?;
+         let result = (|| {
+            let source = super::Source {
+               url: format!("{site}/plugins/{}", super::LOADER_ASSET),
+               version: super::loader_version(&manifest).expect("loader version"),
+               crc: super::listed_crc(&manifest, super::LOADER_ASSET).expect("loader CRC"),
+            };
+            super::update(&source, &home, &home.join("phoenix.dll"))?;
+            let launcher = home.join("suncord.exe");
+            crate::http::download(
+               &format!("{}/{}", releases.trim_end_matches('/'), super::LAUNCHER_ASSET),
+               &launcher,
+               std::time::Duration::from_secs(60),
+            )?;
+            let crc = super::listed_crc(&manifest, super::LAUNCHER_ASSET).expect("launcher CRC");
+            assert!(super::is_launcher(&std::fs::read(launcher)?, crc));
+            Ok(())
+         })();
+         std::fs::remove_dir_all(home)?;
+         result
+      }
+
+      #[test]
       fn replaces_a_file_through_old() {
-         let dir = std::env::temp_dir().join(format!("sunbird-replace-{}", std::process::id()));
+         let dir = std::env::temp_dir().join(format!("suncord-replace-{}", std::process::id()));
          let _ = std::fs::remove_dir_all(&dir);
          std::fs::create_dir_all(&dir).unwrap();
-         let dest = dir.join("sunbird.exe");
-         let fresh = dir.join("sunbird.exe.1.new");
+         let dest = dir.join("suncord.exe");
+         let fresh = dir.join("suncord.exe.1.new");
          std::fs::write(&dest, "old").unwrap();
          std::fs::write(&fresh, "new").unwrap();
          super::replace(&dest, &fresh).unwrap();
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
-         assert!(!fresh.exists() && !dir.join("sunbird.exe.old").exists());
+         assert!(!fresh.exists() && !dir.join("suncord.exe.old").exists());
          // Without a fresh file it fails, and the current one goes back.
          assert!(super::replace(&dest, &fresh).is_err());
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
@@ -1560,7 +1593,7 @@ mod windows {
       #[test]
       fn allows_https_or_localhost_sites() {
          for ok in [
-            "https://assets.sunbird.tools",
+            "https://solar-ezz.github.io/suncord",
             "http://127.0.0.1:8765",
             "http://localhost",
             "http://localhost/x",
@@ -1568,7 +1601,7 @@ mod windows {
             assert!(super::site_allowed(ok), "{ok}");
          }
          for bad in [
-            "http://assets.sunbird.tools",
+            "http://solar-ezz.github.io/suncord",
             "http://localhost.evil.com",
             "http://127.0.0.1.evil.com",
             "ftp://x",

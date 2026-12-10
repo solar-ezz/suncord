@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::{
+use exports::suncord::plugin::{
    discord_write_handler,
    messages_handler,
    ui_handler,
 };
-use sunbird::plugin::{
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -42,12 +42,12 @@ use sunbird::plugin::{
       toast,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Slot,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "enabled",
@@ -176,7 +176,7 @@ thread_local! {
 
 struct SpoilerMode;
 
-#[sunbird_sdk::plugin(settings: Options, grants: [discord_write, messages], description: "Adds a toggle to automatically spoiler everything you send", version: "1.4.0", author: "cmdr-chara")]
+#[suncord_sdk::plugin(settings: Options, grants: [discord_write, messages], description: "Adds a toggle to automatically spoiler everything you send", version: "1.4.0", author: "cmdr-chara")]
 impl Plugin for SpoilerMode {
    async fn init() -> Result<(), String> {
       let saved = storage::get(KEY).is_some_and(|json| json == "true");

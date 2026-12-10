@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::rewrite_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::rewrite_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -19,12 +19,12 @@ use sunbird::plugin::{
    json::Value,
    rewrite::intercept,
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Event,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "keepOwn",
@@ -35,7 +35,7 @@ struct Options {
    keep_own: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Rewrite,
    ReadSelf,
@@ -85,7 +85,7 @@ fn strip(json: &Value) {
 
 struct NoProfileThemes;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
       grants: [rewrite, discord_write],
    description: "Strips profile themes, effects, avatar decorations, and name styles",
    version: "0.3.0",
@@ -136,9 +136,9 @@ impl Plugin for NoProfileThemes {
 
    async fn discord_rewrite_response(
       _tag: Hook,
-      _request: sunbird::plugin::discord::Request,
+      _request: suncord::plugin::discord::Request,
       status: u16,
-      body: &sunbird::plugin::entities::Body,
+      body: &suncord::plugin::entities::Body,
    ) -> Option<Response> {
       if !(200..300).contains(&status) {
          return None;

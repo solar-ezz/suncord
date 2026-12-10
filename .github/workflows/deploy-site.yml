@@ -1,5 +1,5 @@
 name: deploy-site
-# The only workflow that deploys assets.sunbird.tools. It builds nothing: it
+# The only workflow that deploys solar-ezz.github.io/suncord. It builds nothing: it
 # serves the latest release's site.tar.gz at the root and the prerelease-build
 # release's under /prerelease/ (scripts/assemble-site.sh), so any run
 # publishes the current state of both channels.
@@ -35,6 +35,7 @@ jobs:
           sparse-checkout: |
             scripts/assemble-site.sh
             scripts/old-loaders.sh
+            scripts/verify-release-downloads.py
           sparse-checkout-cone-mode: false
       - run: sh scripts/assemble-site.sh dist
         env:
@@ -44,3 +45,6 @@ jobs:
           path: dist
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - env:
+          PAGE_URL: ${{ steps.deploy.outputs.page_url }}
+        run: python3 scripts/verify-release-downloads.py "$PAGE_URL" "$GITHUB_REPOSITORY"

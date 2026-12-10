@@ -6,11 +6,11 @@ use std::{
    collections::HashMap,
 };
 
-use exports::sunbird::plugin::{
+use exports::suncord::plugin::{
    discord_write_handler,
    ui_handler,
 };
-use sunbird::plugin::{
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -64,7 +64,7 @@ use sunbird::plugin::{
       toast,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Event,
    Slot,
@@ -76,7 +76,7 @@ const KEY: &str = "enabled";
 const READY: u32 = 0;
 const USER_UPDATE: u32 = 1;
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "enabled",
@@ -323,7 +323,7 @@ async fn react(path: String) {
 
 struct AlwaysSuper;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [discord_write, gateway],
    description: "Sends every reaction you add as a super reaction",

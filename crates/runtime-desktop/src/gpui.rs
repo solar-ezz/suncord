@@ -402,7 +402,7 @@ impl Tab {
 
    pub(crate) const fn title(self) -> &'static str {
       match self {
-         Self::General => "Sunbird",
+         Self::General => "Suncord",
          Self::Plugins => "Plugins",
          Self::Themes => "Themes",
          Self::Catalog => "Plugin Catalog",
@@ -422,11 +422,11 @@ impl Tab {
 
    pub(crate) const fn id(self) -> &'static str {
       match self {
-         Self::General => "sunbird-settings",
-         Self::Plugins => "sunbird-plugins",
-         Self::Themes => "sunbird-themes",
-         Self::Catalog => "sunbird-catalog",
-         Self::Updater => "sunbird-updater",
+         Self::General => "suncord-settings",
+         Self::Plugins => "suncord-plugins",
+         Self::Themes => "suncord-themes",
+         Self::Catalog => "suncord-catalog",
+         Self::Updater => "suncord-updater",
       }
    }
 }
@@ -519,7 +519,7 @@ enum Action {
    JoinServer,
    CheckUpdates,
    ApplyUpdates,
-   RestartSunbird,
+   RestartSuncord,
    RestartWithoutPlugins,
    #[cfg(any(windows, target_os = "linux"))]
    DiscordUpdate(DiscordStep),
@@ -611,7 +611,7 @@ unsafe fn switch_callback(
             } else {
                crate::config::update(|config| config.developer_mode = false);
                std::thread::spawn(crate::config::save_or_report);
-               log::info!("sunbird developer mode disabled");
+               log::info!("suncord developer mode disabled");
             }
             crate::settings::refresh();
          },
@@ -716,14 +716,14 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
-               log::warn!("sunbird: open invite: {err}");
+               log::warn!("suncord: open invite: {err}");
             }
          },
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
-         Action::RestartSunbird => crate::restart_after_update(),
+         Action::RestartSuncord => crate::restart_after_update(),
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
@@ -737,7 +737,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::AddRepository => open_add_repository(),
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
-               log::warn!("sunbird settings: remove repository {url}: {err}");
+               log::warn!("suncord settings: remove repository {url}: {err}");
                phoenix_ui_desktop::toast(&format!("Could not remove repository: {err}"));
             }
          },
@@ -758,12 +758,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                };
                match phoenix_runtime::install_file(&file_name, bytes) {
                   Ok(installed) => {
-                     log::info!("sunbird settings: {installed} from {file_name}");
+                     log::info!("suncord settings: {installed} from {file_name}");
                      phoenix_ui_desktop::toast(&installed.to_string());
                      crate::settings::refresh();
                   },
                   Err(err) => {
-                     log::warn!("sunbird settings: install file {file_name}: {err}");
+                     log::warn!("suncord settings: install file {file_name}: {err}");
                      phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
                   },
                }
@@ -771,7 +771,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::UninstallPlugin(name) => {
             if let Err(err) = phoenix_runtime::uninstall(&name) {
-               log::warn!("sunbird settings: uninstall {name}: {err}");
+               log::warn!("suncord settings: uninstall {name}: {err}");
             }
          },
          Action::ImportThemeFile => themes::import_file(),
@@ -802,7 +802,7 @@ fn open_add_repository() {
                phoenix_ui_desktop::toast(&format!("Added repository {label}"));
             },
             Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
+               log::warn!("suncord settings: add repository: {err}");
                phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
             },
          }
@@ -826,11 +826,11 @@ fn announce_install(
 ) {
    match result {
       Ok(installed) => {
-         log::info!("sunbird settings: {installed}");
+         log::info!("suncord settings: {installed}");
          phoenix_ui_desktop::toast(&installed.to_string());
       },
       Err(err) => {
-         log::warn!("sunbird settings: install {name}: {err}");
+         log::warn!("suncord settings: install {name}: {err}");
          phoenix_ui_desktop::toast(&format!("Install failed: {err}"));
       },
    }
@@ -1172,7 +1172,7 @@ impl Builder {
    #[cfg(any(windows, target_os = "linux"))]
    fn progress_bar(&self, done: f32) -> RawDiv {
       const BAR_PX: f32 = 6.0;
-      let pal = crate::mana_theme::sunbird_palette();
+      let pal = crate::mana_theme::suncord_palette();
       let track = crate::mana_theme::color_to_hsla(pal.border, Some(0.35));
       let fill = crate::mana_theme::color_to_hsla(pal.accent, None);
       let mut bar = self.raw_div();
@@ -1895,7 +1895,7 @@ pub fn wrap_with_accessories(
    tint: Option<u32>,
 ) -> bool {
    let muted = crate::mana_theme::color_to_hsla(
-      crate::mana_theme::sunbird_palette().text_muted,
+      crate::mana_theme::suncord_palette().text_muted,
       Some(0.85),
    );
 
@@ -1985,7 +1985,7 @@ pub fn wrap_with_accessories(
 
 /// Muted accessory text, for lines without a color of their own.
 fn accessory_muted() -> [f32; 4] {
-   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().text_muted, Some(0.85))
+   crate::mana_theme::color_to_hsla(crate::mana_theme::suncord_palette().text_muted, Some(0.85))
 }
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
@@ -2117,7 +2117,7 @@ pub fn locate_select(ix: &crate::located::LazyIndex<'_>) {
    let found = match located {
       Ok(found) => found,
       Err(err) => {
-         log::warn!("desktop gpui: {err}, selects stay Sunbird's");
+         log::warn!("desktop gpui: {err}, selects stay Suncord's");
          return;
       },
    };
@@ -2610,7 +2610,7 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
 }
 
 // ---------------------------------------------------------------------------
-// Sunbird Categorized Native GPUI Settings Page
+// Suncord Categorized Native GPUI Settings Page
 // ---------------------------------------------------------------------------
 
 const DESKTOP_PARTIAL: &[&str] = &["hide-composer-buttons", "reviewdb"];
@@ -2655,9 +2655,9 @@ impl DesktopCompat {
    }
 }
 
-/// Draws the Sunbird page into `sret`. `window` and `app` are the settings
+/// Draws the Suncord page into `sret`. `window` and `app` are the settings
 /// section's, which the search box's `TextInput` is built with.
-pub fn render_sunbird_page(
+pub fn render_suncord_page(
    sret: *mut RawAnyElement,
    window: *mut c_void,
    app: *mut c_void,

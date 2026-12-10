@@ -3,8 +3,8 @@ use std::cell::{
    RefCell,
 };
 
-use exports::sunbird::plugin::ui_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::ui_handler;
+use suncord::plugin::{
    discord_write::command,
    gateway::{
       Filter,
@@ -27,7 +27,7 @@ use sunbird::plugin::{
       toast,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Event,
    Slot,
 };
@@ -36,7 +36,7 @@ use sunbird_sdk::{
 const GAMEPAD: &str = "M3.06 20.4q-1.53 0-2.37-1.065T.06 16.74l1.26-9q.27-1.8 1.605-2.97T6.06 3.6h11.88q1.8 0 3.135 1.17t1.605 2.97l1.26 9q.21 1.53-.63 2.595T20.94 20.4q-.63 0-1.17-.225T18.78 19.5l-2.7-2.7H7.92l-2.7 2.7q-.45.45-.99.675t-1.17.225Zm14.94-7.2q.51 0 .855-.345T19.2 12q0-.51-.345-.855T18 10.8q-.51 0-.855.345T16.8 12q0 .51.345 .855T18 13.2Zm-2.4-3.6q.51 0 .855-.345T16.8 8.4q0-.51-.345-.855T15.6 7.2q-.51 0-.855.345T14.4 8.4q0 .51.345 .855T15.6 9.6ZM6.9 13.2h1.8v-2.1h2.1v-1.8h-2.1v-2.1h-1.8v2.1h-2.1v1.8h2.1v2.1Z";
 const SLASH: &str = r##"<mask id="gap"><rect fill="#fff" width="24" height="24"/><path d="M23.27 4.73 19.27 .73 -.27 20.27 3.73 24.27Z"/></mask><path d="M22.7 2.7a1 1 0 0 0-1.4-1.4l-20 20a1 1 0 1 0 1.4 1.4Z"/>"##;
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Press,
    Refresh,
@@ -94,7 +94,7 @@ async fn refresh() {
 
 struct GameActivityToggle;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [discord_write, gateway],
    description: "Adds a game activity button next to Mute button (Desktop)",
    version: "1.0.0",

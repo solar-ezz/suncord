@@ -1,6 +1,6 @@
 //! Desktop Phoenix's Tokio runtime context.
 //!
-//! Discord's HTTP futures register with the runtime of the thread polling them, so a Sunbird
+//! Discord's HTTP futures register with the runtime of the thread polling them, so a Suncord
 //! thread that enters Discord's runtime (as `Handle::enter` does) can drive them while Discord's
 //! workers turn the I/O and timer drivers.
 

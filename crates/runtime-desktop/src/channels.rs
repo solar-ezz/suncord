@@ -90,7 +90,7 @@ pub fn redraw_soon() {
    let worker = WORKER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<()>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-channel-redraw".to_owned())
+         .name("suncord-channel-redraw".to_owned())
          .spawn(move || {
             while rx.recv().is_ok() {
                PENDING.store(false, Ordering::Release);

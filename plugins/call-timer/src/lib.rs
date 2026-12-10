@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    gateway::{
       Filter,
       Payload,
@@ -18,7 +18,7 @@ use sunbird::plugin::{
       add_user_panel,
    },
 };
-use sunbird_sdk::Event;
+use suncord_sdk::Event;
 
 #[derive(Default)]
 struct State {
@@ -83,7 +83,7 @@ fn follow(state: &mut State, channel: Option<u64>, session: Option<String>) -> O
 
 struct CallTimer;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    grants: [gateway],
    description: "Shows how long you have been in a voice call (Desktop, after a restart)",

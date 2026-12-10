@@ -154,7 +154,7 @@ fn front_account() -> FrontAccount {
 
 /// The signed-in user plugins see: the account in front where the platform
 /// names it, else the user of the store Phoenix shows. It reads only what
-/// Sunbird holds, so plugins may ask from any hook.
+/// Suncord holds, so plugins may ask from any hook.
 #[must_use]
 pub fn current_user() -> Option<u64> {
    let reading = front_account();

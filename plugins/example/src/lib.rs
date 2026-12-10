@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::{
+use exports::suncord::plugin::{
    messages_handler::Verdict as SendVerdict,
    rewrite_handler::Verdict,
    ui_handler::Event,
 };
-use sunbird::plugin::{
+use suncord::plugin::{
    commands::{
       Argument,
       Branch,
@@ -83,13 +83,13 @@ use sunbird::plugin::{
       toast,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Decoration,
    Event as GatewayEvent,
    Slot,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "shout",
@@ -114,7 +114,7 @@ struct Options {
    every:  f64,
 }
 
-#[derive(Clone, Copy, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, suncord_sdk::Tag)]
 enum Hook {
    Incoming,
    Header,
@@ -441,7 +441,7 @@ fn text(text: String) -> Rendered {
 
 struct Example;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [rewrite, messages],
@@ -458,7 +458,7 @@ impl Plugin for Example {
          guild:   None,
          author:  None,
       };
-      let ui = |err: sunbird::plugin::ui::UiError| err.name().to_owned();
+      let ui = |err: suncord::plugin::ui::UiError| err.name().to_owned();
       let held = Held {
          _incoming: intercept(Hook::Incoming.into(), GatewayEvent::MessageCreate.name(), all)
             .map_err(|err| err.name().to_owned())?,
@@ -522,7 +522,7 @@ impl Plugin for Example {
          return Verdict::Keep;
       }
       let content = if options.shout { content.to_uppercase() } else { content };
-      let _ = sunbird::plugin::rewrite::set_content(
+      let _ = suncord::plugin::rewrite::set_content(
          payload,
          &format!("{content} {} #{seen}", options.suffix),
       );

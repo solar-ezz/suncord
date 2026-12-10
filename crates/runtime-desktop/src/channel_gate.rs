@@ -1,15 +1,15 @@
-//! Keeps Sunbird's update channel and Discord's build together.
+//! Keeps Suncord's update channel and Discord's build together.
 //!
 //! Turning the Updater tab's Prerelease Channel switch on first reads
 //! prerelease's `discord.json` (`discord_pins::fetch_for`). When the installed
 //! Discord is older than its pin, the channel stays where it is until that
 //! build is downloaded, checked and staged (`discord_update`), so the restart
 //! installs Discord and the prerelease loader together: on Windows and Linux
-//! Sunbird offers the download, on macOS Discord's own updater has to. Going
+//! Suncord offers the download, on macOS Discord's own updater has to. Going
 //! back to Stable always works and never downgrades Discord.
 //!
 //! A prerelease start compares the installed Discord with prerelease's pin
-//! too. With updates on and a Discord Sunbird can stage, it downloads the pin
+//! too. With updates on and a Discord Suncord can stage, it downloads the pin
 //! by itself (the launcher keeps the loader it has until then), and otherwise
 //! asks once per pin in a banner that stays until closed.
 
@@ -39,13 +39,13 @@ use crate::{
    },
 };
 
-/// In Sunbird's home, the last prerelease pin a start asked to download.
+/// In Suncord's home, the last prerelease pin a start asked to download.
 /// Apart from `discord_prompt`'s record, so a stable offer never hides it.
 const PROMPTED: &str = "discord-prerelease.prompted";
-/// In Sunbird's home, the last prerelease pin a start warned was older than
+/// In Suncord's home, the last prerelease pin a start warned was older than
 /// the installed Discord.
 const WARNED: &str = "discord-prerelease.warned";
-const INSTALL_DISCORD: &str = "curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh \
+const INSTALL_DISCORD: &str = "curl -fsSL https://solar-ezz.github.io/suncord/plugins/install-discord.sh \
                                | sh -s -- --channel prerelease";
 /// Discord's warning yellow.
 const WARNING: u32 = 0xFFF0_B232;
@@ -55,9 +55,9 @@ const BANNER_WAIT: Duration = Duration::from_secs(60);
 /// How this Discord gets the build a channel needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Updater {
-   /// Sunbird downloads and stages it for the launcher (Windows, and Linux
+   /// Suncord downloads and stages it for the launcher (Windows, and Linux
    /// in a folder `scripts/install-discord.sh` made).
-   Sunbird,
+   Suncord,
    /// Linux outside such a folder, like an `AppImage`, which can't be
    /// replaced in place.
    #[cfg_attr(
@@ -105,7 +105,7 @@ pub fn decide(
       (Channel::Stable, Err(_)) => return Verdict::Switch,
       (Channel::Prerelease, Err(err)) => {
          return Verdict::Refuse(format!(
-            "Couldn't check which Discord build {label} needs ({err}). Sunbird stays on Stable; \
+            "Couldn't check which Discord build {label} needs ({err}). Suncord stays on Stable; \
              try again when you're online."
          ));
       },
@@ -135,7 +135,7 @@ pub fn decide(
    }
    let Some(installed_parts) = installed_parts else {
       return Verdict::Refuse(format!(
-         "Sunbird can't read which Discord build is installed, so it can't check it against \
+         "Suncord can't read which Discord build is installed, so it can't check it against \
           Discord {}, which {label} needs.",
          pin.version
       ));
@@ -143,30 +143,30 @@ pub fn decide(
    if installed_parts >= pinned {
       return Verdict::Switch;
    }
-   if updater == Updater::Sunbird && staged(&pin.version) {
+   if updater == Updater::Suncord && staged(&pin.version) {
       return Verdict::SwitchStaged {
          pin: pin.version.clone(),
       };
    }
    match updater {
-      Updater::Sunbird => Verdict::Download(pin.clone()),
+      Updater::Suncord => Verdict::Download(pin.clone()),
       Updater::Unmanaged | Updater::Discord => {
          Verdict::Refuse(update_first(updater, &pin.version))
       },
    }
 }
 
-/// Why a Discord Sunbird can't download has to be updated by hand first.
+/// Why a Discord Suncord can't download has to be updated by hand first.
 fn update_first(updater: Updater, version: &str) -> String {
    match updater {
       Updater::Unmanaged => {
          format!(
-            "Prerelease needs Discord {version}, and Sunbird can only update a Discord that \
+            "Prerelease needs Discord {version}, and Suncord can only update a Discord that \
              install-discord.sh installed. Update this one to {version} first, or install it \
              with `{INSTALL_DISCORD}`."
          )
       },
-      Updater::Discord | Updater::Sunbird => {
+      Updater::Discord | Updater::Suncord => {
          format!(
             "Prerelease needs Discord {version}. Update Discord to {version} or newer first \
              (Discord's own updater does), then turn this on again."
@@ -182,7 +182,7 @@ fn updater() -> Updater {
       return Updater::Discord;
    }
    if crate::discord_update::can_download() {
-      Updater::Sunbird
+      Updater::Suncord
    } else {
       Updater::Unmanaged
    }
@@ -368,7 +368,7 @@ fn untested_stable(pin: &str) -> String {
    let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
    format!(
       "Stable is tested with Discord {pin}, older than the installed {installed}, so some \
-       features may be off until Stable catches up. Sunbird never downgrades Discord."
+       features may be off until Stable catches up. Suncord never downgrades Discord."
    )
 }
 
@@ -380,7 +380,7 @@ pub fn offer_text(pin: &Pin) -> (String, String) {
    (
       format!("Prerelease needs Discord {} ({:.0} MB)", pin.version, pin.mb()),
       format!(
-         "Discord {installed} is installed. Sunbird stays on Stable until Discord {} is \
+         "Discord {installed} is installed. Suncord stays on Stable until Discord {} is \
           downloaded and checked, and the next restart installs both.",
          pin.version
       ),
@@ -453,7 +453,7 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
          match crate::config::save_channel(channel) {
             Ok(()) => {
                Gate::Note(format!(
-                  "Discord {version} is downloaded. Restart Discord to install it with Sunbird {}.",
+                  "Discord {version} is downloaded. Restart Discord to install it with Suncord {}.",
                   channel.label()
                ))
             },
@@ -468,7 +468,7 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
       Err(_) if canceled => Gate::Idle,
       Err(err) => {
          Gate::Refused(format!(
-            "Discord {version} didn't download: {err}. Sunbird stays on Stable."
+            "Discord {version} didn't download: {err}. Suncord stays on Stable."
          ))
       },
    };
@@ -562,7 +562,7 @@ pub fn check_on_start() {
          );
          // The launcher keeps the loader it has until this build is staged,
          // as on stable.
-         if updater() == Updater::Sunbird
+         if updater() == Updater::Suncord
             && !is_staged(&pin.version)
             && crate::config::load().auto_update
          {
@@ -585,7 +585,7 @@ fn sticky(title: &str, body: &str, actions: Vec<NoticeAction>) -> Notice {
       accent: Some(WARNING),
       duration: None,
       actions,
-      ..Notice::plain("Sunbird", title, Some(body))
+      ..Notice::plain("Suncord", title, Some(body))
    }
 }
 
@@ -595,7 +595,7 @@ fn show(notice: Notice) {
    let (title, body) = (notice.title.clone(), notice.body.clone());
    if notices::show_when_ready(notice, BANNER_WAIT).is_none() {
       let body = format!(
-         "{} Open User Settings -> Sunbird -> Updater.",
+         "{} Open User Settings -> Suncord -> Updater.",
          body.unwrap_or_default()
       );
       phoenix_ui_desktop::notify(&title, Some(&body));
@@ -605,16 +605,16 @@ fn show(notice: Notice) {
 fn older_notice(pin: &Pin, installed: &str) -> Notice {
    let switch_back = NoticeAction::new("Switch to Stable", false, switch_to_stable);
    let updater = updater();
-   if updater == Updater::Sunbird && is_staged(&pin.version) {
+   if updater == Updater::Suncord && is_staged(&pin.version) {
       return sticky(
-         &format!("Sunbird Prerelease needs Discord {}", pin.version),
+         &format!("Suncord Prerelease needs Discord {}", pin.version),
          "It's downloaded. Restart Discord to install it, or switch back to Stable.",
          vec![NoticeAction::new("Restart", true, restart_for_discord), switch_back],
       );
    }
-   if updater != Updater::Sunbird {
+   if updater != Updater::Suncord {
       return sticky(
-         &format!("Sunbird Prerelease needs Discord {}", pin.version),
+         &format!("Suncord Prerelease needs Discord {}", pin.version),
          &format!(
             "Discord {installed} is installed. {} Or switch back to Stable.",
             update_first(updater, &pin.version)
@@ -628,7 +628,7 @@ fn older_notice(pin: &Pin, installed: &str) -> Notice {
    };
    sticky(
       &format!(
-         "Sunbird Prerelease needs Discord {} ({:.0} MB)",
+         "Suncord Prerelease needs Discord {} ({:.0} MB)",
          pin.version,
          pin.mb()
       ),
@@ -650,7 +650,7 @@ fn untested_notice(installed: &str, pin: &str) -> Notice {
    };
    sticky(
       &format!("Discord {installed} isn't tested with this prerelease"),
-      &format!("Some features may be off. Sunbird Prerelease is tested with Discord {pin}.{patches}"),
+      &format!("Some features may be off. Suncord Prerelease is tested with Discord {pin}.{patches}"),
       Vec::new(),
    )
 }
@@ -710,7 +710,7 @@ fn switch_from_banner(channel: Channel) {
    show(Notice {
       accent: None,
       ..sticky(
-         &format!("Sunbird switches to {} when Discord restarts", channel.label()),
+         &format!("Suncord switches to {} when Discord restarts", channel.label()),
          &format!("The launcher brings the {} loader.", channel.label()),
          vec![NoticeAction::new("Restart", true, crate::restart_after_update)],
       )
@@ -743,14 +743,14 @@ mod tests {
    #[test]
    fn prerelease_waits_for_an_older_discord() {
       let pins = pins("2.0.100825");
-      let older = to_prerelease(Some("0.1.0.2498"), Ok(&pins), Updater::Sunbird);
+      let older = to_prerelease(Some("0.1.0.2498"), Ok(&pins), Updater::Suncord);
       assert_eq!(older, Verdict::Download(pins.pin.clone().unwrap()));
       assert_eq!(
-         to_prerelease(Some("2.0.100825"), Ok(&pins), Updater::Sunbird),
+         to_prerelease(Some("2.0.100825"), Ok(&pins), Updater::Suncord),
          Verdict::Switch
       );
       assert_eq!(
-         to_prerelease(Some("2.0.100900"), Ok(&pins), Updater::Sunbird),
+         to_prerelease(Some("2.0.100900"), Ok(&pins), Updater::Suncord),
          Verdict::Switch
       );
       // Staged by an earlier switch or the Updater row: the restart installs it.
@@ -759,7 +759,7 @@ mod tests {
             Channel::Prerelease,
             Some("0.1.0.2498"),
             Ok(&pins),
-            Updater::Sunbird,
+            Updater::Suncord,
             |version| version == "2.0.100825"
          ),
          Verdict::SwitchStaged {
@@ -772,7 +772,7 @@ mod tests {
    fn prerelease_refuses_what_it_cant_check_or_download() {
       let pins = pins("2.0.100825");
       assert!(matches!(
-         to_prerelease(Some("0.1.0.2498"), Err("HTTP 404"), Updater::Sunbird),
+         to_prerelease(Some("0.1.0.2498"), Err("HTTP 404"), Updater::Suncord),
          Verdict::Refuse(why) if why.contains("HTTP 404")
       ));
       assert!(matches!(
@@ -789,16 +789,16 @@ mod tests {
          Verdict::Switch
       );
       assert!(matches!(
-         to_prerelease(None, Ok(&pins), Updater::Sunbird),
+         to_prerelease(None, Ok(&pins), Updater::Suncord),
          Verdict::Refuse(_)
       ));
       assert!(matches!(
-         to_prerelease(Some("0.1.0.2498"), Ok(&self::pins("2.0.x")), Updater::Sunbird),
+         to_prerelease(Some("0.1.0.2498"), Ok(&self::pins("2.0.x")), Updater::Suncord),
          Verdict::Refuse(_)
       ));
       // Nothing pinned for this OS: nothing to wait for.
       assert_eq!(
-         to_prerelease(Some("0.1.0.2498"), Ok(&Pins::default()), Updater::Sunbird),
+         to_prerelease(Some("0.1.0.2498"), Ok(&Pins::default()), Updater::Suncord),
          Verdict::Switch
       );
    }
@@ -810,7 +810,7 @@ mod tests {
          decide(Channel::Stable, installed, pins, updater, |_| false)
       };
       assert_eq!(
-         to_stable(Some("2.0.100825"), Ok(&pins), Updater::Sunbird),
+         to_stable(Some("2.0.100825"), Ok(&pins), Updater::Suncord),
          Verdict::SwitchUntested {
             pin: "0.1.0.2498".to_owned(),
          }
@@ -821,11 +821,11 @@ mod tests {
       );
       // Older than stable's pin: the Updater row offers it after the restart.
       assert_eq!(
-         to_stable(Some("0.1.0.2383"), Ok(&pins), Updater::Sunbird),
+         to_stable(Some("0.1.0.2383"), Ok(&pins), Updater::Suncord),
          Verdict::Switch
       );
       assert_eq!(
-         to_stable(Some("2.0.100825"), Err("offline"), Updater::Sunbird),
+         to_stable(Some("2.0.100825"), Err("offline"), Updater::Suncord),
          Verdict::Switch
       );
       assert_eq!(to_stable(None, Ok(&pins), Updater::Unmanaged), Verdict::Switch);

@@ -3,7 +3,7 @@ use std::{
    collections::HashMap,
 };
 
-use sunbird::plugin::{
+use suncord::plugin::{
    discord::get,
    gateway::{
       Filter,
@@ -34,9 +34,9 @@ use sunbird::plugin::{
       toast,
    },
 };
-use sunbird_sdk::Event;
+use suncord_sdk::Event;
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Voice,
    Supplemental,
@@ -159,7 +159,7 @@ async fn show(user: u64) {
 
 struct BiggerStreamPreview;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    grants: [gateway, discord_read],
    description: "Opens the preview of someone's stream full size from the menu on them (Desktop)",

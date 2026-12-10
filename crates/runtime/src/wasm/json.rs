@@ -1,4 +1,4 @@
-//! The host side of `sunbird:plugin/json`: the same paths into a parsed
+//! The host side of `suncord:plugin/json`: the same paths into a parsed
 //! document the entity views use, so plugins read any JSON without shipping a
 //! parser.
 
@@ -9,7 +9,7 @@ use wasmtime::component::Resource;
 
 use crate::wasm::{
    Guest,
-   bindings::sunbird::plugin::json::{
+   bindings::suncord::plugin::json::{
       Host,
       HostValue,
       Kind,

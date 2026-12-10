@@ -184,7 +184,7 @@ pub enum Error {
    NotUtf8 { url: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
-   #[error("update Sunbird to {version} first, the site's plugins need it")]
+   #[error("update Suncord to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
@@ -329,9 +329,9 @@ pub struct Header {
    /// `// @enabled false`, for plugins that stay off until the user turns
    /// them on.
    pub default_off: bool,
-   /// `// @min-sunbird <version>`, the oldest loader the plugin runs on,
+   /// `// @min-suncord <version>`, the oldest loader the plugin runs on,
    /// compared to [`update::VERSION`] as a string.
-   pub min_sunbird: Option<String>,
+   pub min_suncord: Option<String>,
 }
 
 impl Header {
@@ -359,7 +359,7 @@ impl From<&str> for Header {
                header.platform = PluginPlatform::AnyOf(targets);
             },
             "enabled" => header.default_off = value == "false",
-            "min-sunbird" => header.min_sunbird = Some(value.to_owned()),
+            "min-suncord" | "min-sunbird" => header.min_suncord = Some(value.to_owned()),
             _ => {},
          }
       }

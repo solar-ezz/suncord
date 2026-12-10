@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// JSON the host parsed. Payloads, bodies and messages hand out their own `value`, and `parse`
 /// covers HTTP bodies, storage and store rows, so plugins read JSON without a parser of their own.

@@ -30,7 +30,7 @@ pub enum ImportError {
    NotUtf8,
    #[error("{reason}")]
    Invalid { reason: String },
-   #[error("the theme sets no colors Sunbird can apply")]
+   #[error("the theme sets no colors Suncord can apply")]
    NoTokens,
    #[error("saving {file}: {source}")]
    Save {

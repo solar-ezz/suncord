@@ -3,7 +3,7 @@ use std::{
    collections::HashMap,
 };
 
-use sunbird::plugin::{
+use suncord::plugin::{
    gateway::{
       Filter,
       Payload,
@@ -30,12 +30,12 @@ use sunbird::plugin::{
       decorate,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Decoration,
    Event,
 };
 
-#[derive(Clone, Copy, sunbird_sdk::Choice)]
+#[derive(Clone, Copy, suncord_sdk::Choice)]
 enum Service {
    #[choice(value = "google", label = "Google Translate")]
    Google,
@@ -48,7 +48,7 @@ enum Service {
    KagiBest,
 }
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "channels",
@@ -79,39 +79,39 @@ struct Options {
 const GOOGLE_KEY: &str = "AIzaSyDLEeFI5OtFBwYBIoK_jj5m32rZK5CkCXA";
 const MAX_NOTES: usize = 512;
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct SupportedLanguages {
    #[json(rename = "sourceLanguages", default)]
    source_languages: Vec<SourceLanguage>,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct SourceLanguage {
    language: String,
    name:     String,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct GoogleResponse {
    translation:     String,
    #[json(rename = "sourceLanguage")]
    source_language: String,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct KagiResponse {
    translation:       String,
    #[json(rename = "detected_language")]
    detected_language: Option<KagiLanguage>,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct KagiLanguage {
    iso:   String,
    label: String,
 }
 
-#[derive(sunbird_sdk::ToJson)]
+#[derive(suncord_sdk::ToJson)]
 struct KagiBody {
    text:            String,
    #[json(rename = "source_lang")]
@@ -352,7 +352,7 @@ async fn translate_message(id: u64, content: &str, quiet: bool) {
 
 struct Translate;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [gateway, http],
    description: "Translates messages from the message menu, or every message in selected channels, using Kagi or Google",
@@ -406,7 +406,7 @@ impl Plugin for Translate {
       translate_message(id, &content, true).await;
    }
 
-   fn action_visible(_tag: u32, message: &sunbird::plugin::entities::Message) -> bool {
+   fn action_visible(_tag: u32, message: &suncord::plugin::entities::Message) -> bool {
       message
          .content()
          .is_some_and(|content| !content.trim().is_empty())
@@ -415,7 +415,7 @@ impl Plugin for Translate {
    async fn message_action(
       _tag: u32,
       _child: Option<u32>,
-      message: &sunbird::plugin::entities::Message,
+      message: &suncord::plugin::entities::Message,
    ) {
       let Some(id) = message.id() else {
          return;

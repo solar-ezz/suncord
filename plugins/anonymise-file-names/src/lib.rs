@@ -3,8 +3,8 @@ use std::cell::{
    RefCell,
 };
 
-use exports::sunbird::plugin::discord_write_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::discord_write_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -15,19 +15,19 @@ use sunbird::plugin::{
    entities::Body,
    host::now,
 };
-use sunbird_sdk::Api;
+use suncord_sdk::Api;
 
 const ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const MAX_PART_LEN: usize = 64;
 
-#[derive(Clone, Copy, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, suncord_sdk::Tag)]
 enum Hook {
    Upload,
    Message,
    Edit,
 }
 
-#[derive(Clone, Copy, sunbird_sdk::Choice)]
+#[derive(Clone, Copy, suncord_sdk::Choice)]
 enum MethodKind {
    #[choice(value = "random", label = "Random characters")]
    Random,
@@ -37,7 +37,7 @@ enum MethodKind {
    Timestamp,
 }
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "method",
@@ -227,7 +227,7 @@ fn rename_message_attachments(body: &Body) {
 
 struct AnonymiseFileNames;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [discord_write],

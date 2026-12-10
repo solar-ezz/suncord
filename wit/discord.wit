@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// Needs the `discord-read` grant. Requests go out as the user, through the client's own session.
 interface discord {

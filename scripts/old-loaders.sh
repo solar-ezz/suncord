@@ -1,10 +1,10 @@
 #!/bin/sh
-# Unpacks the desktop loaders of older Sunbird releases, each with that
+# Unpacks the desktop loaders of older Suncord releases, each with that
 # release's version.json, into <out>/<release>/.
 #
 #   sh scripts/old-loaders.sh <out> [<release>...]
 #
-# web/discord.json's `loaders` maps a Discord build this Sunbird no longer
+# web/discord.json's `loaders` maps a Discord build this Suncord no longer
 # runs on to the last release that did. Unpacked into web/loaders, they are
 # what web/tools/bundle-plugins.ts lists in version.json's `discord_loaders`,
 # and scripts/assemble-site.sh, which deploy-site.yml runs, unpacks the ones
@@ -20,7 +20,7 @@ set -eu
 
 out=${1:?usage: $0 <out> [<release>...]}
 shift
-repo=${GITHUB_REPOSITORY:-sunbird-tools/sunbird}
+repo=${SUNCORD_HISTORICAL_RELEASES:-sunbird-tools/sunbird}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for release in "$@"; do

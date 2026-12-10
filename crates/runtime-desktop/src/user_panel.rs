@@ -353,7 +353,7 @@ fn spacer(px: f32) -> Option<RawDiv> {
 /// the width, set off from what follows by a line in the theme's border color.
 /// It has no background of its own, so it shows the account area's.
 fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
-   let palette = mana_theme::sunbird_palette();
+   let palette = mana_theme::suncord_palette();
    let line = mana_theme::color_to_hsla(palette.border, None);
    let icon = mana_theme::color_to_hsla(palette.icon, None);
    let accent = mana_theme::color_to_hsla(palette.accent, None);
@@ -528,7 +528,7 @@ fn press(id: u64) {
    let worker = WORKER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<u64>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-user-panel".to_owned())
+         .name("suncord-user-panel".to_owned())
          .spawn(move || {
             while let Ok(id) = rx.recv() {
                if id & phoenix_runtime::wasm::OWNED != 0 {

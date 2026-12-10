@@ -1,6 +1,6 @@
 [package]
 name              = "plugin-pack"
-description       = "Builds a Rust plugin crate into the wasm component Sunbird loads"
+description       = "Builds a Rust plugin crate into the wasm component Suncord loads"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

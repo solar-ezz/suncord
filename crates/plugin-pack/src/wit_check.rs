@@ -37,7 +37,7 @@ pub fn run(released: &Path, current: &Path) -> misstep::Result<()> {
       new: &new,
    };
    let mut broken = Vec::new();
-   // Components import qualified names like `sunbird:plugin/host@0.1.0`.
+   // Components import qualified names like `suncord:plugin/host@0.1.0`.
    let (old_name, new_name) = (&old.packages[old_package].name, &new.packages[new_package].name);
    if old_name != new_name {
       broken.push(format!("package {old_name} is now {new_name}"));

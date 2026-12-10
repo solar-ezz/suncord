@@ -411,7 +411,7 @@ fn resolver() -> &'static mpsc::Sender<u64> {
    RESOLVER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<u64>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-authors".to_owned())
+         .name("suncord-authors".to_owned())
          .spawn(move || {
             while let Ok(message_id) = rx.recv() {
                let Some(revision) = AUTHORS.read().ok().and_then(|map| {

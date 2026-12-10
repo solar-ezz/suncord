@@ -36,7 +36,7 @@ interface Packed {
   manifest: { description: string; warning?: string; unlisted?: boolean; platform?: Phoenix.Manifest['platform'] };
 }
 
-// web/discord.json's `loaders`, a Discord build that this Sunbird no longer runs on mapped to the last release
+// web/discord.json's `loaders`, a Discord build that this Suncord no longer runs on mapped to the last release
 // that did (and the sha256 of its site.tar.gz, for nix/release.nix to fetch), as version.json's `discord_loaders`: the build's release, that release's loader version, and the CRC-32
 // of each desktop loader in it by platform (`linux-x86_64`, `macos-arm64`, `windows-x86_64`). The loaders come from
 // the release's site.tar.gz, which scripts/old-loaders.sh unpacks into web/loaders/<release>/ for the site to serve
@@ -92,7 +92,7 @@ const banner = (manifest: Phoenix.Manifest): string => {
     manifest.enabled === false && '// @enabled false',
     manifest.warning && `// @warning ${manifest.warning}`,
     manifest.unlisted && '// @unlisted',
-    manifest.minSunbird && `// @min-sunbird ${manifest.minSunbird}`,
+    manifest.minSuncord && `// @min-suncord ${manifest.minSuncord}`,
     permissions.length > 0 && `// @permissions ${permissions.join(' ')}`,
   ].filter((line): line is string => typeof line === 'string').join('\n');
 };
@@ -113,7 +113,7 @@ const bannerManifest = (source: string): Packed['manifest'] => {
   };
 };
 
-// The sunbird:manifest custom section crates/plugin-pack writes, in the component or a core module it nests.
+// The suncord:manifest custom section crates/plugin-pack writes, in the component or a core module it nests.
 const wasmManifest = (bytes: Buffer): Packed['manifest'] | undefined => {
   const leb = (at: number): [number, number] => {
     let value = 0;
@@ -132,7 +132,7 @@ const wasmManifest = (bytes: Buffer): Packed['manifest'] | undefined => {
       at = body + size;
       if (id === 0) {
         const [length, name] = leb(body);
-        if (bytes.toString('utf8', name, name + length) === 'sunbird:manifest') {
+        if (['suncord:manifest', 'sunbird:manifest'].includes(bytes.toString('utf8', name, name + length))) {
           return JSON.parse(bytes.toString('utf8', name + length, at));
         }
       } else if (component && (id === 1 || id === 4)) {
@@ -291,7 +291,7 @@ if (existsSync(so)) {
   const loader_crcs = Object.fromEntries(loaders.map((name) => [name, crc32(readFileSync(`${out}${name}`))]));
   // The desktop launchers compare these with their own copy and replace themselves before starting Discord.
   const launcher_crcs = Object.fromEntries(
-    ['sunbird-linux.sh', 'sunbird-macos.sh', 'sunbird-windows-x86_64.exe', 'sunbird-windows-aarch64.exe']
+    ['suncord-linux.sh', 'suncord-macos.sh', 'suncord-windows-x86_64.exe', 'suncord-windows-aarch64.exe']
       .filter((name) => existsSync(`${out}${name}`))
       .map((name) => [name, crc32(readFileSync(`${out}${name}`))]),
   );

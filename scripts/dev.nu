@@ -6,7 +6,7 @@ const SHELL = "http://127.0.0.1:4242"
 
 def root [] { $env.FILE_PWD | path dirname }
 def target [] { $env.CARGO_TARGET_DIR? | default (root | path join target) }
-def home [] { $env.LOCALAPPDATA | path join DiscordPhoenix sunbird }
+def home [] { $env.LOCALAPPDATA | path join DiscordPhoenix suncord }
 
 def esbuild [] {
    let found = [
@@ -22,7 +22,7 @@ def esbuild [] {
 # Desktop's shell is always on and wants the per-start token it writes beside its plugins.
 def headers [] {
    let file = home | path join debug-shell-token
-   if ($file | path exists) { {X-Sunbird-Token: (open --raw $file | str trim)} } else { {} }
+   if ($file | path exists) { {X-Suncord-Token: (open --raw $file | str trim)} } else { {} }
 }
 
 def matching [filter?: string] {
@@ -42,7 +42,7 @@ def launch [profile: string] {
    stop-phoenix
    let out = target | path join $profile
    # The debug shell otherwise waits for DevTools to open, and the commands below need it.
-   with-env {SUNBIRD_DEVTOOLS: "1"} {
+   with-env {SUNCORD_DEVTOOLS: "1"} {
       ^($out | path join phoenix-inject.exe) ($out | path join phoenix.dll)
    }
 }

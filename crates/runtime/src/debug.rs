@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 pub const COMMAND: &str = "debug";
-pub const DESCRIPTION: &str = "Send Sunbird's recent log and this device's details here";
+pub const DESCRIPTION: &str = "Send Suncord's recent log and this device's details here";
 
-const FILE: &str = "sunbird-debug.txt";
-const BOUNDARY: &str = "sunbird-debug-report-boundary";
+const FILE: &str = "suncord-debug.txt";
+const BOUNDARY: &str = "suncord-debug-report-boundary";
 
 /// Posts the report to `channel` and toasts how it went. Blocks on the
 /// network, so it runs off Phoenix's threads.
@@ -40,7 +40,7 @@ fn post(channel: &str) -> Result<(), String> {
       .collect::<Vec<_>>();
 
    let mut summary = format!(
-      "**Sunbird debug report**\nSunbird {}",
+      "**Suncord debug report**\nSuncord {}",
       crate::update::VERSION
    );
    for (key, value) in &about {
@@ -62,7 +62,7 @@ fn post(channel: &str) -> Result<(), String> {
       let _ = write!(summary, "\nFailed to load: {}", failed.join(", "));
    }
 
-   let mut file = format!("Sunbird {}\n", crate::update::VERSION);
+   let mut file = format!("Suncord {}\n", crate::update::VERSION);
    for (key, value) in &about {
       let _ = writeln!(file, "{key}: {value}");
    }

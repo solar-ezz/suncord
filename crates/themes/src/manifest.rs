@@ -19,7 +19,7 @@ use crate::{
    spec::ThemeSpec,
 };
 
-/// JSON representation of a Sunbird theme (`.theme.json`).
+/// JSON representation of a Suncord theme (`.theme.json`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeManifest {
    #[serde(default)]

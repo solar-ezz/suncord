@@ -234,7 +234,7 @@ fn cells() -> Vec<RawDiv> {
          } else {
             let labels: Vec<&str> = entry.menu.iter().map(|row| row.label.as_str()).collect();
             let chosen = entry.menu.iter().position(|row| row.on);
-            let id = format!("sunbird-gif-{}", entry.button.id);
+            let id = format!("suncord-gif-{}", entry.button.id);
             gpui::native_select(&id, &labels, chosen, &raw const SELECT_VTBL, entry.button.id)
          }?;
          let mut cell = raw_div()?;
@@ -285,7 +285,7 @@ unsafe fn select_changed(
       drop(buttons);
       // The plugin runs off Discord's UI thread.
       let _ = std::thread::Builder::new()
-         .name("sunbird-gif-menu".into())
+         .name("suncord-gif-menu".into())
          .spawn(move || phoenix_runtime::wasm::imports::menu_toggled(id, tag, true));
       accessories::invalidate_discord_windows();
    });

@@ -214,7 +214,7 @@ impl Platform for Mobile {
          name:        phoenix_runtime::debug::COMMAND.to_owned(),
          description: phoenix_runtime::debug::DESCRIPTION.to_owned(),
          icon:        None,
-         plugin:      "Sunbird".to_owned(),
+         plugin:      "Suncord".to_owned(),
       });
       bridge::install(Box::new(socket::Socket));
    }
@@ -405,7 +405,7 @@ impl Platform for Mobile {
                },
             );
             banners::show_banner(
-               "Sunbird update available".to_owned(),
+               "Suncord update available".to_owned(),
                Some(body),
                Some("res://ic_mana_puzzle_piece_retry".to_owned()),
                Some(ACCENT),
@@ -428,7 +428,7 @@ impl Platform for Mobile {
 
    #[cfg(target_os = "android")]
    fn loader_updates(&self) -> LoaderUpdates {
-      if loader::sunbird_signed() {
+      if loader::suncord_signed() {
          LoaderUpdates::InApp
       } else {
          LoaderUpdates::ByHand
@@ -442,7 +442,7 @@ impl Platform for Mobile {
 
    #[cfg(target_os = "ios")]
    fn loader_update_hint(&self) -> &'static str {
-      "patch a new IPA on sunbird.tools and install it over this one"
+      "patch a new IPA from the Suncord project and install it over this one"
    }
 
    #[cfg(target_os = "android")]
@@ -486,7 +486,7 @@ impl Platform for Mobile {
             ),
             (
                "Signed",
-               if loader::sunbird_signed() { "Sunbird" } else { "another key" }.to_owned(),
+               if loader::suncord_signed() { "Suncord" } else { "another key" }.to_owned(),
             ),
          ]
       }

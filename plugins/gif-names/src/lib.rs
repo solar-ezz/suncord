@@ -3,12 +3,12 @@ use std::cell::{
    RefCell,
 };
 
-use exports::sunbird::plugin::{
+use exports::suncord::plugin::{
    commands_handler::Outcome,
    messages_handler::Verdict,
    ui_handler::Event,
 };
-use sunbird::plugin::{
+use suncord::plugin::{
    commands::{
       Argument,
       Command,
@@ -69,7 +69,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(Clone, sunbird_sdk::ToJson)]
+#[derive(Clone, suncord_sdk::ToJson)]
 struct Gif {
    name:    String,
    /// What a message sends, like a Tenor page or a GIF attachment's link.
@@ -86,7 +86,7 @@ struct Gif {
 const STORED: &str = "gifs";
 const LONGEST_NAME: usize = 32;
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Naming,
    GifCommand,
@@ -753,7 +753,7 @@ struct GifNames;
 
 // Replacing a name may introduce a Tenor or other off-Discord URL into outgoing
 // text.
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [messages, http],
    description: "Names your GIFs so :name: in a message sends them, with a library of every name",
    version: "1.0.1",
@@ -806,8 +806,8 @@ impl Plugin for GifNames {
       let command = |tag: Hook, name: &str, description: &str, parameters: &[Parameter]| {
          declare(tag.into(), name, description, None, parameters)
             .inspect_err(|err| {
-               sunbird::plugin::log::write(
-                  sunbird::plugin::log::Level::Warn,
+               suncord::plugin::log::write(
+                  suncord::plugin::log::Level::Warn,
                   &format!("/{name} is unavailable ({err:?})"),
                );
             })
@@ -827,8 +827,8 @@ impl Plugin for GifNames {
       if let Some(gif) = &gif
          && let Err(err) = gif.suggest("name")
       {
-         sunbird::plugin::log::write(
-            sunbird::plugin::log::Level::Warn,
+         suncord::plugin::log::write(
+            suncord::plugin::log::Level::Warn,
             &format!("/namedgif suggests no names ({err})"),
          );
       }

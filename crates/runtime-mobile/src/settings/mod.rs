@@ -1,4 +1,4 @@
-//! A "Sunbird" row in Discord's Settings that opens phoenix's own
+//! A "Suncord" row in Discord's Settings that opens phoenix's own
 //! pages.
 //!
 //! Phoenix builds its UI as a stream of UI-op batches from Rust to Java. This
@@ -75,7 +75,7 @@ const FIRST_ID: i32 = 0x5000_0000;
 /// from 0, so phoenix takes them downward from the top.
 const SLOT_END: i32 = 1 << 16;
 /// The Settings row and the page it opens.
-const TITLE: &str = "Sunbird";
+const TITLE: &str = "Suncord";
 const ICON_PLUGIN: &str = "res://ic_mana_puzzle_piece_plus";
 pub const ICON_CHECK: &str = "res://ic_mana_checkmark_large";
 const ICON_RELOAD: &str = "res://ic_mana_puzzle_piece_retry";
@@ -104,7 +104,7 @@ enum Press {
    Setting(usize, usize),
    /// Option `option` of a plugin's select setting.
    Choose(usize, usize, usize),
-   /// Asks the site for Sunbird and plugin updates, and on Android for a
+   /// Asks the site for Suncord and plugin updates, and on Android for a
    /// newer Discord.
    CheckUpdates,
    /// Apply the pending update in-app (OTA plugins / APK self-updater).
@@ -167,7 +167,7 @@ enum Slot {
    Log,
 }
 
-/// The "Sunbird" row in the Settings list.
+/// The "Suncord" row in the Settings list.
 struct Entry {
    root: i32,
    ids:  Vec<i32>,
@@ -330,7 +330,7 @@ pub fn start() {
    });
    #[cfg(target_os = "android")]
    thread::spawn(|| {
-      // Sunbird's banner first, since a banner replaces the one showing.
+      // Suncord's banner first, since a banner replaces the one showing.
       phoenix_runtime::update::check_and_notify();
       crate::discord_update::check();
    });

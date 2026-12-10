@@ -6,7 +6,7 @@ use std::{
    },
 };
 
-use sunbird::plugin::{
+use suncord::plugin::{
    gateway::{
       Filter,
       Payload,
@@ -22,12 +22,12 @@ use sunbird::plugin::{
       decorate,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Decoration,
    Event,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "threshold",
@@ -45,7 +45,7 @@ struct Options {
    show_bots: bool,
 }
 
-#[derive(Clone, Copy, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, suncord_sdk::Tag)]
 enum Hook {
    Created,
    /// A clock colored by the delay.
@@ -114,7 +114,7 @@ fn color(delay: u64) -> u32 {
 
 struct MessageLatency;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [gateway],
    description: "Marks messages that took long to send with a clock in their header",

@@ -1457,7 +1457,7 @@ fn redirect_to_synthetic(req: &mut HostRequest<'_>, status: u16, body: Vec<u8>) 
 
 /// A loopback listener that answers every request the way Discord's API answers
 /// an unknown path, or once with a response an `onRequest` hook registered, so
-/// a request Sunbird answers itself still gets a response from Discord's
+/// a request Suncord answers itself still gets a response from Discord's
 /// transport without leaving the machine. Requests carry the session's
 /// `authorization` header, so they are read only to find their end and never
 /// kept.
@@ -1512,7 +1512,7 @@ mod missing {
             .ok()?;
          let port = listener.local_addr().ok()?.port();
          thread::Builder::new()
-            .name("sunbird-404".to_owned())
+            .name("suncord-404".to_owned())
             .spawn(move || {
                for stream in listener.incoming().flatten() {
                   thread::spawn(move || answer(stream));
@@ -1852,12 +1852,12 @@ mod tests {
 
    #[test]
    fn owned_bytes_clone_and_drop_roundtrip() {
-      let raw = make_owned_bytes(b"hello sunbird".to_vec());
+      let raw = make_owned_bytes(b"hello suncord".to_vec());
       assert_eq!(raw.len, 13);
       // SAFETY: testing our own vtable clone + double drop.
       unsafe {
          let cloned = ((*raw.vtable).clone)(&raw.data, raw.ptr, raw.len);
-         assert_eq!(read_bytes(&cloned), b"hello sunbird");
+         assert_eq!(read_bytes(&cloned), b"hello suncord");
          ((*raw.vtable).drop)(raw.data.load(Ordering::Relaxed), raw.ptr, raw.len);
          ((*cloned.vtable).drop)(cloned.data.load(Ordering::Relaxed), cloned.ptr, cloned.len);
       }

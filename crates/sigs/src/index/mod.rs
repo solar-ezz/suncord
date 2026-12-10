@@ -72,7 +72,7 @@ pub struct StrSlot {
 pub const PARTS_VERSION: u32 = 1;
 
 /// An [`Index`]'s tables as plain arrays, which cross between two copies of
-/// this crate built apart (Sunbird's and a native plugin library's) in one
+/// this crate built apart (Suncord's and a native plugin library's) in one
 /// process. Addresses are absolute.
 #[derive(Clone, Copy)]
 #[repr(C)]

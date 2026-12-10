@@ -237,7 +237,7 @@ impl Patches {
    }
 
    /// Label `text`'s `worklet` and `color` as Phoenix last sent them: the
-   /// mirror never sees the ones Sunbird sends over them.
+   /// mirror never sees the ones Suncord sends over them.
    fn restore_label(&self, text: i32) -> Option<Op> {
       let props = self.mirror.props(text)?;
       let worklet =

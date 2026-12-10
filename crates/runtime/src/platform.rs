@@ -821,7 +821,7 @@ pub trait Platform: Sync {
    /// How the user gets a newer loader when [`Self::loader_updates`] is
    /// [`LoaderUpdates::ByHand`].
    fn loader_update_hint(&self) -> &'static str {
-      "restart Sunbird to update"
+      "restart Suncord to update"
    }
 
    /// Installs the site's loader `version`, with `update`'s plugins, and

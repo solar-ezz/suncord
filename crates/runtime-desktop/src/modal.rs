@@ -147,15 +147,15 @@ const SYNTAX_LIGHT: SyntaxColors = SyntaxColors {
 };
 
 fn col_muted() -> u32 {
-   crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().text_muted)
+   crate::mana_theme::color_to_argb(crate::mana_theme::suncord_palette().text_muted)
 }
 
 fn col_error() -> u32 {
-   crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().danger)
+   crate::mana_theme::color_to_argb(crate::mana_theme::suncord_palette().danger)
 }
 
 fn col_ok() -> u32 {
-   crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().positive)
+   crate::mana_theme::color_to_argb(crate::mana_theme::suncord_palette().positive)
 }
 
 // ---------------------------------------------------------------------------
@@ -991,7 +991,7 @@ fn wrap_scale_fade(
    raw.put(at.element_id + at.element_id_key, instance_id);
    raw.put(
       at.element_id + at.element_id_str,
-      SharedString::from_static("sunbird-modal-scale"),
+      SharedString::from_static("suncord-modal-scale"),
    );
    raw.put(at.progress, progress);
    raw.put(at.scale_from, MODAL_SCALE_FROM);
@@ -1075,7 +1075,7 @@ static PAGE_SLIDERS: LazyLock<Mutex<PageSliders>> = LazyLock::new(|| {
 
 /// Hands page `page`'s slider states to the sliders drawn next.
 pub fn recycle_sliders(page: u64) {
-   let prefix = format!("sunbird-tree-{page}-");
+   let prefix = format!("suncord-tree-{page}-");
    let mut sliders = PAGE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
    let PageSliders { live, free } = &mut *sliders;
    live.retain(|id, slider| {
@@ -1097,7 +1097,7 @@ fn page_work(job: impl FnOnce() + Send + 'static) {
    let worker = WORKER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<PageJob>();
       std::thread::Builder::new()
-         .name("sunbird-page-work".to_owned())
+         .name("suncord-page-work".to_owned())
          .spawn(move || {
             while let Ok(job) = rx.recv() {
                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
@@ -1190,7 +1190,7 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
 }
 
 /// Which kept field entity a field draws: the modals' one-line and multiline
-/// fields, or the Sunbird page's search box.
+/// fields, or the Suncord page's search box.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FieldSlot {
    Url,
@@ -1204,7 +1204,7 @@ pub struct PageField {
    pub text:    String,
 }
 
-/// The Sunbird page's search box, which keeps its text while the page is
+/// The Suncord page's search box, which keeps its text while the page is
 /// closed.
 pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> {
    const PLACEHOLDER: &str = "Search for a plugin...";
@@ -2864,7 +2864,7 @@ fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
       let app = unsafe { *(cx.cast::<*mut c_void>()) };
       if let Some(scrim) = build_overlay(window, app) {
          push_overlay(sret, scrim);
-         register_dismiss("sunbird-modal", window, app);
+         register_dismiss("suncord-modal", window, app);
          MODAL_RENDERED.store(true, Ordering::Release);
       }
    });
@@ -2912,7 +2912,7 @@ unsafe extern "C" fn settings_layer_detour(
             None
          };
          if scrim.is_some() {
-            register_dismiss("sunbird-modal-over-settings", window, app);
+            register_dismiss("suncord-modal-over-settings", window, app);
          }
          // Settings draws over the workspace's overlays, so banners go on it too.
          // SAFETY: Discord's live window and app during the Settings render.
@@ -3115,7 +3115,7 @@ fn coalesce<'a>(tokens: impl Iterator<Item = (u32, &'a str)>) -> Vec<(u32, Strin
 /// The plain text color and the syntax palette for code, light or dark with
 /// Discord's theme.
 fn code_colors() -> (u32, &'static SyntaxColors) {
-   let pal = crate::mana_theme::sunbird_palette();
+   let pal = crate::mana_theme::suncord_palette();
    let syntax = if pal.bg_code.relative_luminance() > 0.35 {
       &SYNTAX_LIGHT
    } else {
@@ -3136,7 +3136,7 @@ const fn js_color(kind: Kind, syntax: &SyntaxColors, plain: u32) -> u32 {
 
 /// The rounded, scrolling box code sections draw in.
 fn code_frame(msym: &ModalSymbols, box_id: &str, monospace: bool) -> Option<RawDiv> {
-   let pal = crate::mana_theme::sunbird_palette();
+   let pal = crate::mana_theme::suncord_palette();
    let mut box_div = gpui::v_stack(1.0)?;
    box_div = div_with_id(msym, box_div, box_id);
    gpui::style_div(&mut box_div, |s| {
@@ -3365,7 +3365,7 @@ fn build_page_body(
             for (btn_idx, b) in buttons.iter().enumerate() {
                row = push_modal_button(
                   row,
-                  &format!("sunbird-modal-btn-{sec_idx}-{btn_idx}"),
+                  &format!("suncord-modal-btn-{sec_idx}-{btn_idx}"),
                   &b.label,
                   if b.danger {
                      BtnVariant::Critical
@@ -3397,7 +3397,7 @@ fn build_page_body(
             danger,
          } => {
             let mut block = gpui::v_stack(6.0)?;
-            let pal = crate::mana_theme::sunbird_palette();
+            let pal = crate::mana_theme::suncord_palette();
             gpui::style_div(&mut block, |s| {
                s.length(s.at.size[0], W_FULL);
                s.lengths(&s.at.padding, gpui_px(12.0));
@@ -3437,7 +3437,7 @@ fn build_page_body(
             highlight,
          } => {
             let mut block = titled_block(6.0, None, title.as_deref())?;
-            let id = format!("sunbird-code-{sec_idx}");
+            let id = format!("suncord-code-{sec_idx}");
             if let Some(code_box) = build_code_box(msym, &id, text, *monospace, *highlight) {
                block = push_code_box(block, code_box, &id, page, sec_idx as u64);
             }
@@ -3522,7 +3522,7 @@ fn build_page_body(
    Some(body)
 }
 
-/// Discord's own single select where this build has one, else Sunbird's
+/// Discord's own single select where this build has one, else Suncord's
 /// dropdown showing `chosen`, with its menu of `options` (label, whether
 /// chosen, what picking it does) under it while `open`, checkmarks on chosen
 /// options when `checks`, and `toggle` opening and closing it.
@@ -3578,7 +3578,7 @@ impl Select<'_> {
    }
 }
 
-/// The wasm page selects whose Sunbird dropdown is open, by page and node
+/// The wasm page selects whose Suncord dropdown is open, by page and node
 /// key. Discord's own select keeps its menu open itself.
 static OPEN_SELECTS: Mutex<BTreeSet<(u64, u32)>> = Mutex::new(BTreeSet::new());
 
@@ -3593,7 +3593,7 @@ struct Tree<'a> {
 
 impl Tree<'_> {
    fn id(&self, node: &PageNode) -> String {
-      format!("sunbird-tree-{}-{}", self.page, node.key)
+      format!("suncord-tree-{}-{}", self.page, node.key)
    }
 
    fn children(&self, mut div: RawDiv, node: &PageNode) -> RawDiv {
@@ -3690,7 +3690,7 @@ impl Tree<'_> {
          },
          PageKind::Divider => {
             let mut line = gpui::raw_div()?;
-            let pal = crate::mana_theme::sunbird_palette();
+            let pal = crate::mana_theme::suncord_palette();
             gpui::style_div(&mut line, |s| {
                s.length(s.at.size[0], W_FULL);
                s.length(s.at.size[1], gpui_px(1.0));
@@ -3720,7 +3720,7 @@ impl Tree<'_> {
                .position(|entry| selected.as_deref() == Some(entry.value.as_str()));
             let action = register_modal_action(ModalAction::Select(self.picks(node, entries)));
             let mut group = gpui::hosted::radio(
-               "sunbird-radio",
+               "suncord-radio",
                self.element_key(node),
                &labels,
                picked,
@@ -4276,7 +4276,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          let mut footer = Vec::new();
          if dialog {
             footer.extend(footer_button(
-               "sunbird-modal-close",
+               "suncord-modal-close",
                "Cancel",
                BtnVariant::Secondary,
                ModalAction::Close,
@@ -4291,7 +4291,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                BtnVariant::Secondary
             };
             footer.extend(footer_button(
-               &format!("sunbird-page-footer-{index}"),
+               &format!("suncord-page-footer-{index}"),
                &button.label,
                variant,
                ModalAction::PageButton(Arc::clone(&button.on_press)),
@@ -4299,7 +4299,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          }
          if close {
             footer.extend(footer_button(
-               "sunbird-modal-close",
+               "suncord-modal-close",
                "Close",
                BtnVariant::Secondary,
                ModalAction::Close,
@@ -4338,7 +4338,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                         BtnVariant::Secondary
                      };
                      footer.extend(footer_button(
-                        &format!("sunbird-choice-{index}"),
+                        &format!("suncord-choice-{index}"),
                         &button.label,
                         variant,
                         ModalAction::PageButton(button.on_press),
@@ -4367,7 +4367,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             if let Some(excerpt) = &ed.excerpt
                && let Some(lines) = numbered_code_box(
                   msym,
-                  "sunbird-edit-excerpt",
+                  "suncord-edit-excerpt",
                   excerpt.first,
                   &CodeLines::of(&excerpt.text),
                   excerpt.caret,
@@ -4376,7 +4376,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                append(b, lines);
             }
             if let Some(code) = &ed.preview {
-               if let Some(view) = numbered_code_box(msym, "sunbird-edit-preview", 1, code, None) {
+               if let Some(view) = numbered_code_box(msym, "suncord-edit-preview", 1, code, None) {
                   append(b, view);
                }
             } else if let Some(tf) = FIELD_SYM.get()
@@ -4417,25 +4417,25 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          };
          let footer = [
             footer_button(
-               "sunbird-edit-cancel",
+               "suncord-edit-cancel",
                "Cancel",
                BtnVariant::Secondary,
                ModalAction::Close,
             ),
             footer_button(
-               "sunbird-edit-copy",
+               "suncord-edit-copy",
                "Copy Source",
                BtnVariant::Secondary,
                ModalAction::CopyCode,
             ),
             footer_button(
-               "sunbird-edit-preview",
+               "suncord-edit-preview",
                preview,
                BtnVariant::Secondary,
                ModalAction::TogglePreview,
             ),
             footer_button(
-               "sunbird-edit-save",
+               "suncord-edit-save",
                "Save & Reload",
                BtnVariant::Primary,
                ModalAction::SaveCode(ed.plugin.clone()),
@@ -4489,7 +4489,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             }
          }
          let mut footer = Vec::from_iter(footer_button(
-            "sunbird-url-cancel",
+            "suncord-url-cancel",
             "Cancel",
             BtnVariant::Secondary,
             ModalAction::Close,
@@ -4501,7 +4501,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                FieldTarget::Prompt(_) => "Send",
             };
             footer.extend(footer_button(
-               "sunbird-url-install",
+               "suncord-url-install",
                submit,
                BtnVariant::Primary,
                ModalAction::SubmitInstallUrl,
@@ -4514,7 +4514,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                (
                   "Install Plugin from URL".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                     "Paste an https:// URL pointing to a Suncord .js or .wasm plugin.".to_owned(),
                   ),
                )
             },

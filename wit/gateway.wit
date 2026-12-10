@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// Needs the `gateway` grant.
 interface gateway {

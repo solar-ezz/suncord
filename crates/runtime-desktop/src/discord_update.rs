@@ -4,7 +4,7 @@
 //! unpacked beside Discord, and the launcher puts it in place on the next
 //! start: on Windows into Discord's folder (`crates/inject/src/discord.rs`), on
 //! Linux in place of the folder `scripts/install-discord.sh` made
-//! (`scripts/sunbird-linux.sh`), the only Linux install that can be updated in
+//! (`scripts/suncord-linux.sh`), the only Linux install that can be updated in
 //! place. The launchers keep their loader while Discord is older than the pin,
 //! so with updates on a start downloads the pin by itself
 //! ([`offer_on_start`]), an in-app loader update stages it first
@@ -203,9 +203,9 @@ pub enum State {
 /// Tells the launchers that this loader downloads the pin by itself
 /// ([`offer_on_start`]), so they may keep it while Discord is older than the
 /// pin. An older loader asks only once, so a launcher holding it after that
-/// answer would never update Sunbird again.
+/// answer would never update Suncord again.
 #[used]
-static FETCHES_DISCORD: &str = "sunbird-fetches-discord;";
+static FETCHES_DISCORD: &str = "suncord-fetches-discord;";
 
 static STATE: Mutex<State> = Mutex::new(State::Unchecked);
 static MANIFESTS: Mutex<ManifestState> = Mutex::new(ManifestState::Unchecked);
@@ -404,7 +404,7 @@ fn pinned() -> Result<State, String> {
    Ok(State::Available(Distro::pinned(pinned_distro, None)))
 }
 
-/// Whether Sunbird can download Discord here: on Linux only into a folder
+/// Whether Suncord can download Discord here: on Linux only into a folder
 /// `scripts/install-discord.sh` made.
 #[must_use]
 pub fn can_download() -> bool {
@@ -625,7 +625,7 @@ fn fetch_pinned_entry() -> Result<Option<ManifestEntry>, String> {
       return Ok(None);
    };
    Ok(Some(ManifestEntry {
-      label:   format!("Pinned {} (Sunbird supported)", distro.version),
+      label:   format!("Pinned {} (Suncord supported)", distro.version),
       channel: "pinned".to_owned(),
       version: distro.version,
       url:     distro.url,
@@ -836,7 +836,7 @@ fn staging() -> Result<PathBuf, String> {
    }
    std::env::var_os("LOCALAPPDATA")
       .filter(|dir| !dir.is_empty())
-      .map(|dir| PathBuf::from(dir).join("Sunbird").join("discord"))
+      .map(|dir| PathBuf::from(dir).join("Suncord").join("discord"))
       .ok_or_else(|| "LOCALAPPDATA is unset".to_owned())
 }
 
@@ -845,7 +845,7 @@ fn staging() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
    let root = managed_root()
-      .ok_or("Sunbird can only update a Discord installed with install-discord.sh")?;
+      .ok_or("Suncord can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
@@ -1025,7 +1025,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "Checking for the Discord build Sunbird supports...".to_owned(),
+            "Checking for the Discord build Suncord supports...".to_owned(),
             None,
          )
       },
@@ -1035,8 +1035,8 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::Unmanaged => {
          (
             format!(
-               "{summary} Sunbird updates Discord when it was installed with `curl -fsSL \
-                https://assets.sunbird.tools/plugins/install-discord.sh | sh`. An AppImage \
+               "{summary} Suncord updates Discord when it was installed with `curl -fsSL \
+                https://solar-ezz.github.io/suncord/plugins/install-discord.sh | sh`. An AppImage \
                 can't be updated in place."
             )
             .trim_start()
@@ -1048,7 +1048,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::ChannelInstall => {
          (
             format!(
-               "{summary} Discord's own updater picks this install's builds, so Sunbird can't \
+               "{summary} Discord's own updater picks this install's builds, so Suncord can't \
                 keep it on one it has tested."
             )
                .trim_start()

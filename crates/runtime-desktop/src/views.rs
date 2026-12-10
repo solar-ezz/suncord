@@ -203,7 +203,7 @@ fn hook(entry: usize) -> Result<(), String> {
       .position(|(hooked, _)| hooked.load(Ordering::Acquire) == 0)
       .ok_or("every view hook is taken")?;
    let image = &phoenix_runtime::state()
-      .ok_or("Sunbird has not started")?
+      .ok_or("Suncord has not started")?
       .image;
    // SAFETY: `entry` is a render entry `sigs` decoded, with `RenderFn`'s
    // signature, and the detour forwards every argument to the original.

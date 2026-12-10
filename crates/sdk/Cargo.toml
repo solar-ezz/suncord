@@ -1,12 +1,12 @@
 [package]
-name              = "sunbird-sdk"
-description       = "Everything a Sunbird wasm plugin depends on"
+name              = "suncord-sdk"
+description       = "Everything a Suncord wasm plugin depends on"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 
 [dependencies]
-sunbird-sdk-macros = { path = "../sdk-macros" }
+suncord-sdk-macros = { path = "../sdk-macros" }
 talc               = "5"
 wit-bindgen        = "0.63"
 

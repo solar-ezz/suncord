@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::rewrite_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::rewrite_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -26,12 +26,12 @@ use sunbird::plugin::{
    },
    storage,
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Event,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "applyToIgnored",
@@ -43,7 +43,7 @@ struct Options {
    apply_to_ignored: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    MessageCreate,
    MessageUpdate,
@@ -67,7 +67,7 @@ thread_local! {
    static INTERCEPTORS: RefCell<Vec<Interceptor>> = const { RefCell::new(Vec::new()) };
 }
 
-#[derive(sunbird_sdk::ToJson)]
+#[derive(suncord_sdk::ToJson)]
 struct Cache {
    blocked: Vec<String>,
    ignored: Vec<String>,
@@ -171,7 +171,7 @@ impl State {
 }
 
 fn snowflake_str(value: &Value) -> Option<String> {
-   if value.kind() == sunbird::plugin::json::Kind::Text {
+   if value.kind() == suncord::plugin::json::Kind::Text {
       return value.text();
    }
    value.unsigned().map(|id| id.to_string())
@@ -239,14 +239,14 @@ fn query_value(query: &[(String, String)], key: &str) -> Option<String> {
 }
 
 async fn load_relationships() -> Result<(), String> {
-   let response = sunbird::plugin::discord::get("/users/@me/relationships".to_owned()).await?;
+   let response = suncord::plugin::discord::get("/users/@me/relationships".to_owned()).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!("relationships HTTP {}", response.status));
    }
    let Some(data) = Value::parse(&response.body) else {
       return Err("relationships JSON".to_owned());
    };
-   if data.kind() != sunbird::plugin::json::Kind::Array {
+   if data.kind() != suncord::plugin::json::Kind::Array {
       return Err("relationships is not a JSON array".to_owned());
    }
    STATE.with_borrow_mut(|state| state.replace_from_list(&data.items()));
@@ -272,14 +272,14 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Value]) -> Optio
       };
       let anchor = anchor?;
       let response =
-         sunbird::plugin::discord::get(format!("{channel_path}?limit=100&{direction}={anchor}"))
+         suncord::plugin::discord::get(format!("{channel_path}?limit=100&{direction}={anchor}"))
             .await
             .ok()?;
       if !(200..300).contains(&response.status) {
          return None;
       }
       let more = Value::parse(&response.body)?;
-      if more.kind() != sunbird::plugin::json::Kind::Array {
+      if more.kind() != suncord::plugin::json::Kind::Array {
          return None;
       }
       let more: Vec<String> = more.items().iter().map(|item| item.to_text()).collect();
@@ -310,7 +310,7 @@ async fn full_page(channel_path: &str, direction: &str, page: &[Value]) -> Optio
 
 struct NoBlockedMessages;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
       grants: [rewrite, discord_write],
    description: "Hides messages from blocked (and optionally ignored) users completely",
    version: "1.1.2",
@@ -394,7 +394,7 @@ impl Plugin for NoBlockedMessages {
       tag: Hook,
       request: Request,
       status: u16,
-      body: &sunbird::plugin::entities::Body,
+      body: &suncord::plugin::entities::Body,
    ) -> Option<Response> {
       if tag == Hook::RelationshipsGet {
          if !(200..300).contains(&status) {
@@ -402,7 +402,7 @@ impl Plugin for NoBlockedMessages {
          }
          let text = body.text()?;
          let data = Value::parse(&text)?;
-         if data.kind() == sunbird::plugin::json::Kind::Array {
+         if data.kind() == suncord::plugin::json::Kind::Array {
             STATE.with_borrow_mut(|state| state.replace_from_list(&data.items()));
          }
          return None;
@@ -428,7 +428,7 @@ impl Plugin for NoBlockedMessages {
       }
       let text = body.text()?;
       let list = Value::parse(&text)?;
-      if list.kind() != sunbird::plugin::json::Kind::Array {
+      if list.kind() != suncord::plugin::json::Kind::Array {
          return None;
       }
       let list = list.items();

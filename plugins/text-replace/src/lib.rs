@@ -3,8 +3,8 @@ use std::{
    str::FromStr,
 };
 
-use exports::sunbird::plugin::messages_handler::Verdict;
-use sunbird::plugin::{
+use exports::suncord::plugin::messages_handler::Verdict;
+use suncord::plugin::{
    messages::{
       SendHook,
       hook_send,
@@ -17,7 +17,7 @@ use sunbird::plugin::{
    ui::toast,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "rules",
@@ -119,7 +119,7 @@ thread_local! {
 
 struct TextReplace;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [messages],
    description: "Rewrites your outgoing messages by find and replace rules",

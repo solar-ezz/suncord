@@ -1,47 +1,47 @@
 #!/bin/sh
-# Installs Sunbird for Desktop Phoenix on Linux: a launcher that preloads the
+# Installs Suncord for Desktop Phoenix on Linux: a launcher that preloads the
 # loader into Discord, and a desktop entry for it. Discord's own files stay
-# untouched apart from its desktop entry, so its updates never undo Sunbird.
+# untouched apart from its desktop entry, so its updates never undo Suncord.
 #
-#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh
-#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- /path/to/Discord.AppImage
-#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --no-runtime
-#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --uninstall
-#   curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --channel prerelease
+#   curl -fsSL https://solar-ezz.github.io/suncord/plugins/suncord-linux.sh | sh
+#   curl -fsSL https://solar-ezz.github.io/suncord/plugins/suncord-linux.sh | sh -s -- /path/to/Discord.AppImage
+#   curl -fsSL https://solar-ezz.github.io/suncord/plugins/suncord-linux.sh | sh -s -- --no-runtime
+#   curl -fsSL https://solar-ezz.github.io/suncord/plugins/suncord-linux.sh | sh -s -- --uninstall
+#   curl -fsSL https://solar-ezz.github.io/suncord/plugins/suncord-linux.sh | sh -s -- --channel prerelease
 #
 # The launcher runs a newer copy of this with --launcher-only, which rewrites
 # the launcher and the desktop entries and keeps the loader it has.
 #
-# --channel stable|prerelease (or SUNBIRD_CHANNEL) picks where Sunbird updates
-# from and saves it in launcher.conf, where Sunbird's settings switch it too.
-# The launcher takes SUNBIRD_CHANNEL as well, so a prerelease that won't start
-# goes back with `SUNBIRD_CHANNEL=stable ~/.local/share/sunbird/sunbird`.
+# --channel stable|prerelease (or SUNCORD_CHANNEL) picks where Suncord updates
+# from and saves it in launcher.conf, where Suncord's settings switch it too.
+# The launcher takes SUNCORD_CHANNEL as well, so a prerelease that won't start
+# goes back with `SUNCORD_CHANNEL=stable ~/.local/share/suncord/suncord`.
 #
-# SUNBIRD_SITE points it at a local server for testing.
+# SUNCORD_SITE points it at a local server for testing.
 set -eu
 
-site=${SUNBIRD_SITE:-https://assets.sunbird.tools}
+site=${SUNCORD_SITE:-https://solar-ezz.github.io/suncord}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-home=$data/sunbird
-terminal_entry=$HOME/.local/bin/sunbird
+home=$data/suncord
+terminal_entry=$HOME/.local/bin/suncord
 # Discord rewrites this entry on every start while it has X-Discord-AppImage.
 entry=$data/applications/com.discord.libdiscord.desktop
-old_entry=$data/applications/sunbird.desktop
-gate_entry=$data/applications/sunbird-gate-only.desktop
+old_entry=$data/applications/suncord.desktop
+gate_entry=$data/applications/suncord-gate-only.desktop
 
 if [ "${1:-}" = --uninstall ]; then
-   if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
+   if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/suncord" ]; then
       rm -f "$terminal_entry"
    fi
-   # The login entry Sunbird's settings add (`crates/ui-desktop/src/linux.rs`).
-   rm -rf "$home" "$entry" "$old_entry" "$gate_entry" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sunbird.desktop"
-   echo "Sunbird is uninstalled. Discord itself was not changed."
+   # The login entry Suncord's settings add (`crates/ui-desktop/src/linux.rs`).
+   rm -rf "$home" "$entry" "$old_entry" "$gate_entry" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/suncord.desktop"
+   echo "Suncord is uninstalled. Discord itself was not changed."
    exit 0
 fi
 
 no_runtime=''
 launcher_only=''
-channel=${SUNBIRD_CHANNEL:-}
+channel=${SUNCORD_CHANNEL:-}
 while :; do
    case ${1:-} in
       --no-runtime | --gate-only) no_runtime=1 ;;
@@ -58,7 +58,7 @@ done
 case $channel in
    '' | stable | prerelease) ;;
    *)
-      echo "There is no Sunbird channel named '$channel'. Use stable or prerelease." >&2
+      echo "There is no Suncord channel named '$channel'. Use stable or prerelease." >&2
       exit 1
       ;;
 esac
@@ -73,7 +73,7 @@ case $site in
    https://*) proto='=https' ;;
    http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) proto='=http' ;;
    *)
-      echo "SUNBIRD_SITE must be https:// or a localhost server, not $site" >&2
+      echo "SUNCORD_SITE must be https:// or a localhost server, not $site" >&2
       exit 1
       ;;
 esac
@@ -82,12 +82,12 @@ esac
 # need escaping for the rest.
 case $home in
    *[[:space:]:\"\$\`\\\']*)
-      echo "Sunbird can't be installed under $home: set XDG_DATA_HOME to a path without spaces, colons or quotes." >&2
+      echo "Suncord can't be installed under $home: set XDG_DATA_HOME to a path without spaces, colons or quotes." >&2
       exit 1
       ;;
 esac
 
-script="curl -fsSL $site/plugins/sunbird-linux.sh | sh -s --"
+script="curl -fsSL $site/plugins/suncord-linux.sh | sh -s --"
 discord=${1:-}
 if [ -n "$discord" ] && [ ! -f "$discord" ]; then
    echo "No file at $discord. Pass the path of Discord Phoenix's AppImage:" >&2
@@ -190,7 +190,7 @@ case ${machine:-$(uname -m)} in
    3e00 | x86_64 | amd64) platform=linux-x86_64 ;;
    b700 | aarch64 | arm64) platform=linux-aarch64 ;;
    *)
-      echo "Sunbird has Linux loaders for x86-64 and arm64 only, and $discord is neither." >&2
+      echo "Suncord has Linux loaders for x86-64 and arm64 only, and $discord is neither." >&2
       exit 1
       ;;
 esac
@@ -221,7 +221,7 @@ mkdir -p "$home" "$data/applications"
 # and keeps the one it has when offline. Each run downloads to its own file, so
 # two starts at once never load a half-written one. It is written beside and
 # renamed into place, since a running launcher may be what rewrites it.
-cat >"$home/sunbird.new" <<EOF
+cat >"$home/suncord.new" <<EOF
 #!/bin/sh
 home=$(q "$home")
 site=$(q "$site")
@@ -270,27 +270,27 @@ older() {
       exit 1
    }'
 }
-# Sunbird's settings write this into the runtime's home; a loader that is
+# Suncord's settings write this into the runtime's home; a loader that is
 # already here is kept when they turn updates off. --update always checks.
-conf="\${LIBDISCORD_DATA_DIR:-\${XDG_DATA_HOME:-\$HOME/.local/share}/discord-phoenix}/sunbird/launcher.conf"
-# The update channel is launcher.conf's, or SUNBIRD_CHANNEL's (the installer's
-# --channel), which is saved there for Sunbird's settings and later starts. It
+conf="\${LIBDISCORD_DATA_DIR:-\${XDG_DATA_HOME:-\$HOME/.local/share}/discord-phoenix}/suncord/launcher.conf"
+# The update channel is launcher.conf's, or SUNCORD_CHANNEL's (the installer's
+# --channel), which is saved there for Suncord's settings and later starts. It
 # is unset after, so a restart follows a switch made in the settings since.
 channel=\$(sed -n 's/^ *channel *= *//p' "\$conf" 2>/dev/null | tail -n 1 | tr -d ' \\r')
 [ "\$channel" = prerelease ] || channel=stable
-case \${SUNBIRD_CHANNEL:-} in
+case \${SUNCORD_CHANNEL:-} in
    '') ;;
    stable | prerelease)
-      if [ "\$SUNBIRD_CHANNEL" != "\$channel" ]; then
+      if [ "\$SUNCORD_CHANNEL" != "\$channel" ]; then
          mkdir -p "\${conf%/*}" &&
-            { grep -v '^ *channel *=' "\$conf" 2>/dev/null; echo "channel=\$SUNBIRD_CHANNEL"; } >"\$conf.\$\$" &&
+            { grep -v '^ *channel *=' "\$conf" 2>/dev/null; echo "channel=\$SUNCORD_CHANNEL"; } >"\$conf.\$\$" &&
             mv -f "\$conf.\$\$" "\$conf"
       fi
-      channel=\$SUNBIRD_CHANNEL
+      channel=\$SUNCORD_CHANNEL
       ;;
-   *) echo "Ignoring SUNBIRD_CHANNEL=\$SUNBIRD_CHANNEL, which is neither stable nor prerelease." >&2 ;;
+   *) echo "Ignoring SUNCORD_CHANNEL=\$SUNCORD_CHANNEL, which is neither stable nor prerelease." >&2 ;;
 esac
-unset SUNBIRD_CHANNEL
+unset SUNCORD_CHANNEL
 base=\$site
 [ "\$channel" = prerelease ] && base=\$site/prerelease
 # Prerelease loaders carry -pre. in their version, so a loader from the other
@@ -307,23 +307,23 @@ if [ "\${1:-}" = --update ] || [ ! -f "\$home/libphoenix.so" ] || [ "\$have" != 
 fi
 # A changed installer on the site rewrites this launcher, and the new one
 # carries on with this start. Any failure keeps this one.
-crc=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"sunbird-linux.sh": *\([0-9]*\).*/\1/p')
-if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNBIRD_SELF_UPDATED:-}" ] &&
+crc=\$(printf '%s\\n' "\$manifest" | sed -n 's/.*"suncord-linux.sh": *\([0-9]*\).*/\1/p')
+if [ -n "\$crc" ] && [ "\${1:-}" != --update ] && [ -z "\${SUNCORD_SELF_UPDATED:-}" ] &&
    ! grep -qx 'auto_update=false' "\$conf" 2>/dev/null &&
    [ "\$crc" != "\$(cat "\$home/installer.crc" 2>/dev/null)" ]; then
    tmp=\$(mktemp "\$home/installer.XXXXXX")
-   if fetch --max-time 30 -o "\$tmp" "\$base/plugins/sunbird-linux.sh" &&
+   if fetch --max-time 30 -o "\$tmp" "\$base/plugins/suncord-linux.sh" &&
       [ "\$(head -c 9 "\$tmp")" = '#!/bin/sh' ] && [ "\$(crc32 "\$tmp")" = "\$crc" ] &&
-      SUNBIRD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
+      SUNCORD_SITE=\$site sh "\$tmp" --launcher-only "\$discord" >/dev/null 2>&1; then
       rm -f "\$tmp"
-      exec env SUNBIRD_SELF_UPDATED=1 "\$home/sunbird" "\$@"
+      exec env SUNCORD_SELF_UPDATED=1 "\$home/suncord" "\$@"
    fi
    rm -f "\$tmp"
 fi
-unset SUNBIRD_SELF_UPDATED
-# The Discord build this start runs: one Sunbird's Updater tab staged, which
+unset SUNCORD_SELF_UPDATED
+# The Discord build this start runs: one Suncord's Updater tab staged, which
 # the swap below moves in, else the one install-discord.sh recorded, else the
-# one Sunbird last saw in this AppImage (its runtime keys that by the file's
+# one Suncord last saw in this AppImage (its runtime keys that by the file's
 # size and time).
 root=\${discord%/bin/*}
 build=
@@ -361,26 +361,26 @@ case \$old in
       ;;
 esac
 # A Discord older than the channel's pin keeps the loader it has until
-# Sunbird's Updater tab stages that pin, so the start that swaps it in brings
+# Suncord's Updater tab stages that pin, so the start that swaps it in brings
 # the new loader too. Only a loader marked as downloading the pin by itself
 # (runtime-desktop/src/discord_update.rs) is kept, since an older one asks
 # only once, and only a folder install-discord.sh made can be staged.
 # Offline the newest loader comes as before.
 if [ "\$from" = "\$base/plugins/\$loader" ] && [ -n "\$version" ] && [ -n "\$build" ] &&
-   [ "\$have" = "\$channel" ] && grep -qaF 'sunbird-fetches-discord;' "\$home/libphoenix.so" 2>/dev/null &&
+   [ "\$have" = "\$channel" ] && grep -qaF 'suncord-fetches-discord;' "\$home/libphoenix.so" 2>/dev/null &&
    [ "\$root" != "\$discord" ] && [ -f "\$root/.install-discord" ] &&
    [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; then
    pin=\$(fetch --max-time 5 "\$base/discord.json" | pinned "\$platform")
    case \$pin in *[!0-9.]* | .* | *.) pin= ;; esac
    if [ -n "\$pin" ] && older "\$build" "\$pin"; then
-      echo "Keeping Sunbird \$(cat "\$home/version") until Discord \$pin is downloaded." >&2
+      echo "Keeping Suncord \$(cat "\$home/version") until Discord \$pin is downloaded." >&2
       version= kept=1
    fi
 fi
 if [ -n "\$version" ] && { [ "\${1:-}" = --update ] || [ ! -f "\$home/libphoenix.so" ] ||
    [ "\$version" != "\$(cat "\$home/version" 2>/dev/null)" ]; }; then
    # A captive portal's page would otherwise replace the loader, and ld.so
-   # skips a preload it can't map, starting Discord without Sunbird.
+   # skips a preload it can't map, starting Discord without Suncord.
    tmp=\$(mktemp "\$home/libphoenix.so.XXXXXX")
    if fetch --max-time 60 -o "\$tmp" "\$from" &&
       [ -n "\$want" ] && [ "\$(crc32 "\$tmp")" = "\$want" ]; then
@@ -392,7 +392,7 @@ if [ -n "\$version" ] && { [ "\${1:-}" = --update ] || [ ! -f "\$home/libphoenix
          :
       else
          rm -f "\$tmp" "\$tmp.version"
-         echo "Couldn't install the verified Sunbird loader in \$home." >&2
+         echo "Couldn't install the verified Suncord loader in \$home." >&2
          [ "\${1:-}" != --update ] || exit 1
       fi
    else
@@ -406,18 +406,18 @@ if [ "\${1:-}" = --update ]; then
 fi
 # Without the loader Discord would only show its access gate.
 if [ ! -f "\$home/libphoenix.so" ]; then
-   msg="Sunbird hasn't been downloaded yet. Check your connection and open Sunbird again."
-   command -v notify-send >/dev/null 2>&1 && notify-send -a Sunbird Sunbird "\$msg"
+   msg="Suncord hasn't been downloaded yet. Check your connection and open Suncord again."
+   command -v notify-send >/dev/null 2>&1 && notify-send -a Suncord Suncord "\$msg"
    echo "\$msg" >&2
    exit 1
 fi
 while [ "\${1:-}" = --no-runtime ] || [ "\${1:-}" = --gate-only ]; do
-   export SUNBIRD_GATE_ONLY=1
+   export SUNCORD_GATE_ONLY=1
    shift
 done
 # A second Discord hands off to the running one and exits, so one running
-# without Sunbird is restarted with it.
-pids= sunbird=
+# without Suncord is restarted with it.
+pids= suncord=
 # Forking readlink, tr, and grep per process took seconds on a busy desktop.
 # awk reads each exe target literally from the first " -> ".
 exes=\$(QUOTING_STYLE=literal ls -l /proc/[0-9]*/exe 2>/dev/null | D=" -> \$discord" awk '
@@ -426,9 +426,9 @@ exes=\$(QUOTING_STYLE=literal ls -l /proc/[0-9]*/exe 2>/dev/null | D=" -> \$disc
 envs=\$(grep -lxzF "APPIMAGE=\$discord" /proc/[0-9]*/environ 2>/dev/null | sed 's|/environ\$||')
 for p in \$(printf '%s\\n' \$exes \$envs | sort -u); do
    pids="\$pids \${p#/proc/}"
-   grep -q libphoenix "\$p/maps" 2>/dev/null && sunbird=1
+   grep -q libphoenix "\$p/maps" 2>/dev/null && suncord=1
 done
-if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
+if [ -n "\$pids" ] && [ -z "\$suncord" ]; then
    kill \$pids 2>/dev/null
    for _ in 1 2 3 4 5 6 7 8 9 10; do
       alive=
@@ -437,11 +437,11 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       sleep 0.5
    done
 fi
-# A build Sunbird's Updater tab staged beside the folder install-discord.sh
-# made replaces that folder while no Discord with Sunbird runs from it. Both
+# A build Suncord's Updater tab staged beside the folder install-discord.sh
+# made replaces that folder while no Discord with Suncord runs from it. Both
 # carry the script's marker, so nothing else is ever moved or removed.
 root=\${discord%/bin/*}
-if [ -z "\$sunbird" ] && [ "\$root" != "\$discord" ] && [ -f "\$root/.install-discord" ]; then
+if [ -z "\$suncord" ] && [ "\$root" != "\$discord" ] && [ -f "\$root/.install-discord" ]; then
    for staged in "\$root.update"/*/; do
       staged=\${staged%/}
       case \$staged in *.partial) continue ;; esac
@@ -460,22 +460,22 @@ fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
 if [ -n "$runner" ]; then
-   echo "exec $(q "$runner") \"\$discord\" \"\$@\"" >>"$home/sunbird.new"
+   echo "exec $(q "$runner") \"\$discord\" \"\$@\"" >>"$home/suncord.new"
 else
-   echo 'exec "$discord" "$@"' >>"$home/sunbird.new"
+   echo 'exec "$discord" "$@"' >>"$home/suncord.new"
 fi
-chmod +x "$home/sunbird.new"
-mv -f "$home/sunbird.new" "$home/sunbird"
+chmod +x "$home/suncord.new"
+mv -f "$home/suncord.new" "$home/suncord"
 
 # Expose the installed launcher on desktop-less systems without replacing a
 # command that a package or the user already put there.
 if [ ! -e "$terminal_entry" ] && [ ! -L "$terminal_entry" ]; then
-   mkdir -p "${terminal_entry%/*}" && ln -sT "$home/sunbird" "$terminal_entry" || true
+   mkdir -p "${terminal_entry%/*}" && ln -sT "$home/suncord" "$terminal_entry" || true
 fi
-if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/sunbird" ]; then
+if [ -L "$terminal_entry" ] && [ "$(readlink "$terminal_entry")" = "$home/suncord" ]; then
    echo "Terminal launcher: $terminal_entry"
 else
-   echo "Terminal launcher: $home/sunbird"
+   echo "Terminal launcher: $home/suncord"
 fi
 # The launcher compares this with the site's installer to know when to
 # replace itself. A piped install has no file to hash, so its first start
@@ -492,9 +492,9 @@ rm -f "$old_entry"
 cat >"$entry" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Sunbird
-Comment=Discord with Sunbird
-Exec="$home/sunbird"$exec_args %U
+Name=Suncord
+Comment=Discord with Suncord
+Exec="$home/suncord"$exec_args %U
 Icon=com.discord.libdiscord
 StartupWMClass=com.discord.libdiscord
 Terminal=false
@@ -505,9 +505,9 @@ EOF
 cat >"$gate_entry" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Sunbird (access gate only)
+Name=Suncord (access gate only)
 Comment=Discord past the access gate, without plugins
-Exec="$home/sunbird" --no-runtime %U
+Exec="$home/suncord" --no-runtime %U
 Icon=com.discord.libdiscord
 Terminal=false
 Categories=Network;InstantMessaging;
@@ -515,17 +515,17 @@ EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 
 if [ -n "$launcher_only" ]; then
-   echo "Sunbird's launcher is refreshed."
+   echo "Suncord's launcher is refreshed."
    exit 0
 fi
 
 # First download now, so a missing network shows up here rather than as a
-# Discord without Sunbird.
-echo "Downloading Sunbird${channel:+ ($channel)}..."
-if SUNBIRD_CHANNEL=$channel "$home/sunbird" --update; then
-   echo "Sunbird is installed. Open \"Sunbird\" from your app menu to start Discord with it."
+# Discord without Suncord.
+echo "Downloading Suncord${channel:+ ($channel)}..."
+if SUNCORD_CHANNEL=$channel "$home/suncord" --update; then
+   echo "Suncord is installed. Open \"Suncord\" from your app menu to start Discord with it."
 else
-   echo "Couldn't complete the Sunbird loader update. Run the installer again to retry." >&2
+   echo "Couldn't complete the Suncord loader update. Run the installer again to retry." >&2
    exit 1
 fi
 echo "It runs Discord from $discord: if you move or replace that file, run this again."

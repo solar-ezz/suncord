@@ -13,7 +13,7 @@ use crate::{
    LookError,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::appearance::{
+      bindings::suncord::plugin::appearance::{
          self,
          Theme,
       },

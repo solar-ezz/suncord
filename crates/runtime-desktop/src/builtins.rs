@@ -1,5 +1,5 @@
 //! Plugin commands as Discord's own built-ins (`/shrug`, `/me`, ...): they
-//! join a copy of the built-in table, list in a Sunbird section, show their
+//! join a copy of the built-in table, list in a Suncord section, show their
 //! options through the composer's matcher, and run in the executor with the
 //! values Discord parsed. Only the text a command returns reaches Discord.
 
@@ -99,12 +99,12 @@ struct Pair {
 /// An `Rc`'s strong and weak counts.
 const RC_COUNTS: usize = 2 * WORD;
 /// An intl key that doesn't exist, so Discord shows the description itself.
-const KEY: &str = "SUNBIRD_PLUGIN_COMMAND";
-const SECTION: &str = "Sunbird";
+const KEY: &str = "SUNCORD_PLUGIN_COMMAND";
+const SECTION: &str = "Suncord";
 /// No app has it, and the list looks nothing up by it.
 const SECTION_APP: usize = 1;
 /// Built-in ids are `-{kind}`, which this never parses as.
-const ID: &str = "-sunbird-";
+const ID: &str = "-suncord-";
 /// How long Discord's UI thread waits for a plugin; a slower one sends late.
 const RUN_WAIT: Duration = Duration::from_millis(250);
 /// Executor tags: send the `String` after it, a picker already open (which
@@ -1212,7 +1212,7 @@ fn suggester() -> Option<mpsc::Sender<Ask>> {
          .is_some_and(|(asked, _)| asked == typed)
    };
    std::thread::Builder::new()
-      .name("sunbird-suggest".to_owned())
+      .name("suncord-suggest".to_owned())
       .spawn(move || {
          for (key, typed, channel) in queued {
             if !asking(&key, &typed) {
@@ -1564,7 +1564,7 @@ fn start(command: &Entry, arguments: Vec<Argument>, channel: String) -> Done {
    });
    let theirs = Arc::clone(&handoff);
    let spawned = std::thread::Builder::new()
-      .name("sunbird-command".to_owned())
+      .name("suncord-command".to_owned())
       .spawn(move || {
          let name = command.name.clone();
          let done = run(&command, arguments, &channel, |done| theirs.answer(done));
@@ -1670,7 +1670,7 @@ fn sent(name: &str, outcome: Outcome) -> Option<String> {
 /// desktop notification, which isn't for Discord's UI thread to wait on.
 fn toast_later(message: String) {
    let shown = std::thread::Builder::new()
-      .name("sunbird-toast".to_owned())
+      .name("suncord-toast".to_owned())
       .spawn(move || phoenix_runtime::toast(&message));
    if let Err(err) = shown {
       log::error!("built-in commands: {err}");
@@ -1907,7 +1907,7 @@ unsafe extern "C" fn used(
    }
 }
 
-/// Moves plugin commands of the bare `/` list into a Sunbird section.
+/// Moves plugin commands of the bare `/` list into a Suncord section.
 unsafe extern "C" fn browse(
    out: *mut u8,
    a1: Word,
@@ -1926,7 +1926,7 @@ unsafe extern "C" fn browse(
       // SAFETY: `out` is the `Vec` of sections the listing just built.
       let split = std::panic::catch_unwind(|| unsafe { split(state, sections, out) });
       if matches!(split, Ok(false) | Err(_)) {
-         log::warn!("built-in commands: the Sunbird section is not listed");
+         log::warn!("built-in commands: the Suncord section is not listed");
       }
    }
    listed
@@ -2057,7 +2057,7 @@ unsafe fn name(command: *const u8) -> Pair {
    }
 }
 
-/// Labels the plugin commands matching a typed `/` with the Sunbird section.
+/// Labels the plugin commands matching a typed `/` with the Suncord section.
 unsafe fn typed(env: *mut u8) -> Pair {
    let orig = orig(&TYPED);
    // SAFETY: forwards the closure's environment.

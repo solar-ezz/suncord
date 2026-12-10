@@ -1,9 +1,9 @@
-//! The Sunbird page's palette and metrics, so every tab draws from one theme
+//! The Suncord page's palette and metrics, so every tab draws from one theme
 //! instead of re-reading Discord's tokens in each card.
 
 use crate::mana_theme::{
    color_to_hsla,
-   sunbird_palette,
+   suncord_palette,
 };
 
 /// The widest the content column grows, in logical pixels. Discord's settings
@@ -25,7 +25,7 @@ pub(super) struct Theme {
 impl Theme {
    /// The palette Discord paints with right now.
    pub(super) fn live() -> Self {
-      let pal = sunbird_palette();
+      let pal = suncord_palette();
       Self {
          text:     color_to_hsla(pal.text, None),
          muted:    color_to_hsla(pal.text_muted, None),

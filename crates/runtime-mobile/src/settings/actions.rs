@@ -213,7 +213,7 @@ fn toggle_channel() {
    }
 }
 
-/// Sunbird's and its plugins' updates, and on Android Discord's.
+/// Suncord's and its plugins' updates, and on Android Discord's.
 fn check_updates() {
    phoenix_runtime::update::check_now();
    #[cfg(target_os = "android")]

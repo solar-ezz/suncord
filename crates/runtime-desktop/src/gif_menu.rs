@@ -224,7 +224,7 @@ fn append(menu: &Menu, out: *mut u8, url: &str) {
          return;
       };
       let label = SharedString::from_str(&row.label);
-      let id = gpui::intern_str(&format!("sunbird-gif-action-{slot}"));
+      let id = gpui::intern_str(&format!("suncord-gif-action-{slot}"));
       let mut item = Scratch::<ITEM_CAP>::zeroed();
       // SAFETY: each constructor builds one item, `item_size` bytes that
       // `ITEM_CAP` holds, taking the previous one, the label and the `Rc` by
@@ -290,7 +290,7 @@ unsafe extern "C" fn pressed(
       return;
    }
    let spawned = std::thread::Builder::new()
-      .name("sunbird-gif-press".to_owned())
+      .name("suncord-gif-press".to_owned())
       .spawn(move || {
          std::thread::sleep(std::time::Duration::from_millis(150));
          phoenix_runtime::wasm_gif_press(action, gif);

@@ -81,11 +81,11 @@ fn self_update(
    slot: &Slot,
    loader: impl FnOnce() -> Result<patcher::Library, String>,
 ) -> Result<(), String> {
-   if !sunbird_signed() {
+   if !suncord_signed() {
       return Err(format!("Signed with another key, {REPATCH}"));
    }
    slot.step("Downloading loader...");
-   let _ = crate::picker::toast("Downloading Sunbird update...");
+   let _ = crate::picker::toast("Downloading Suncord update...");
 
    let loader = loader()?;
    let base = crate::host::base_apk().map_err(|err| format!("Self-update failed: {err}"))?;
@@ -120,17 +120,17 @@ pub fn download() -> Result<patcher::Library, String> {
    library(bytes)
 }
 
-/// Whether the installed APK is signed with Sunbird's key. Android refuses an
+/// Whether the installed APK is signed with Suncord's key. Android refuses an
 /// update signed with another key than the installed one, and Morphe Manager
 /// signs with the user's own.
-pub fn sunbird_signed() -> bool {
+pub fn suncord_signed() -> bool {
    static SIGNED: OnceLock<bool> = OnceLock::new();
    *SIGNED.get_or_init(|| {
       let signed = crate::host::base_apk()
          .map_err(|err| err.to_string())
          .and_then(|base| {
             let map = crate::host::Map::open(&base).map_err(|err| format!("{base}: {err}"))?;
-            patcher::signed_by_sunbird(map.bytes()).map_err(|err| err.to_string())
+            patcher::signed_by_suncord(map.bytes()).map_err(|err| err.to_string())
          });
       signed.unwrap_or_else(|err| {
          log::warn!("reading the APK's signer: {err}");

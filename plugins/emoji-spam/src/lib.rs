@@ -3,7 +3,7 @@ use std::{
    collections::HashSet,
 };
 
-use sunbird::plugin::{
+use suncord::plugin::{
    discord_write::{
       Write,
       WriteMethod,
@@ -23,7 +23,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "series",
@@ -372,7 +372,7 @@ async fn entry(child: Option<u32>) -> Option<Series> {
 
 struct EmojiSpam;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [discord_write],
    description: "Reacts to a message with a series of emojis, or spells a word in letter emojis",

@@ -137,7 +137,7 @@ pub fn derive_from_json(input: &DeriveInput) -> syn::Result<TokenStream> {
    };
    Ok(quote! {
       impl #impl_generics crate::FromJson for #ty #ty_generics #where_clause {
-         fn from_json(value: crate::sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: crate::suncord::plugin::json::Value) -> Option<Self> {
             #body
          }
       }
@@ -205,49 +205,49 @@ pub fn traits() -> TokenStream {
    let unsigned = [quote!(u8), quote!(u16), quote!(u32), quote!(u64), quote!(usize)];
    let signed = [quote!(i8), quote!(i16), quote!(i32), quote!(i64), quote!(isize)];
    quote! {
-      /// A type read from JSON the host parsed. `#[derive(sunbird_sdk::FromJson)]`
+      /// A type read from JSON the host parsed. `#[derive(suncord_sdk::FromJson)]`
       /// writes it for structs and unit enums.
       trait FromJson: Sized {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self>;
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self>;
 
          /// A struct field's value, None when the key is missing.
-         fn from_field(field: Option<sunbird::plugin::json::Value>) -> Option<Self> {
+         fn from_field(field: Option<suncord::plugin::json::Value>) -> Option<Self> {
             Self::from_json(field?)
          }
 
          /// Parses `text` on the host.
          fn parse(text: &str) -> Option<Self> {
-            Self::from_json(sunbird::plugin::json::Value::parse(text)?)
+            Self::from_json(suncord::plugin::json::Value::parse(text)?)
          }
       }
 
-      impl FromJson for sunbird::plugin::json::Value {
+      impl FromJson for suncord::plugin::json::Value {
          fn from_json(value: Self) -> Option<Self> {
             Some(value)
          }
       }
 
       impl FromJson for String {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
             value.text()
          }
       }
 
       impl FromJson for bool {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
             value.boolean()
          }
       }
 
       impl FromJson for f64 {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
             value.number()
          }
       }
 
       #(
          impl FromJson for #unsigned {
-            fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+            fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
                value.unsigned()?.try_into().ok()
             }
          }
@@ -261,7 +261,7 @@ pub fn traits() -> TokenStream {
 
       #(
          impl FromJson for #signed {
-            fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+            fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
                value.integer()?.try_into().ok()
             }
          }
@@ -297,27 +297,27 @@ pub fn traits() -> TokenStream {
       /// A missing key and `null` are both None. A value of the wrong type is
       /// None too, so one odd field never drops the whole object.
       impl<T: FromJson> FromJson for Option<T> {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
-            if value.kind() == sunbird::plugin::json::Kind::Null {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
+            if value.kind() == suncord::plugin::json::Kind::Null {
                return Some(None);
             }
             Some(T::from_json(value))
          }
 
-         fn from_field(field: Option<sunbird::plugin::json::Value>) -> Option<Self> {
+         fn from_field(field: Option<suncord::plugin::json::Value>) -> Option<Self> {
             field.map_or(Some(None), Self::from_json)
          }
       }
 
       /// Items that fail to read are skipped.
       impl<T: FromJson> FromJson for Vec<T> {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
             Some(value.items().into_iter().filter_map(T::from_json).collect())
          }
       }
 
       impl<T: FromJson> FromJson for ::std::collections::BTreeMap<String, T> {
-         fn from_json(value: sunbird::plugin::json::Value) -> Option<Self> {
+         fn from_json(value: suncord::plugin::json::Value) -> Option<Self> {
             Some(
                value
                   .entries()
@@ -328,7 +328,7 @@ pub fn traits() -> TokenStream {
          }
       }
 
-      /// A type written as JSON text. `#[derive(sunbird_sdk::ToJson)]` writes it
+      /// A type written as JSON text. `#[derive(suncord_sdk::ToJson)]` writes it
       /// for structs and unit enums.
       trait ToJson {
          fn write_json(&self, out: &mut String);
@@ -387,7 +387,7 @@ pub fn traits() -> TokenStream {
          }
       }
 
-      impl ToJson for sunbird::plugin::json::Value {
+      impl ToJson for suncord::plugin::json::Value {
          fn write_json(&self, out: &mut String) {
             out.push_str(&self.to_text());
          }

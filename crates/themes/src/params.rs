@@ -12,7 +12,7 @@
 //! first being the default), a `min..max` range for a number, then the label.
 //! The theme's CSS reads each one as `var(--param-<name>)`: a number as
 //! itself, a color as `#rrggbb`, a switch as `1` or `0` and a select as the
-//! picked option. A background shader reads them as `sunbird.param.<name>`,
+//! picked option. A background shader reads them as `suncord.param.<name>`,
 //! which is why names are ones WGSL takes.
 
 use std::collections::BTreeMap;

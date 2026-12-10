@@ -1,4 +1,4 @@
-use sunbird::plugin::{
+use suncord::plugin::{
    discord::{
       RequestError,
       get,
@@ -30,7 +30,7 @@ const SLEEP_SLICE_MS: u64 = 60_000;
 const MAX_SLEEP_MS: u64 = 3_600_000;
 const MAX_COOLDOWN_MS: u64 = 86_400_000;
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "interval",
@@ -41,30 +41,30 @@ struct Options {
    interval: f64,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct Sessions {
    user_sessions: Vec<Session>,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct Session {
    id_hash:     String,
    client_info: Option<ClientInfo>,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct ClientInfo {
    os:       Option<String>,
    platform: Option<String>,
    location: Option<String>,
 }
 
-#[derive(sunbird_sdk::FromJson)]
+#[derive(suncord_sdk::FromJson)]
 struct RateLimit {
    retry_after: f64,
 }
 
-#[derive(sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
+#[derive(suncord_sdk::FromJson, suncord_sdk::ToJson)]
 struct Seen {
    ids: Vec<String>,
 }
@@ -233,7 +233,7 @@ async fn check() -> Checked {
 
 struct SessionNotifier;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [discord_read],
    settings: Options,
    description: "Notifies you when your account signs in on a new device",

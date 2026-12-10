@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    entities::Message,
    http::open_url,
    log::{
@@ -117,12 +117,12 @@ fn encode(url: &str) -> String {
 }
 
 thread_local! {
-   static ACTION: RefCell<Option<sunbird::plugin::ui::Action>> = const { RefCell::new(None) };
+   static ACTION: RefCell<Option<suncord::plugin::ui::Action>> = const { RefCell::new(None) };
 }
 
 struct ReverseImageSearch;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [http],
    description: "Searches the web for an image in a message, from the message menu",
    version: "1.0.0",

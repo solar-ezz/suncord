@@ -240,7 +240,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
    match &setting.control {
       Control::Switch(checked) => {
          ModalSection::Switch {
-            id:          format!("sunbird-set-{plugin}-{key}"),
+            id:          format!("suncord-set-{plugin}-{key}"),
             label:       setting.title.clone(),
             description: setting.description.clone(),
             checked:     *checked,
@@ -273,7 +273,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       },
       Control::Text(value) => {
          ModalSection::Field {
-            id:          format!("sunbird-set-{plugin}-{key}"),
+            id:          format!("suncord-set-{plugin}-{key}"),
             label:       setting.title.clone(),
             description: setting.description.clone(),
             initial:     value.clone(),
@@ -285,7 +285,7 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       },
       Control::Number(value) => {
          ModalSection::Field {
-            id:          format!("sunbird-set-{plugin}-{key}"),
+            id:          format!("suncord-set-{plugin}-{key}"),
             label:       setting.title.clone(),
             description: setting.description.clone(),
             initial:     value.to_string(),
@@ -406,7 +406,7 @@ fn select_section(
       })
       .collect();
    ModalSection::Select {
-      id: format!("sunbird-set-{plugin}-{key}"),
+      id: format!("suncord-set-{plugin}-{key}"),
       label: setting.title.clone(),
       description: setting.description.clone(),
       chosen: shown,

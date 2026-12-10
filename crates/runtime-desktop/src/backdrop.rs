@@ -44,7 +44,7 @@ pub fn changed() {
 /// thread or a theme lock.
 pub fn check_soon() {
    if let Err(err) = std::thread::Builder::new()
-      .name("sunbird-backdrop-check".to_owned())
+      .name("suncord-backdrop-check".to_owned())
       .spawn(check)
    {
       log::warn!("backdrop: {err}");
@@ -132,7 +132,7 @@ pub fn check() {
       _ => Vec::new(),
    };
    let shown = notices::show(notices::Notice {
-      source: "Sunbird".to_owned(),
+      source: "Suncord".to_owned(),
       title: "Theme shader isn't drawing".to_owned(),
       body: Some(reason.body()),
       accent: None,

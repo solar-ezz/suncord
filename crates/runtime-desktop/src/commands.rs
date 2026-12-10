@@ -100,7 +100,7 @@ pub fn entries() -> Vec<Entry> {
       entries.push(Entry {
          name:        phoenix_runtime::debug::COMMAND.to_owned(),
          description: phoenix_runtime::debug::DESCRIPTION.to_owned(),
-         plugin:      "Sunbird".to_owned(),
+         plugin:      "Suncord".to_owned(),
          parameters:  Vec::new(),
          subcommands: Vec::new(),
       });

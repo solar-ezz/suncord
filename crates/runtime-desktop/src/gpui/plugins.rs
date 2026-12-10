@@ -81,7 +81,7 @@ pub(super) fn render_tab(
    b.push_div(root, grid(b, "Plugins", cards, empty))
 }
 
-/// Shows Sunbird's plugins folder in the file manager. The opener waits for
+/// Shows Suncord's plugins folder in the file manager. The opener waits for
 /// its child, so it runs off Discord's UI thread.
 pub(super) fn open_folder() {
    let Some(dir) = phoenix_runtime::state().map(phoenix_runtime::State::plugins_dir) else {
@@ -96,7 +96,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
    actions = b.push_button(
       actions,
-      "sunbird-toolbar-install-url",
+      "suncord-toolbar-install-url",
       "+ URL",
       BtnVariant::Primary,
       BtnSize::Small,
@@ -104,7 +104,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    );
    actions = b.push_button(
       actions,
-      "sunbird-toolbar-install-file",
+      "suncord-toolbar-install-file",
       "+ File",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -112,7 +112,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    );
    actions = b.push_button(
       actions,
-      "sunbird-plugins-folder",
+      "suncord-plugins-folder",
       "Open Folder",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -121,7 +121,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
 
    actions = b.push_button(
       actions,
-      "sunbird-bulk-enable",
+      "suncord-bulk-enable",
       "Enable All",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -129,7 +129,7 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
    );
    actions = b.push_button(
       actions,
-      "sunbird-bulk-disable",
+      "suncord-bulk-disable",
       "Disable All",
       BtnVariant::Secondary,
       BtnSize::Small,
@@ -175,7 +175,7 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
       controls = b.push_div(
          controls,
          b.switch_row(
-            &format!("sunbird-plugin-{}", plugin.name),
+            &format!("suncord-plugin-{}", plugin.name),
             "",
             None,
             plugin.state.is_on(),

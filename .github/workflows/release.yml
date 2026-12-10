@@ -1,0 +1,74 @@
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: suncord-stable-release
+  cancel-in-progress: false
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            part: macos-arm64
+          - runner: macos-15
+            part: macos-x86_64
+          - runner: macos-15
+            part: ios
+          - runner: ubuntu-24.04-arm
+            part: linux-aarch64
+          - runner: ubuntu-24.04
+            part: android-arm64
+          - runner: ubuntu-24.04
+            part: android-armv7
+          - runner: ubuntu-24.04
+            part: linux-x86_64
+          - runner: ubuntu-24.04
+            part: windows-x86_64
+          - runner: ubuntu-24.04
+            part: windows-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - env:
+          PART: ${{ matrix.part }}
+        run: |
+          output=$(nix build --no-link --print-build-logs --print-out-paths ".#packages.x86_64-linux.site.parts.$PART")
+          nix-store --query --requisites "$output" | xargs nix-store --export > "$RUNNER_TEMP/native.nar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-${{ matrix.part }}
+          path: ${{ runner.temp }}/native.nar
+          if-no-files-found: error
+  publish:
+    needs: native
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: ${{ runner.temp }}/native
+      - run: |
+          for archive in "$RUNNER_TEMP"/native/*/native.nar; do sudo "$(command -v nix-store)" --import < "$archive"; done
+          nix build --print-build-logs .#site
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=v$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft --generate-notes result/site.tar.gz result/assets/*
+          gh release edit "$TAG" --draft=false --latest
+          gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=deploy-site

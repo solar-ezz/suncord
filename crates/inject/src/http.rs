@@ -405,7 +405,7 @@ fn get(
 ) -> misstep::Result<()> {
    let deadline = Instant::now() + limit;
    let target = Target::parse(url)?;
-   let agent = wide("Sunbird");
+   let agent = wide("Suncord");
    // SAFETY: `agent` is NUL-terminated.
    let session = Handle::new(
       unsafe {
@@ -588,12 +588,13 @@ mod tests {
 
    #[test]
    fn parses_the_urls_the_launcher_fetches() {
-      let loader =
-         Target::parse("https://assets.sunbird.tools/plugins/phoenix-windows-x86_64.dll").unwrap();
+      let loader = Target::parse(
+         "https://solar-ezz.github.io/suncord/plugins/phoenix-windows-x86_64.dll",
+      ).unwrap();
       assert!(loader.secure);
-      assert_eq!(loader.host, "assets.sunbird.tools");
+      assert_eq!(loader.host, "solar-ezz.github.io");
       assert_eq!(loader.port, 443);
-      assert_eq!(loader.path, "/plugins/phoenix-windows-x86_64.dll");
+      assert_eq!(loader.path, "/suncord/plugins/phoenix-windows-x86_64.dll");
 
       let local = Target::parse("http://127.0.0.1:8765/version.json").unwrap();
       assert!(!local.secure);
@@ -614,10 +615,10 @@ mod tests {
    #[test]
    fn refuses_urls_winhttp_cannot_connect_to() {
       for bad in [
-         "ftp://assets.sunbird.tools/version.json",
+         "ftp://solar-ezz.github.io/suncord/version.json",
          "https:///version.json",
-         "https://assets.sunbird.tools?x=1",
-         "https://user@assets.sunbird.tools/version.json",
+         "https://solar-ezz.github.io?x=1",
+         "https://user@solar-ezz.github.io/suncord/version.json",
          "https://[]/x",
          "https://[::1]junk/x",
          "https://2001:db8::1/x",

@@ -71,7 +71,7 @@ pub fn begin(home: &Path) {
    // SAFETY: `clean_exit` takes no locks and only writes a file.
    unsafe { atexit(clean_exit) };
    let _ = std::thread::Builder::new()
-      .name("sunbird-safe-mode".to_owned())
+      .name("suncord-safe-mode".to_owned())
       .spawn(move || watch(streak));
 }
 

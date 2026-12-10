@@ -1,4 +1,4 @@
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 #[expect(dead_code, reason = "the host reads these switches itself")]
 struct Options {
    #[setting(
@@ -21,7 +21,7 @@ struct Options {
 
 struct NoAccidentalCalls;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [],
    description: "Hides the call buttons at the top of a DM, so a stray tap can't ring someone",

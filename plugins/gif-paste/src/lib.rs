@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -10,7 +10,7 @@ use sunbird::plugin::{
       take,
    },
 };
-use sunbird_sdk::Tweak;
+use suncord_sdk::Tweak;
 
 thread_local! {
    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
@@ -18,12 +18,12 @@ thread_local! {
 
 struct GifPaste;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    grants: [],
    description: "Puts a GIF chosen in the picker into the message box instead of sending it (Desktop)",
    version: "0.1.0",
-   author: "Sunbird",
+   author: "Suncord",
 )]
 impl Plugin for GifPaste {
    async fn init() -> Result<(), String> {

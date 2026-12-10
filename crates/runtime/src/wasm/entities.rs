@@ -1,4 +1,4 @@
-//! The host side of `sunbird:plugin/entities`: typed views into a payload the
+//! The host side of `suncord:plugin/entities`: typed views into a payload the
 //! host parsed once. A view is a path into the shared document, so fields a
 //! plugin never names pass through as Discord sent them.
 
@@ -27,7 +27,7 @@ use wasmtime::component::Resource;
 
 use crate::wasm::{
    Guest,
-   bindings::sunbird::plugin::entities::{
+   bindings::suncord::plugin::entities::{
       self,
       AttachmentFlags,
       EditError,

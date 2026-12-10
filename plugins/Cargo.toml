@@ -70,7 +70,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-sunbird-sdk = { path = "../crates/sdk" }
+suncord-sdk = { path = "../crates/sdk" }
 
 [profile.release]
 codegen-units = 1

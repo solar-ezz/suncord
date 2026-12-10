@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -10,7 +10,7 @@ use sunbird::plugin::{
       take,
    },
 };
-use sunbird_sdk::Tweak;
+use suncord_sdk::Tweak;
 
 thread_local! {
    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
@@ -18,7 +18,7 @@ thread_local! {
 
 struct SendAndForget;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    grants: [],
    description: "Stays in the current channel after forwarding a message to one channel or DM (Desktop)",

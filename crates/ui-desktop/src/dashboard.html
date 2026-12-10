@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Sunbird DevTools</title>
+<title>Suncord DevTools</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23f59e0b'/><circle cx='16' cy='16' r='5' fill='%23fff3b0'/></svg>" />
 <style>
   :root {
@@ -357,7 +357,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">Sunbird DevTools</div>
+  <div class="brand">Suncord DevTools</div>
   <div class="levels" id="tabs" role="group" aria-label="Panels">
     <button data-tab="console" aria-pressed="true">Console</button>
     <button data-tab="network" aria-pressed="false">Network</button>
@@ -451,7 +451,7 @@ let at = 0;
 
 // The cookie the token set carries on, so it doesn't need to stay in the address bar.
 if (location.search) window.history.replaceState(null, '', location.pathname);
-try { past = JSON.parse(localStorage.getItem('sunbird.past') || '[]'); } catch {}
+try { past = JSON.parse(localStorage.getItem('suncord.past') || '[]'); } catch {}
 at = past.length;
 
 function setOnline(ok, why = '') {
@@ -656,7 +656,7 @@ async function run() {
   if (past[past.length - 1] !== code) past.push(code);
   past = past.slice(-100);
   at = past.length;
-  try { localStorage.setItem('sunbird.past', JSON.stringify(past)); } catch {}
+  try { localStorage.setItem('suncord.past', JSON.stringify(past)); } catch {}
   prompt.value = '';
   hideCompletions();
   names.clear();
@@ -864,7 +864,7 @@ function showTab(name) {
   for (const panel of document.querySelectorAll('[data-for]')) {
     panel.classList.toggle('hidden', panel.dataset.for !== tab);
   }
-  try { localStorage.setItem('sunbird.tab', tab); } catch {}
+  try { localStorage.setItem('suncord.tab', tab); } catch {}
   if (tab === 'network') pollNet();
   else if ($('follow').checked) view.scrollTop = view.scrollHeight;
 }
@@ -1166,9 +1166,9 @@ document.addEventListener('keydown', (event) => {
 });
 $('requests').addEventListener('scroll', closeMenu);
 $('net-filter').addEventListener('input', renderNet);
-try { $('net-noise').checked = localStorage.getItem('sunbird.noise') !== 'shown'; } catch {}
+try { $('net-noise').checked = localStorage.getItem('suncord.noise') !== 'shown'; } catch {}
 $('net-noise').addEventListener('change', () => {
-  try { localStorage.setItem('sunbird.noise', $('net-noise').checked ? 'hidden' : 'shown'); } catch {}
+  try { localStorage.setItem('suncord.noise', $('net-noise').checked ? 'hidden' : 'shown'); } catch {}
   renderNet();
 });
 $('net-clear').onclick = () => {
@@ -1206,7 +1206,7 @@ for (const button of document.querySelectorAll('#tabs button')) {
 }
 
 let savedTab = 'console';
-try { savedTab = localStorage.getItem('sunbird.tab') || 'console'; } catch {}
+try { savedTab = localStorage.getItem('suncord.tab') || 'console'; } catch {}
 showTab(savedTab);
 poll();
 setInterval(() => {

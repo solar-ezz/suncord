@@ -3,19 +3,19 @@ set -eu
 
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TARGET="${CARGO_TARGET_DIR:-$REPO/target}"
-SUNBIRD="$HOME/Library/Application Support/Sunbird"
-COPY="$SUNBIRD/Sunbird.app"
-DATA="${LIBDISCORD_DATA_DIR:-$HOME/Library/Application Support/libdiscord}/sunbird"
+SUNCORD="$HOME/Library/Application Support/Suncord"
+COPY="$SUNCORD/Suncord.app"
+DATA="${LIBDISCORD_DATA_DIR:-$HOME/Library/Application Support/libdiscord}/suncord"
 DISCORD_APP="${DISCORD_APP:-/Applications/Discord Phoenix.app}"
 
 api() {
    tok=$(cat "$DATA/debug-shell-token" 2>/dev/null || true)
-   curl -fsS -H "X-Sunbird-Token: $tok" "$@"
+   curl -fsS -H "X-Suncord-Token: $tok" "$@"
 }
 
 require_copy() {
    if [ ! -d "$COPY" ]; then
-      echo "No $COPY. Install Sunbird once: $0 install-launcher" >&2
+      echo "No $COPY. Install Suncord once: $0 install-launcher" >&2
       exit 1
    fi
 }
@@ -51,9 +51,9 @@ launch() {
    pkill -f "$COPY/Contents/MacOS/" 2>/dev/null || true
    sleep 0.6
    # A new inode, so a process still mapping the old dylib keeps a valid signature.
-   cp "$lib" "$SUNBIRD/libphoenix.dylib.new"
-   mv -f "$SUNBIRD/libphoenix.dylib.new" "$SUNBIRD/libphoenix.dylib"
-   open -n --env SUNBIRD_DEVTOOLS=1 -a "$COPY" --args -ApplePersistenceIgnoreState YES
+   cp "$lib" "$SUNCORD/libphoenix.dylib.new"
+   mv -f "$SUNCORD/libphoenix.dylib.new" "$SUNCORD/libphoenix.dylib"
+   open -n --env SUNCORD_DEVTOOLS=1 -a "$COPY" --args -ApplePersistenceIgnoreState YES
    echo "Launched $COPY ($1) with $lib"
 }
 
@@ -123,16 +123,16 @@ case "$cmd" in
       (cd "$REPO" && cargo test -p phoenix-ui-desktop -p phoenix-runtime -p phoenix-runtime-desktop)
       ;;
    install-launcher)
-      sh "$REPO/scripts/sunbird-macos.sh" "$DISCORD_APP"
+      sh "$REPO/scripts/suncord-macos.sh" "$DISCORD_APP"
       ;;
    -h | --help | help)
       cat <<HELP
 Usage: $0 <command>
 
-  run               Build dev-fast, copy plugins, and relaunch Sunbird (default)
+  run               Build dev-fast, copy plugins, and relaunch Suncord (default)
   release           Same with the release profile
   launch [profile]  Relaunch with an existing build (default: dev-fast)
-  plugins           Bundle plugins and copy them to Sunbird's home
+  plugins           Bundle plugins and copy them to Suncord's home
   hot <plugin>      Bundle one plugin and reload it in the running app
   eval '<js>'       Run JS in the plugin runtime
   logs [n]          Last n runtime log lines (default: 40)
@@ -143,7 +143,7 @@ Usage: $0 <command>
   reset [profile]   Delete launcher.conf (re-triggers onboarding) and relaunch
   sigscan <args>    sigscan against Discord Phoenix (check, strings, refs, dis, ...)
   test              Run Rust unit tests
-  install-launcher  Install Sunbird.app from the local installer
+  install-launcher  Install Suncord.app from the local installer
 
 Launching opens $COPY directly, so the launcher's
 loader update never replaces the dylib this script copies in.

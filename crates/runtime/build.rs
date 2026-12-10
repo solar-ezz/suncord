@@ -1,7 +1,7 @@
 //! Bakes the build's version into `PHOENIX_VERSION`: the commit's UTC date and
 //! short hash, `2026.11.22.2049-146126e`, so versions sort by date. Nix builds
-//! have no git and pass the same in `SUNBIRD_VERSION`. With neither it is `0`,
-//! older than any site build. A prerelease build (`SUNBIRD_PRERELEASE`, the
+//! have no git and pass the same in `SUNCORD_VERSION`. With neither it is `0`,
+//! older than any site build. A prerelease build (`SUNCORD_PRERELEASE`, the
 //! workflow's run number, or the commit time under Nix) appends `-pre.<run>`,
 //! so it never matches a stable build or another prerelease run, and the
 //! launchers and `update::Channel::of_build` can tell which channel it is.
@@ -14,8 +14,8 @@ fn main() {
    platform::aliases();
    // Moves on every commit, checkout and reset.
    println!("cargo:rerun-if-changed=../../.git/logs/HEAD");
-   println!("cargo:rerun-if-env-changed=SUNBIRD_VERSION");
-   println!("cargo:rerun-if-env-changed=SUNBIRD_PRERELEASE");
+   println!("cargo:rerun-if-env-changed=SUNCORD_VERSION");
+   println!("cargo:rerun-if-env-changed=SUNCORD_PRERELEASE");
    let git = || {
       Command::new("git")
          .args([
@@ -33,18 +33,18 @@ fn main() {
          .map(|version| version.trim().to_owned())
          .filter(|version| !version.is_empty())
    };
-   let version = std::env::var("SUNBIRD_VERSION")
+   let version = std::env::var("SUNCORD_VERSION")
       .ok()
       .filter(|version| !version.is_empty())
       .or_else(git)
       .unwrap_or_else(|| "0".to_owned());
-   let version = match std::env::var("SUNBIRD_PRERELEASE") {
+   let version = match std::env::var("SUNCORD_PRERELEASE") {
       Ok(run) if !run.is_empty() => {
          // The site reads the version back with `[\w.-]+` and the stepping
          // stone loaders keep a 47-byte slot for it.
          assert!(
             run.len() <= 10 && run.bytes().all(|byte| byte.is_ascii_digit()),
-            "SUNBIRD_PRERELEASE must be a run number, not {run:?}"
+            "SUNCORD_PRERELEASE must be a run number, not {run:?}"
          );
          format!("{version}-pre.{run}")
       },

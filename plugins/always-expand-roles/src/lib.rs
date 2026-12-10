@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -10,7 +10,7 @@ use sunbird::plugin::{
       take,
    },
 };
-use sunbird_sdk::Tweak;
+use suncord_sdk::Tweak;
 
 // Like Vencord's AlwaysExpandRoles. A profile popout draws its roles collapsed under a
 // "View All Roles" toggle, and the tweak draws every role with no toggle.
@@ -21,7 +21,7 @@ thread_local! {
 
 struct AlwaysExpandRoles;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    grants: [],
    description: "Always expands the role list in profile popouts (Desktop)",

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::ui_handler::Event;
-use sunbird::plugin::{
+use exports::suncord::plugin::ui_handler::Event;
+use suncord::plugin::{
    entities::Message,
    log::{
       Level,
@@ -29,7 +29,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Root,
    CopyRaw,
@@ -83,7 +83,7 @@ fn button(label: &str, tag: Hook) -> Result<Node, String> {
    .map_err(|err| err.name().to_owned())
 }
 
-fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
+fn show(message: &suncord::plugin::json::Value) -> Result<(), String> {
    let json = message.to_pretty_text();
    let raw = message
       .get("content")
@@ -156,7 +156,7 @@ fn show(message: &sunbird::plugin::json::Value) -> Result<(), String> {
 
 struct ViewRaw;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [],
    tags: Hook,
    description: "Opens a message's raw text and JSON in a viewer",
@@ -180,7 +180,7 @@ impl Plugin for ViewRaw {
       Ok(())
    }
 
-   async fn ui_event(tag: Hook, event: Event, _place: sunbird::plugin::types::Place) {
+   async fn ui_event(tag: Hook, event: Event, _place: suncord::plugin::types::Place) {
       if matches!(event, Event::Dismissed) && tag == Hook::Root {
          PAGE.set(None);
          return;
@@ -214,7 +214,7 @@ impl Plugin for ViewRaw {
 
    async fn message_action(_tag: Hook, _child: Option<u32>, message: &Message) {
       let found = message.json();
-      if found.kind() != sunbird::plugin::json::Kind::Object {
+      if found.kind() != suncord::plugin::json::Kind::Object {
          toast("Message is not cached, nothing to show");
          return;
       }

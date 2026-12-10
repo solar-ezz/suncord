@@ -29,6 +29,7 @@ pub mod session;
 pub mod tabs;
 
 use std::{
+   borrow::Cow,
    collections::{
       BTreeMap,
       BTreeSet,
@@ -121,13 +122,13 @@ pub enum WasmError {
    Compile { name: String, message: String },
    #[error("{name}: imports {import}, which no grant provides")]
    UnknownImport { name: String, import: String },
-   #[error("{name}: the sunbird:manifest section is missing or not JSON")]
+   #[error("{name}: the suncord:manifest section is missing or not JSON")]
    Manifest { name: String },
-   #[error("{name}: needs Sunbird {min} or newer")]
+   #[error("{name}: needs Suncord {min} or newer")]
    TooOld { name: String, min: String },
    /// The plugin imports a function or type this host lacks. The WIT only
-   /// grows, so the plugin was built for a newer Sunbird.
-   #[error("{name}: needs a newer Sunbird ({detail})")]
+   /// grows, so the plugin was built for a newer Suncord.
+   #[error("{name}: needs a newer Suncord ({detail})")]
    Outdated { name: String, detail: String },
    #[error("{name}: {message}")]
    Start { name: String, message: String },
@@ -135,7 +136,7 @@ pub enum WasmError {
    NotStarted,
 }
 
-/// The `sunbird:manifest` custom section `sunbird_sdk::plugin!` writes.
+/// The `suncord:manifest` custom section `suncord_sdk::plugin!` writes.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
@@ -146,7 +147,8 @@ struct Manifest {
    author:      Option<String>,
    #[serde(default)]
    enabled:     Option<bool>,
-   min_sunbird: Option<String>,
+   #[serde(alias = "min_sunbird")]
+   min_suncord: Option<String>,
 }
 
 impl Manifest {
@@ -207,7 +209,7 @@ pub struct Guest {
 pub struct Shared {
    name:        String,
    permissions: Arc<Permissions>,
-   specs:       Mutex<Vec<bindings::sunbird::plugin::settings::Spec>>,
+   specs:       Mutex<Vec<bindings::suncord::plugin::settings::Spec>>,
    chosen:      Mutex<BTreeMap<String, Chosen>>,
    storage:     PathBuf,
    io:          Mutex<Io>,
@@ -235,7 +237,7 @@ pub struct Exports {
    account:       Option<handlers::account_handler::Guest>,
 }
 
-use bindings::exports::sunbird::plugin as handlers;
+use bindings::exports::suncord::plugin as handlers;
 
 impl Exports {
    fn load(
@@ -484,7 +486,7 @@ impl Host {
             // A thread the OS refuses leaves its share to the others, or to
             // the load loop.
             if let Err(err) = thread::Builder::new()
-               .name("sunbird-wasm-compile".to_owned())
+               .name("suncord-wasm-compile".to_owned())
                .spawn_scoped(scope, work)
             {
                log::warn!("wasm: could not start a compile thread: {err}");
@@ -525,7 +527,11 @@ impl Host {
    /// Compiles `bytes` and caches the code at `cached`.
    fn build(&self, name: &str, bytes: &[u8], cached: &Path) -> Result<Component, WasmError> {
       let started = Instant::now();
-      let component = Component::new(&self.engine, bytes).map_err(|err| {
+      let bytes = renamed_component(bytes).map_err(|err| WasmError::Compile {
+         name:    name.to_owned(),
+         message: err.to_string(),
+      })?;
+      let component = Component::new(&self.engine, bytes.as_ref()).map_err(|err| {
          WasmError::Compile {
             name:    name.to_owned(),
             message: format!("{err:#}"),
@@ -549,7 +555,7 @@ impl Host {
             continue;
          }
          let interface = import
-            .strip_prefix("sunbird:plugin/")
+            .strip_prefix("suncord:plugin/")
             .and_then(|rest| rest.split('@').next());
          let Some((_, grant)) =
             interface.and_then(|interface| GRANTED.iter().find(|(known, _)| *known == interface))
@@ -667,7 +673,7 @@ impl Host {
          version:     manifest.version,
          author:      manifest.author,
          default_off: manifest.enabled == Some(false),
-         min_sunbird: manifest.min_sunbird,
+         min_suncord: manifest.min_suncord,
       };
       let token = token();
       let plugin = Arc::new(Plugin {
@@ -1123,7 +1129,7 @@ impl Plugin {
             // Compiling can take a second, which the executor can't spend.
             let starting = Arc::clone(&plugin);
             if let Err(err) = std::thread::Builder::new()
-               .name("sunbird-wasm-restart".to_owned())
+               .name("suncord-wasm-restart".to_owned())
                .spawn(move || host.restart(&starting, token))
             {
                plugin.fail_start(token, format!("no restart thread: {err}"));
@@ -1264,10 +1270,10 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
          if !matches!(import.ty, wasmparser::ComponentTypeRef::Instance(_)) {
             continue;
          }
-         let interface = import
-            .name
-            .name
-            .strip_prefix("sunbird:plugin/")
+         let import_name = import.name.name;
+         let interface = import_name
+            .strip_prefix("suncord:plugin/")
+            .or_else(|| import_name.strip_prefix("sunbird:plugin/"))
             .and_then(|rest| rest.split('@').next());
          if let Some((_, grant)) =
             interface.and_then(|interface| GRANTED.iter().find(|(known, _)| *known == interface))
@@ -1279,13 +1285,48 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
    Ok(Permissions::Declared(grants))
 }
 
+fn renamed_component(bytes: &[u8]) -> Result<Cow<'_, [u8]>, wasmparser::BinaryReaderError> {
+   let mut result = Cow::Borrowed(bytes);
+   let mut depth = 0_usize;
+   let mut rename = |name: &str| {
+      const OLD: &str = "sunbird:plugin/";
+      const NEW: &[u8; OLD.len()] = b"suncord:plugin/";
+
+      if name.starts_with(OLD) {
+         let start = name.as_ptr().addr() - bytes.as_ptr().addr();
+         result.to_mut()[start..start + OLD.len()].copy_from_slice(NEW);
+      }
+   };
+
+   for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+      match payload? {
+         wasmparser::Payload::ModuleSection { .. } | wasmparser::Payload::ComponentSection { .. } => {
+            depth += 1;
+         },
+         wasmparser::Payload::End(_) => depth = depth.saturating_sub(1),
+         wasmparser::Payload::ComponentImportSection(imports) if depth == 0 => {
+            for import in imports {
+               rename(import?.name.name);
+            }
+         },
+         wasmparser::Payload::ComponentExportSection(exports) if depth == 0 => {
+            for export in exports {
+               rename(export?.name.name);
+            }
+         },
+         _ => {},
+      }
+   }
+   Ok(result)
+}
+
 /// The version a component's manifest names.
 #[must_use]
 pub fn version_of(bytes: &[u8]) -> Option<String> {
    manifest(bytes)?.version
 }
 
-/// The manifest of `bytes`, or why this Sunbird can't run them as plugin
+/// The manifest of `bytes`, or why this Suncord can't run them as plugin
 /// `name`.
 fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
    let manifest = manifest(bytes).ok_or_else(|| {
@@ -1294,7 +1335,7 @@ fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
       }
    })?;
    if manifest.platform.supported()
-      && let Some(min) = &manifest.min_sunbird
+      && let Some(min) = &manifest.min_suncord
       && crate::update::outdated(min)
    {
       return Err(WasmError::TooOld {
@@ -1305,19 +1346,21 @@ fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
    Ok(manifest)
 }
 
-/// The `min-sunbird` component `bytes` declare.
-pub(crate) fn min_sunbird(bytes: &[u8]) -> Option<String> {
-   manifest(bytes)?.min_sunbird
+/// The `min-suncord` component `bytes` declare.
+pub(crate) fn min_suncord(bytes: &[u8]) -> Option<String> {
+   manifest(bytes)?.min_suncord
 }
 
-/// Reads the `sunbird:manifest` custom section, which the core module carries
+/// Reads the `suncord:manifest` custom section, which the core module carries
 /// inside the component.
 fn manifest(bytes: &[u8]) -> Option<Manifest> {
    wasmparser::Parser::new(0)
       .parse_all(bytes)
       .find_map(|payload| {
          match payload.ok()? {
-            wasmparser::Payload::CustomSection(section) if section.name() == "sunbird:manifest" => {
+            wasmparser::Payload::CustomSection(section)
+               if matches!(section.name(), "suncord:manifest" | "sunbird:manifest") =>
+            {
                Some(section.data())
             },
             _ => None,
@@ -1331,13 +1374,29 @@ mod platform_tests {
    use super::*;
 
    #[test]
+   fn legacy_component_uses_suncord_interface_names() {
+      let engine = wasmtime::Engine::default();
+      let bytes = b"\0asm\x0d\0\x01\0\x07\x03\x01\x42\0\
+                    \x0a\x21\x01\0\x1csunbird:plugin/gateway@0.1.0\x05\0\
+                    \x0b\x22\x01\0\x1csunbird:plugin/gateway@0.1.0\x05\0\0";
+      let renamed = renamed_component(bytes).unwrap();
+      let component = Component::new(&engine, renamed.as_ref()).unwrap();
+      let ty = component.component_type();
+      let mut imports = ty.imports(&engine).map(|(name, _)| name);
+      let mut exports = ty.exports(&engine).map(|(name, _)| name);
+      assert_eq!(imports.next(), Some("suncord:plugin/gateway@0.1.0"));
+      assert_eq!(exports.next(), Some("suncord:plugin/gateway@0.1.0"));
+      assert!(matches!(renamed_component(renamed.as_ref()).unwrap(), Cow::Borrowed(_)));
+   }
+
+   #[test]
    fn foreign_component_stays_listed_without_a_session() {
       // A valid component containing only a manifest. It has no lifecycle export to start.
-      let section = b"\x10sunbird:manifest{\"platform\":\"unknown\", \"enabled\":false}";
+      let section = b"\x10suncord:manifest{\"platform\":\"unknown\", \"enabled\":false}";
       let mut bytes = b"\0asm\x0d\0\x01\0\0".to_vec();
       bytes.push(u8::try_from(section.len()).unwrap());
       bytes.extend(section);
-      let dir = std::env::temp_dir().join("sunbird-platform-test");
+      let dir = std::env::temp_dir().join("suncord-platform-test");
       let host = start(&dir).unwrap();
       let name = "unsupported-fixture";
       let checked = host.check(name, &bytes).unwrap();

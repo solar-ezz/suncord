@@ -22,7 +22,7 @@ use crate::{
    WasmDecorator,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::ui,
+      bindings::suncord::plugin::ui,
       lock,
       session::Session,
    },

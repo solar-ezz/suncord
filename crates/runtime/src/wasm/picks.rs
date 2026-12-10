@@ -12,7 +12,7 @@ use crate::{
    Picker,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::{
+      bindings::suncord::plugin::{
          messages,
          types::Place,
       },

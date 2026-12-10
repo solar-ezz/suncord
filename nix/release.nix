@@ -29,11 +29,11 @@ let
   date = commit.lastModifiedDate;
   part = start: length: builtins.substring start length date;
   stamp = {
-    SUNBIRD_VERSION = "${part 0 4}.${part 4 2}.${part 6 2}.${part 8 4}-${
+    SUNCORD_VERSION = "${part 0 4}.${part 4 2}.${part 6 2}.${part 8 4}-${
       builtins.substring 0 9 commit.rev
     }";
   }
-  // lib.optionalAttrs prerelease { SUNBIRD_PRERELEASE = toString commit.lastModified; };
+  // lib.optionalAttrs prerelease { SUNCORD_PRERELEASE = toString commit.lastModified; };
 
   release =
     craneLib: args: install:
@@ -69,7 +69,7 @@ let
           cargo.common
           // cargo.ndk target clangTarget
           // {
-            pname = "sunbird-android-${abi}";
+            pname = "suncord-android-${abi}";
             cargoExtraArgs = "--locked --target ${target} -p phoenix-loader";
             # `cargo ndk --link-builtins`.
             preConfigure = ''
@@ -94,13 +94,13 @@ let
         cargo.common
         // cargo.windows arch cargo.crtStatic
         // {
-          pname = "sunbird-windows-${arch}";
+          pname = "suncord-windows-${arch}";
           cargoExtraArgs = "--locked -p phoenix-loader -p phoenix-inject";
         }
       )
       ''
         install -Dm644 ${dir}/phoenix.dll $out/phoenix-windows-${arch}.dll
-        install -Dm755 ${dir}/phoenix-inject.exe $out/sunbird-windows-${arch}.exe
+        install -Dm755 ${dir}/phoenix-inject.exe $out/suncord-windows-${arch}.exe
       '';
 
   # Linked against glibc 2.35, Ubuntu 22.04's, so the loader starts anywhere Discord's AppImage does.
@@ -123,7 +123,7 @@ let
         inherit (cargo.common) src version;
         # An arm64 agent cannot build an x86-64 vendor tree that a new Cargo.lock left uncached.
         cargoVendorDir = cargo.vendor craneLib;
-        pname = "sunbird-linux-${arch}";
+        pname = "suncord-linux-${arch}";
         strictDeps = true;
         # sunhook-sys compiles with `clang` by name, and zig links.
         nativeBuildInputs = [
@@ -187,14 +187,14 @@ let
   committed = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
-      ../scripts/sunbird-linux.sh
-      ../scripts/sunbird-macos.sh
+      ../scripts/suncord-linux.sh
+      ../scripts/suncord-macos.sh
       ../scripts/install-discord.sh
       (lib.fileset.fileFilter (file: lib.hasPrefix "frida-" file.name) ../web/plugins)
     ];
   };
 
-  natives = pkgs.runCommand "sunbird-site-natives" { } ''
+  natives = pkgs.runCommand "suncord-site-natives" { } ''
     mkdir $out
     cp ${committed}/scripts/* ${committed}/web/plugins/frida-* $out/
     ${lib.concatMapStrings (part: "cp ${part}/* $out/\n") (
@@ -207,12 +207,12 @@ let
     cp ${steppingStone "armv7" "sha256-zF87o8oHdmEAGUA32FpBUT0opbu7eVZHQxnFOYh6fZg="} $out/libphoenix-armv7.so
     ${lib.optionalString prerelease ''
       # The Windows launcher updates itself only from the latest release, which is always stable.
-      rm $out/sunbird-windows-*.exe
+      rm $out/suncord-windows-*.exe
     ''}
   '';
 
   # web/external.json pins each release's external.json, which pins its plugin files.
-  downloads = pkgs.linkFarm "sunbird-external-plugins" (
+  downloads = pkgs.linkFarm "suncord-external-plugins" (
     lib.concatMap (
       {
         repo,
@@ -264,13 +264,13 @@ let
           cp work/${release}/plugins/* work/${release}/version.json $out/${release}/
         '';
     in
-    pkgs.runCommand "sunbird-old-loaders" { } (
+    pkgs.runCommand "suncord-old-loaders" { } (
       "mkdir $out\n" + lib.concatStrings (lib.mapAttrsToList unpack releases)
     );
 
   site = packages.plugins.override { inherit natives downloads loaders; };
 in
-pkgs.runCommand "sunbird-site${lib.optionalString prerelease "-prerelease"}"
+pkgs.runCommand "suncord-site${lib.optionalString prerelease "-prerelease"}"
   {
     nativeBuildInputs = [ pkgs.gnutar ];
     passthru = {
@@ -291,7 +291,7 @@ pkgs.runCommand "sunbird-site${lib.optionalString prerelease "-prerelease"}"
       # Google Safe Browsing flagged the whole site for serving the unsigned launchers, so they ship as
       # release assets, with the Linux loaders, whose release URLs never change bytes for Nix fetches.
       mkdir $out/assets
-      mv web/plugins/sunbird-windows-*.exe $out/assets/
+      mv web/plugins/suncord-windows-*.exe $out/assets/
       cp web/plugins/libphoenix-linux-*.so $out/assets/
     ''}
     tar --sort=name --mtime=@${toString commit.lastModified} --owner=0 --group=0 --numeric-owner \

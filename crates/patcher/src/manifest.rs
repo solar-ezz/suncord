@@ -133,7 +133,7 @@ fn chunks(bytes: Bytes<'_>, len: usize) -> Result<Vec<Chunk>, Error> {
 }
 
 /// Patches the manifest for `package` and `label`. An open `gate` also asks
-/// for the install permission Sunbird's updater needs.
+/// for the install permission Suncord's updater needs.
 pub fn patch(
    source: &[u8],
    package: &str,

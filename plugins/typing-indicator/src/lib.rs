@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    gateway::{
       Filter,
       Payload,
@@ -23,7 +23,7 @@ use sunbird::plugin::{
       decorate,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Decoration,
    Event,
 };
@@ -90,7 +90,7 @@ fn prune(channel_id: u64, user_id: Option<u64>) {
 
 struct TypingIndicator;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "windows",
    grants: [gateway],
    description: "Shows a typing icon at the end of a channel's row in the channel list while someone types in it (Desktop Phoenix on Windows)",

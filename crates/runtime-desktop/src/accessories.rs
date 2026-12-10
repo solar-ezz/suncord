@@ -386,7 +386,7 @@ fn ensure_worker() -> &'static mpsc::Sender<u64> {
    WORKER_TX.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<u64>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-msg-acc".to_owned())
+         .name("suncord-msg-acc".to_owned())
          .spawn(move || {
             while let Ok(id) = rx.recv() {
                let mut any_visible = false;
@@ -545,7 +545,7 @@ pub fn invalidate_discord_windows() {
    let worker = WORKER.get_or_init(|| {
       let (tx, rx) = mpsc::channel::<()>();
       let _ = std::thread::Builder::new()
-         .name("sunbird-redraw".to_owned())
+         .name("suncord-redraw".to_owned())
          .spawn(move || {
             while rx.recv().is_ok() {
                PENDING.store(false, Ordering::Release);

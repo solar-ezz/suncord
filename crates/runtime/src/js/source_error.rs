@@ -29,7 +29,7 @@ pub enum At {
    Line { line: usize, column: usize },
    /// After the last line, where a missing `}` or `)` shows.
    End,
-   /// Nowhere in the source, like a header asking for a newer Sunbird.
+   /// Nowhere in the source, like a header asking for a newer Suncord.
    Nowhere,
 }
 

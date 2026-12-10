@@ -1,4 +1,4 @@
-//! The one dependency a Sunbird wasm plugin needs. `sunbird_sdk::plugin` and
+//! The one dependency a Suncord wasm plugin needs. `suncord_sdk::plugin` and
 //! the derives expand to paths through this crate, so a plugin's
 //! `wit-bindgen` and allocator always match the SDK's.
 //!
@@ -7,7 +7,7 @@
 //! before it keep loading. [`Event`], [`Tweak`], [`Api`], [`Slot`] and
 //! [`Decoration`] type the names this SDK knows.
 
-pub use sunbird_sdk_macros::{
+pub use suncord_sdk_macros::{
    Choice,
    FromJson,
    Settings,

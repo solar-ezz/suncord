@@ -3,8 +3,8 @@ use std::{
    collections::VecDeque,
 };
 
-use exports::sunbird::plugin::rewrite_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::rewrite_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -38,7 +38,7 @@ use sunbird::plugin::{
    rewrite::intercept,
    ui::toast,
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Event,
 };
@@ -47,7 +47,7 @@ const OWN_MESSAGES_MAX: usize = 512;
 const TOP_UP_PAGES: usize = 3;
 const TOP_UP_BUDGET_MS: u64 = 2500;
 
-#[derive(Clone, sunbird_sdk::Settings)]
+#[derive(Clone, suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "blockedWords",
@@ -395,7 +395,7 @@ async fn full_page(
       }
       let next_anchor = anchor?;
       let response =
-         sunbird::plugin::discord::get(format!("{channel_path}?limit=100&{direction}={next_anchor}"))
+         suncord::plugin::discord::get(format!("{channel_path}?limit=100&{direction}={next_anchor}"))
             .await
             .ok()?;
       if !(200..300).contains(&response.status) {
@@ -437,7 +437,7 @@ async fn full_page(
    Some(kept)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    MessageCreate,
    MessageUpdate,
@@ -447,7 +447,7 @@ enum Hook {
 
 struct BlockKeywords;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [rewrite, discord_write],
@@ -515,7 +515,7 @@ impl Plugin for BlockKeywords {
       tag: Hook,
       request: Request,
       status: u16,
-      body: &sunbird::plugin::entities::Body,
+      body: &suncord::plugin::entities::Body,
    ) -> Option<Response> {
       if tag != Hook::MessagesGet || !(200..300).contains(&status) {
          return None;

@@ -139,7 +139,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("Sunbird", &format!("Copied {url}"));
+               Os::notify("Suncord", &format!("Copied {url}"));
             }
          },
          Self::OpenPlugins => {
@@ -153,7 +153,7 @@ impl TrayAction {
 }
 
 /// What the OS's notifications can show beyond a title and body. Whatever is
-/// missing falls back to Sunbird's own pages.
+/// missing falls back to Suncord's own pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NotifyCaps {
    /// Buttons, whose presses reach [`set_notification_handler`]'s handler.
@@ -238,8 +238,8 @@ trait DesktopHost {
       false
    }
 
-   /// The installed Sunbird launcher that starts Discord with the loader:
-   /// `sunbird.exe`, the Linux `sunbird` script, or `Sunbird.app`.
+   /// The installed Suncord launcher that starts Discord with the loader:
+   /// `suncord.exe`, the Linux `suncord` script, or `Suncord.app`.
    fn launcher() -> Option<PathBuf> {
       None
    }
@@ -279,7 +279,7 @@ pub fn start_tray(config: TrayConfig) {
    Os::start_tray();
 }
 
-/// The `DevTools` shortcut as Sunbird's pages name it: Command on macOS, where
+/// The `DevTools` shortcut as Suncord's pages name it: Command on macOS, where
 /// Control-Shift-X would be out of place, Control elsewhere.
 pub const DEVTOOLS_SHORTCUT: &str = if cfg!(target_os = "macos") {
    "Cmd+Shift+X"
@@ -326,7 +326,7 @@ pub fn f1_taken() -> bool {
    TAKE_F1.load(Ordering::Relaxed)
 }
 
-/// Opens the Sunbird `DevTools` / Runtime Console in the default browser
+/// Opens the Suncord `DevTools` / Runtime Console in the default browser
 /// ([`DEVTOOLS_SHORTCUT`] while Discord Phoenix is focused).
 pub fn open_devtools() {
    if let Some(config) = config() {
@@ -356,12 +356,12 @@ pub struct Pick {
 
 impl Pick {
    pub const PLUGIN: Self = Self {
-      title:      "Install Sunbird Plugin (.js, .wasm)",
-      label:      "Sunbird Plugins",
+      title:      "Install Suncord Plugin (.js, .wasm)",
+      label:      "Suncord Plugins",
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import Sunbird Theme (.css, .json)",
+      title:      "Import Suncord Theme (.css, .json)",
       label:      "Themes",
       extensions: &["css", "json"],
    };
@@ -443,23 +443,23 @@ pub fn confirm(title: &str, body: &str) -> bool {
    Os::confirm(title, body)
 }
 
-/// The installed Sunbird launcher, when there is one.
+/// The installed Suncord launcher, when there is one.
 #[must_use]
 pub fn launcher() -> Option<PathBuf> {
    Os::launcher()
 }
 
-/// Adds or removes the OS entry that starts Sunbird's launcher at login.
+/// Adds or removes the OS entry that starts Suncord's launcher at login.
 pub fn set_autostart(mode: Autostart) -> Result<(), Error> {
    Os::set_autostart(mode)
 }
 
-/// Makes `discord://` links open Discord with Sunbird.
+/// Makes `discord://` links open Discord with Suncord.
 pub fn claim_links() -> Result<(), Error> {
    Os::claim_links()
 }
 
-/// Makes Discord's own "open on startup" switch start Discord with Sunbird.
+/// Makes Discord's own "open on startup" switch start Discord with Suncord.
 pub fn claim_startup() -> Result<(), Error> {
    Os::claim_startup()
 }
@@ -482,7 +482,7 @@ fn pressed(tag: &str, button: &str) {
    if let Some(&handler) = NOTIFICATION_HANDLER.get() {
       let (tag, button) = (tag.to_owned(), button.to_owned());
       let _ = std::thread::Builder::new()
-         .name("sunbird-notification".to_owned())
+         .name("suncord-notification".to_owned())
          .spawn(move || handler(&tag, &button));
    }
 }
@@ -511,7 +511,7 @@ pub fn progress(progress: &Progress<'_>) -> bool {
 pub fn toast(message: &str) {
    log::info!("[toast] {message}");
    if !in_app(message, None) {
-      Os::notify("Sunbird", message);
+      Os::notify("Suncord", message);
    }
 }
 
@@ -527,7 +527,7 @@ pub fn notify(title: &str, body: Option<&str>) {
       _ => {
          log::info!("[notify] {title}");
          if !in_app(title, None) {
-            Os::notify("Sunbird", title);
+            Os::notify("Suncord", title);
          }
       },
    }
@@ -555,7 +555,7 @@ mod tests {
 
    #[test]
    fn dashboard_html_is_embedded() {
-      assert!(DASHBOARD_HTML.contains("<title>Sunbird"));
+      assert!(DASHBOARD_HTML.contains("<title>Suncord"));
       assert!(DASHBOARD_HTML.contains("/eval"));
       assert!(DASHBOARD_HTML.contains("/logs"));
    }

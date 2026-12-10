@@ -1,17 +1,17 @@
 //! `phoenix.native.load` and `call`: a plugin's own native library.
 //!
-//! The library runs with everything Sunbird reaches, so a plugin declaring
+//! The library runs with everything Suncord reaches, so a plugin declaring
 //! `native` gets it only after the user accepts it in a dialog, and keeps it
 //! until it is uninstalled or installed again. An update that loads a library
 //! the user hasn't accepted asks again.
 //!
-//! A library exports `sunbird_native_init(*const Api) -> i32` (0 on success),
-//! optionally `sunbird_native_unload()`, and the functions `call` names as
+//! A library exports `suncord_native_init(*const Api) -> i32` (0 on success),
+//! optionally `suncord_native_unload()`, and the functions `call` names as
 //! [`Call`]. Libraries stay mapped once loaded (a thread may still run their
 //! code), so a reload calls `init` again on the same image, after
-//! `sunbird_native_unload` ran and every hook came off.
+//! `suncord_native_unload` ran and every hook came off.
 //!
-//! A library that also exports `sunbird_native_early(*const Api) -> i32` gets
+//! A library that also exports `suncord_native_early(*const Api) -> i32` gets
 //! it from the loader's constructor on later starts, before Discord's own code
 //! runs ([`load_early`]), for setup that can't wait for plugins (a Vulkan layer
 //! named before the instance exists, say). The first load asks for a restart.
@@ -65,8 +65,8 @@ use crate::{
 /// Bumped when [`Api`] changes in a way an older library would misread.
 pub const ABI_VERSION: u32 = 1;
 
-/// What `sunbird_native_init` receives. `context` goes back into `hook` and
-/// `unhook`, so Sunbird knows which plugin's library hooked what.
+/// What `suncord_native_init` receives. `context` goes back into `hook` and
+/// `unhook`, so Suncord knows which plugin's library hooked what.
 #[repr(C)]
 pub struct Api {
    pub version:       u32,
@@ -74,7 +74,7 @@ pub struct Api {
    /// Logs `text` (UTF-8, `len` bytes) as the plugin: 0 error, 1 warn, 2 info,
    /// 3 debug.
    pub log:           unsafe extern "C" fn(context: usize, level: u32, text: *const u8, len: usize),
-   /// Hooks `target` with Sunbird's own `ShadowHook`, which refuses a second
+   /// Hooks `target` with Suncord's own `ShadowHook`, which refuses a second
    /// hook on one function. The original's entry lands in `original` before
    /// the jump is written, so `original` stays valid while hooked. Returns 0
    /// on success. Every hook comes off when the plugin unloads.
@@ -87,7 +87,7 @@ pub struct Api {
    /// Removes the hook on `target`. Returns 0 on success.
    pub unhook:        unsafe extern "C" fn(context: usize, target: *mut c_void) -> i32,
    /// Answers `what` (UTF-8, `len` bytes) through `reply`, as [`Call`] does.
-   /// Returns 0 when it knows `what`. `home` is Sunbird's home folder, and on
+   /// Returns 0 when it knows `what`. `home` is Suncord's home folder, and on
    /// Desktop `draw-hooked` is `true` once [`Api::observe_draw`] callbacks
    /// run.
    pub query: unsafe extern "C" fn(
@@ -151,7 +151,7 @@ pub struct Api {
    /// (`drawing != 0`), or why it stopped (`reason`, UTF-8, `len` bytes, may
    /// be null). While no library draws there, a theme with a background
    /// shader shows its surfaces opaque, so Discord never turns see-through.
-   /// Sunbird forgets it on unload. Builds without it answer nothing to
+   /// Suncord forgets it on unload. Builds without it answer nothing to
    /// `query("backdrop")`, so ask that before reading this field. Returns 0
    /// on success.
    pub backdrop:
@@ -225,7 +225,7 @@ static DECLINED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Plugins the user accepted this run, whose libraries are accepted as they
 /// load until the plugin updates.
 static PINNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-/// Libraries whose `sunbird_native_early` ran in this process, by hash.
+/// Libraries whose `suncord_native_early` ran in this process, by hash.
 static EARLY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// The libraries each plugin ran when Discord last closed, as [`load_early`]
 /// read them.
@@ -234,7 +234,7 @@ static RAN_LAST: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap
 static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Whether this run already offered a restart.
 static RESTART_OFFERED: AtomicBool = AtomicBool::new(false);
-/// Sunbird's home, for [`load_early`], which runs before the runtime starts.
+/// Suncord's home, for [`load_early`], which runs before the runtime starts.
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 /// Draw callbacks by library id. Read on every frame, written rarely.
 static DRAWS: RwLock<Vec<(usize, DrawCallback)>> = RwLock::new(Vec::new());
@@ -458,7 +458,7 @@ fn ask(plugin: &str, library: Option<&str>) {
       };
       let message = format!(
          "{opening} Native code can do anything Discord can: read your messages and token, act as \
-          you, and run programs on this device. Sunbird cannot check or limit it. Allow it only \
+          you, and run programs on this device. Suncord cannot check or limit it. Allow it only \
           if you trust whoever made {plugin}."
       );
       let picked = platform.choose(Some(&title), Some(&message), &[
@@ -563,7 +563,7 @@ fn offer_restart(owner: &str) {
 }
 
 /// Starts, from the loader's constructor, the libraries accepted plugins ran
-/// when Discord last closed, through their `sunbird_native_early`. A library
+/// when Discord last closed, through their `suncord_native_early`. A library
 /// without it waits for its plugin's `load`.
 pub fn load_early(home: &Path) {
    let _ = HOME.set(home.to_owned());
@@ -589,7 +589,7 @@ pub fn load_early(home: &Path) {
          };
          // SAFETY: `handle` is live, and the export has the documented
          // signature.
-         let Some(early) = (unsafe { symbol::<Init>(handle, "sunbird_native_early") }) else {
+         let Some(early) = (unsafe { symbol::<Init>(handle, "suncord_native_early") }) else {
             continue;
          };
          let id = register(owner, sha256, handle, true);
@@ -604,7 +604,7 @@ pub fn load_early(home: &Path) {
             log::info!("[{owner}] started native library {} early", path.display());
          } else {
             retire(id, false);
-            log::error!("[{owner}] sunbird_native_early returned {status}");
+            log::error!("[{owner}] suncord_native_early returned {status}");
          }
       }
    }
@@ -627,7 +627,7 @@ fn register(owner: &str, sha256: &str, handle: usize, awaiting: bool) -> usize {
 }
 
 /// Marks library `id` gone and takes its hooks off, running its
-/// `sunbird_native_unload` first when `unload` is set and it was live.
+/// `suncord_native_unload` first when `unload` is set and it was live.
 fn retire(id: usize, unload: bool) {
    let (handle, hooks) = {
       let mut libraries = LIBRARIES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -645,7 +645,7 @@ fn retire(id: usize, unload: bool) {
    // SAFETY: `handle` is a library `os::open` loaded and never closed, and the
    // export has the documented signature.
    if let Some(unload) =
-      handle.and_then(|handle| unsafe { symbol::<Unload>(handle, "sunbird_native_unload") })
+      handle.and_then(|handle| unsafe { symbol::<Unload>(handle, "suncord_native_unload") })
    {
       // SAFETY: as above.
       unsafe { unload() };
@@ -677,7 +677,7 @@ const fn api(id: usize) -> Api {
 
 /// Whether a live library draws behind Discord's window. A library that
 /// never said, from before [`Api::backdrop`], counts as drawing while it has
-/// a draw callback, as Sunbird trusted it before.
+/// a draw callback, as Suncord trusted it before.
 #[must_use]
 pub fn backdrop() -> Backdrop {
    let drawn = DRAWS
@@ -712,7 +712,7 @@ pub fn backdrop() -> Backdrop {
 /// changed. Off the caller's thread, which can be inside a window's draw.
 fn backdrop_changed() {
    let spawned = std::thread::Builder::new()
-      .name("sunbird-backdrop".to_owned())
+      .name("suncord-backdrop".to_owned())
       .spawn(|| {
          if let Some(platform) = crate::platform() {
             platform.backdrop_changed();
@@ -883,7 +883,7 @@ const fn shared_index() -> usize {
 }
 
 /// What native libraries saved with [`Api::cache`], for one build of the host
-/// binary, in `native-locators.json` under Sunbird's home.
+/// binary, in `native-locators.json` under Suncord's home.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Saved {
    /// The host binary's path, size and modification time.
@@ -1256,8 +1256,8 @@ pub(crate) fn load(owner: &str, url: &str, sha256: &str) -> Result<usize, String
    // matched what the plugin pinned.
    let handle = unsafe { os::open(&path) }?;
    // SAFETY: `handle` is live, and the export has the documented signature.
-   let init = unsafe { symbol::<Init>(handle, "sunbird_native_init") }
-      .ok_or("the library exports no sunbird_native_init")?;
+   let init = unsafe { symbol::<Init>(handle, "suncord_native_init") }
+      .ok_or("the library exports no suncord_native_init")?;
    // `init` runs again on the same image, which forgets what an earlier
    // `init` hooked, so an earlier load still live (a reload that skipped
    // `unload`) comes off first, or its hooks would refuse the new ones.
@@ -1299,7 +1299,7 @@ pub(crate) fn load(owner: &str, url: &str, sha256: &str) -> Result<usize, String
       return Err(if status == 0 {
          "the plugin unloaded while its library loaded".to_owned()
       } else {
-         format!("sunbird_native_init returned {status}")
+         format!("suncord_native_init returned {status}")
       });
    }
    log::info!("[{owner}] loaded native library {}", path.display());
@@ -1329,7 +1329,7 @@ pub(crate) fn load(owner: &str, url: &str, sha256: &str) -> Result<usize, String
       .unwrap_or_else(PoisonError::into_inner)
       .contains(sha256);
    // SAFETY: as above.
-   if !started_early && unsafe { symbol::<Init>(handle, "sunbird_native_early") }.is_some() {
+   if !started_early && unsafe { symbol::<Init>(handle, "suncord_native_early") }.is_some() {
       offer_restart(owner);
    }
    Ok(id)

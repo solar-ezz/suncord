@@ -1,5 +1,5 @@
-//! `launcher.conf` in Sunbird's home: `key=value` lines that the launchers
-//! read too (`crates/inject`, `scripts/sunbird-{linux,macos}.sh`), so it stays
+//! `launcher.conf` in Suncord's home: `key=value` lines that the launchers
+//! read too (`crates/inject`, `scripts/suncord-{linux,macos}.sh`), so it stays
 //! plain enough for `/bin/sh` and needs no parser crate there.
 
 use std::{
@@ -20,7 +20,7 @@ use phoenix_ui_desktop::Autostart;
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
    pub onboarded:          bool,
-   /// The OS starts Sunbird's launcher at login.
+   /// The OS starts Suncord's launcher at login.
    pub auto_start:         bool,
    /// Windows opens Discord in the tray at login.
    pub start_minimized:    bool,
@@ -196,7 +196,7 @@ pub fn save_channel(channel: Channel) -> Result<(), String> {
 pub fn save_or_report() {
    if let Err(err) = save() {
       log::warn!("launcher.conf: {err}");
-      phoenix_ui_desktop::toast(&format!("Could not save Sunbird's startup settings: {err}"));
+      phoenix_ui_desktop::toast(&format!("Could not save Suncord's startup settings: {err}"));
    }
 }
 

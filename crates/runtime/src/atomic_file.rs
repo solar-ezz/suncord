@@ -36,7 +36,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
    }
    let (tmp, mut file) = loop {
       let id = NEXT.fetch_add(1, Ordering::Relaxed);
-      let tmp = path.with_file_name(format!(".sunbird-{}-{id}.tmp", std::process::id()));
+      let tmp = path.with_file_name(format!(".suncord-{}-{id}.tmp", std::process::id()));
       let mut options = OpenOptions::new();
       options.write(true).create_new(true);
       #[cfg(unix)]

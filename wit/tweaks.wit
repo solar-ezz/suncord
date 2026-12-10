@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// Switches that stay on while any plugin holds them. Desktop has most of them, phones have
 /// `no-haptics` and `hide`.

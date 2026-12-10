@@ -870,17 +870,17 @@ mod macos {
       }
 
       /// Points Discord's relaunch after an update at the launcher in
-      /// `$SUNBIRD`, set by the copy's Info.plist, since the updated bundle is
+      /// `$SUNCORD`, set by the copy's Info.plist, since the updated bundle is
       /// signed by Discord again and ignores the loader.
       fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-         const SCRIPT: &[u8] = br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${SUNBIRD:-$1}";rm -rf "$2""#;
+         const SCRIPT: &[u8] = br#"while kill -0 $0 2>&-;do sleep .2;done;/usr/bin/open -n "${SUNCORD:-$1}";rm -rf "$2""#;
 
          let at = match crate::located::get("macos::relaunch_script", || {
             phoenix_sigs::locate::macos::relaunch_script(ix)
          }) {
             Ok(at) => at,
             Err(err) => {
-               log::warn!("relaunch: {err}, an update restarts without Sunbird");
+               log::warn!("relaunch: {err}, an update restarts without Suncord");
                return;
             },
          };
@@ -889,7 +889,7 @@ mod macos {
          // SAFETY: a string no thread reads while the loader's constructor
          // runs, replaced by one of the same length.
          match unsafe { image.write_code(at, &script) } {
-            Ok(()) => log::info!("relaunch: Discord's updater restarts through Sunbird"),
+            Ok(()) => log::info!("relaunch: Discord's updater restarts through Suncord"),
             Err(err) => log::warn!("relaunch: {err}"),
          }
       }

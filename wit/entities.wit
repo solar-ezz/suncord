@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// Discord's objects inside a payload the host parsed once. Getters read the host's copy, setters
 /// change it, and every field a plugin never names passes through as Discord sent it.

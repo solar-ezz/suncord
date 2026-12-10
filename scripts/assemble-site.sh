@@ -1,5 +1,5 @@
 #!/bin/sh
-# Assembles what GitHub Pages serves at assets.sunbird.tools from GitHub
+# Assembles what GitHub Pages serves at solar-ezz.github.io/suncord from GitHub
 # Releases: the latest release's site.tar.gz at the root (stable) and the
 # prerelease-build release's under prerelease/, each beside its archive,
 # which sunbird-tools/site builds from.
@@ -7,7 +7,7 @@
 # Each archive's discord.json (the Discord builds that channel's release is
 # tested with) goes beside its version.json. Archives built before they held
 # one (v0.7.1) serve none, and the runtime then reads stable's pins from
-# update.sunbird.tools: a copy of a branch's web/discord.json taken now could
+# the Suncord repository: a copy of a branch's web/discord.json taken now could
 # pin builds the archived loader was never tested with.
 #
 #   sh scripts/assemble-site.sh <dist>
@@ -25,7 +25,7 @@
 set -eu
 
 dist=${1:-}
-repo=${GITHUB_REPOSITORY:-sunbird-tools/sunbird}
+repo=${GITHUB_REPOSITORY:-solar-ezz/suncord}
 [ -n "$dist" ] || { echo "usage: $0 <dist>" >&2; exit 1; }
 fields='[.tag_name, .draft, .prerelease, any(.assets[]; .name == "site.tar.gz")] | map(tostring) | @tsv'
 

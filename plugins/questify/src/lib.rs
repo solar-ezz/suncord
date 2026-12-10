@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    discord::{
       Endpoint,
       Interceptor,
@@ -18,7 +18,7 @@ use sunbird::plugin::{
    ui::notify,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Choice)]
 enum Hide {
    #[choice(value = "none", label = "None")]
    None,
@@ -28,7 +28,7 @@ enum Hide {
    All,
 }
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "notify",
@@ -47,7 +47,7 @@ struct Options {
 }
 
 /// Quest ids already announced as new, and as ready to claim.
-#[derive(Default, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
+#[derive(Default, suncord_sdk::FromJson, suncord_sdk::ToJson)]
 struct Known {
    seen:  Vec<String>,
    ready: Vec<String>,
@@ -150,7 +150,7 @@ fn announce(quests: &[Value], me: u64) {
 
 struct Questify;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    settings: Options,
    grants: [discord_write],
    description: "Notifies you of new and finished quests, and hides the ones you don't want",

@@ -716,7 +716,7 @@ unsafe fn star_layer(
       s.float(s.at.opacity, 0.0);
    });
    let shown = |s: &gpui::Style| s.float(s.at.opacity, 1.0);
-   if !gpui::hover_style(&mut layer, "sunbird-video-star", shown)
+   if !gpui::hover_style(&mut layer, "suncord-video-star", shown)
       || !gpui::push_any(&mut layer, &mut star)
    {
       // ponytail: leaks this Div and star, then stops trying.
@@ -888,7 +888,7 @@ unsafe fn add_poster_star(node: usize, media: Media, found: &FavoriteMedia) -> O
    let poster = found.poster.as_ref()?;
    // SAFETY: forwarded from the caller.
    let star = unsafe { Star::new(media, found, poster) }?;
-   let key = format!("sunbird-star-{:x}", key(&star.favorite.src));
+   let key = format!("suncord-star-{:x}", key(&star.favorite.src));
    // Discord frees the `Rc`, and drops the Star through `STAR_VTABLE`.
    let rc = gpui::alloc_rc_u64(Box::into_raw(star) as u64)?;
    let mut element = Scratch::<POSTER_ELEMENT_CAP>::zeroed();

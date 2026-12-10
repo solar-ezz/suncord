@@ -33,7 +33,7 @@ use serde::{
    Serialize,
 };
 
-const MANIFEST: &str = "sunbird:manifest";
+const MANIFEST: &str = "suncord:manifest";
 
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
@@ -74,7 +74,7 @@ enum Build {
    Dev,
 }
 
-/// What `sunbird_sdk::plugin!` wrote, as `web/tools/bundle-plugins.ts` lists
+/// What `suncord_sdk::plugin!` wrote, as `web/tools/bundle-plugins.ts` lists
 /// it.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -141,7 +141,7 @@ fn pack(plugins: &[PathBuf], out: &Path, build: Build) -> misstep::Result<Vec<Pa
       cargo
          .env(
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
-            "-Cpanic=abort --cfg sunbird_dev",
+            "-Cpanic=abort --cfg suncord_dev",
          )
          .env("CARGO_PROFILE_RELEASE_STRIP", "false");
    }
@@ -226,15 +226,15 @@ fn finish(name: &str, target: &Path, out: &Path, build: Build) -> misstep::Resul
    }
    let module = std::fs::read(&optimized).with_context(|| optimized.display().to_string())?;
    let listed = manifest(&module)
-      .context("the module has no sunbird:manifest section, call sunbird_sdk::plugin!")?
-      .context("sunbird:manifest needs description, version and author")?;
+      .context("the module has no suncord:manifest section, call suncord_sdk::plugin!")?
+      .context("suncord:manifest needs description, version and author")?;
    let component = wit_component::ComponentEncoder::default()
       .module(&module)
       .and_then(|encoder| encoder.validate(true).encode())
       .map_err(|err| report!("wrapping the module: {err:#}"))?;
    manifest(&component)
-      .context("wrapping dropped the sunbird:manifest section")?
-      .context("wrapping broke the sunbird:manifest section")?;
+      .context("wrapping dropped the suncord:manifest section")?
+      .context("wrapping broke the suncord:manifest section")?;
    std::fs::write(out.join(format!("{name}.wasm")), component)?;
    Ok(Packed {
       name:     name.to_owned(),

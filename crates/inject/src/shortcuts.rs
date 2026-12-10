@@ -3,7 +3,7 @@
 //!
 //! Discord's own shortcuts are pointed at the launcher too. Pinning Discord's
 //! window copies its Start Menu shortcut, so once Discord crashed or quit,
-//! that pin and the Start Menu entry would start it without Sunbird, at the
+//! that pin and the Start Menu entry would start it without Suncord, at the
 //! access gate.
 
 use std::{
@@ -224,10 +224,10 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
    let links = [
-      (programs.join("Sunbird.lnk"), "", "Discord with Sunbird"),
-      (desktop.join("Sunbird.lnk"), "", "Discord with Sunbird"),
+      (programs.join("Suncord.lnk"), "", "Discord with Suncord"),
+      (desktop.join("Suncord.lnk"), "", "Discord with Suncord"),
       (
-         programs.join("Sunbird (access gate only).lnk"),
+         programs.join("Suncord (access gate only).lnk"),
          "--no-runtime",
          "Discord past the access gate, without plugins",
       ),
@@ -299,7 +299,7 @@ fn links() -> misstep::Result<Vec<PathBuf>> {
       .collect())
 }
 
-/// Shortcuts that may start Discord. Sunbird's own are left out.
+/// Shortcuts that may start Discord. Suncord's own are left out.
 fn discord_links() -> misstep::Result<Vec<PathBuf>> {
    Ok(links()?
       .into_iter()
@@ -307,7 +307,7 @@ fn discord_links() -> misstep::Result<Vec<PathBuf>> {
          !path
             .file_name()
             .and_then(OsStr::to_str)
-            .is_some_and(|name| name.starts_with("Sunbird"))
+            .is_some_and(|name| name.starts_with("Suncord"))
       })
       .collect())
 }

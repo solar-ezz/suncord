@@ -1,4 +1,4 @@
-//! The first-launch modal: how the launcher starts Sunbird, saved to
+//! The first-launch modal: how the launcher starts Suncord, saved to
 //! `launcher.conf` however it is closed. A modal hook that installed but never
 //! draws is a silent failure only this notices, so a modal that stays undrawn
 //! hands over to [`crate::recovery`].
@@ -45,7 +45,7 @@ static ANSWERED: AtomicBool = AtomicBool::new(false);
 /// Shows the modal once Discord draws, on a thread of its own.
 pub fn start() {
    let _ = thread::Builder::new()
-      .name("sunbird-onboarding".to_owned())
+      .name("suncord-onboarding".to_owned())
       .spawn(run);
 }
 
@@ -90,25 +90,25 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "Welcome to Sunbird".to_owned(),
+      title:    "Welcome to Suncord".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "Sunbird is running inside Discord. Choose how it starts; you can change this \
-                    any time in User Settings -> Sunbird -> General."
+            text:  "Suncord is running inside Discord. Choose how it starts; you can change this \
+                    any time in User Settings -> Suncord -> General."
                .to_owned(),
          },
          switch(
-            "sunbird-onboard-auto-start",
-            "Start Sunbird on login",
-            "Open Discord with Sunbird when you sign in to your computer.",
+            "suncord-onboard-auto-start",
+            "Start Suncord on login",
+            "Open Discord with Suncord when you sign in to your computer.",
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
-            "sunbird-onboard-auto-update",
-            "Auto-update Sunbird on launch",
-            "Download the newest Sunbird loader each time the launcher starts Discord.",
+            "suncord-onboard-auto-update",
+            "Auto-update Suncord on launch",
+            "Download the newest Suncord loader each time the launcher starts Discord.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),

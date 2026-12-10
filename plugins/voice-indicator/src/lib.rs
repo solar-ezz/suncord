@@ -8,7 +8,7 @@ use base64::{
    Engine,
    engine::general_purpose::STANDARD,
 };
-use sunbird::plugin::{
+use suncord::plugin::{
    gateway::{
       Filter,
       Payload,
@@ -32,12 +32,12 @@ use sunbird::plugin::{
       decorate,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Decoration,
    Event,
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "memberList",
@@ -55,7 +55,7 @@ struct Options {
    message_headers: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    Voice,
    Guild,
@@ -223,7 +223,7 @@ fn unavailable(json: &Value) -> bool {
 
 struct VoiceIndicator;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [gateway],
    description: "Shows a speaker icon next to the name of anyone in a voice channel you can see",
    version: "0.1.0",

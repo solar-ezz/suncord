@@ -35,7 +35,7 @@ let
   };
 in
 stdenv.mkDerivation {
-  pname = "sunbird-plugins";
+  pname = "suncord-plugins";
   inherit version;
   src = lib.fileset.toSource {
     root = ../.;

@@ -1,6 +1,6 @@
-//! What the locators found on this Discord build, kept in the Sunbird home so
+//! What the locators found on this Discord build, kept in the Suncord home so
 //! the next start reuses it instead of reading the 500 MB binary again, which
-//! is most of the time Sunbird adds to Discord's start.
+//! is most of the time Suncord adds to Discord's start.
 //!
 //! The saved results are keyed to the exact Discord file and to the locators'
 //! own sources ([`phoenix_sigs::SOURCE`]), so an update to either reads the

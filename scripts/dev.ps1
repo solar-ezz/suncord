@@ -81,9 +81,9 @@ function Get-DebugHeaders {
    # The loader writes the token under the running install's data folder:
    # DiscordPhoenix for the official install, <channel>\phoenix for a Discord
    # channel install. Take the most recently written, which is the live one.
-   $roots = @("DiscordPhoenix\sunbird")
+   $roots = @("DiscordPhoenix\suncord")
    foreach ($ch in 'Discord', 'DiscordCanary', 'DiscordPTB', 'DiscordDevelopment') {
-      $roots += "$ch\phoenix\sunbird"
+      $roots += "$ch\phoenix\suncord"
    }
    $tokenFile = $roots |
       ForEach-Object { Join-Path $env:LOCALAPPDATA "$_\debug-shell-token" } |
@@ -91,7 +91,7 @@ function Get-DebugHeaders {
       Sort-Object { (Get-Item $_).LastWriteTime } -Descending |
       Select-Object -First 1
    if (-not $tokenFile) { return @{} }
-   @{ "X-Sunbird-Token" = (Get-Content $tokenFile -Raw).Trim() }
+   @{ "X-Suncord-Token" = (Get-Content $tokenFile -Raw).Trim() }
 }
 
 function Invoke-DebugGet([string]$Path) {
@@ -130,7 +130,7 @@ if ($Health) {
    exit 0
 }
 if ($ResetOnboarding) {
-   $conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\launcher.conf"
+   $conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\suncord\launcher.conf"
    Remove-Item $conf -ErrorAction SilentlyContinue
    Write-Host "Removed $conf"
    if (-not $Desktop) { exit 0 }
@@ -227,7 +227,7 @@ if ($Change) {
       Where-Object { $_.Path -like "*DiscordPhoenix*" } |
       Stop-Process -Force
    Start-Sleep -Milliseconds 500
-   $env:SUNBIRD_DEVTOOLS = "1"
+   $env:SUNCORD_DEVTOOLS = "1"
    & (Join-Path $outDir "phoenix-inject.exe") (Join-Path $outDir "phoenix.dll")
    exit $LASTEXITCODE
 }
@@ -278,7 +278,7 @@ if ($Desktop) {
       $env:ESBUILD = Find-Esbuild
       node web/tools/bundle-plugins.ts
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\plugins"
+      $pluginDir = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\suncord\plugins"
       New-Item -ItemType Directory -Force $pluginDir | Out-Null
       (Get-Content (Join-Path $RepoRoot "web\plugins\index.json") -Raw | ConvertFrom-Json) |
          Where-Object { $_.name -ne "example" } |
@@ -293,7 +293,7 @@ if ($Desktop) {
          $injectArgs = @()
          if ($NoRuntime) { $injectArgs += "--no-runtime" }
          # The debug shell otherwise waits for DevTools to open; -Eval and friends need it.
-         $env:SUNBIRD_DEVTOOLS = "1"
+         $env:SUNCORD_DEVTOOLS = "1"
          $injectArgs += (Join-Path $outDir "phoenix.dll")
          & (Join-Path $outDir "phoenix-inject.exe") @injectArgs
          exit $LASTEXITCODE

@@ -10,7 +10,7 @@ let
   effect =
     step: flags:
     derivation {
-      name = "sunbird-${step}";
+      name = "suncord-${step}";
       inherit (pkgs.stdenv.hostPlatform) system;
       builder = lib.getExe pkgs.nushell;
       args = [

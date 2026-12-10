@@ -201,7 +201,7 @@ mod tests {
 
    #[test]
    fn selections_survive_offline_start_and_uninstall_wins_over_a_download() {
-      let home = std::env::temp_dir().join(format!("sunbird-selected-{}", std::process::id()));
+      let home = std::env::temp_dir().join(format!("suncord-selected-{}", std::process::id()));
       let name = "no-haptics";
       let setup = || prepare(&home, vec![name.to_owned()], Vec::new()).unwrap();
       setup();
@@ -229,7 +229,7 @@ mod tests {
 
    #[test]
    fn legacy_files_migrate_once_and_preserve_existing_overrides() {
-      let home = std::env::temp_dir().join(format!("sunbird-legacy-{}", std::process::id()));
+      let home = std::env::temp_dir().join(format!("suncord-legacy-{}", std::process::id()));
       let local = home.join("plugins/override.js");
       atomic_file::replace(&local, b"local edit").unwrap();
       let migrate = || {

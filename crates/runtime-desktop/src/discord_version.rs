@@ -1,6 +1,6 @@
 //! Warns when Discord is not a build `web/discord.json` lists for this OS
 //! (`discord_pins`), older or newer, since the locators were checked on
-//! those builds. Where Sunbird can download the pinned build, the offer to
+//! those builds. Where Suncord can download the pinned build, the offer to
 //! (`discord_prompt`) takes the warning's place.
 
 use std::{
@@ -54,7 +54,7 @@ pub fn check() {
    let Some(supported) = pins.tested().first().map(|&version| version.to_owned()) else {
       return;
    };
-   // Sunbird can put the tested build in place of this one, older or newer.
+   // Suncord can put the tested build in place of this one, older or newer.
    #[cfg(any(windows, target_os = "linux"))]
    let installable = pins.pin.filter(|_| crate::discord_update::can_download());
    #[cfg(not(any(windows, target_os = "linux")))]
@@ -68,11 +68,11 @@ pub fn check() {
    if dismissed(&supported) {
       return;
    }
-   let body = format!("Running {installed}, Sunbird is tested with {supported}. {advice}");
+   let body = format!("Running {installed}, Suncord is tested with {supported}. {advice}");
    let actions = actions(prerelease, installable.as_ref(), supported);
    // Stays until closed, and comes back each start until it is dismissed.
    let notice = Notice {
-      source: "Sunbird".to_owned(),
+      source: "Suncord".to_owned(),
       title: title.to_owned(),
       body: Some(body.clone()),
       accent: Some(WARNING),
@@ -98,14 +98,14 @@ fn wording(
    match order {
       Some(Ordering::Greater) if prerelease => {
          (
-            "Discord is newer than Sunbird Stable supports",
+            "Discord is newer than Suncord Stable supports",
             if installable {
                format!(
-                  "Sunbird Prerelease is tested with this build. Switch to it, or install \
+                  "Suncord Prerelease is tested with this build. Switch to it, or install \
                    Discord {supported} to stay on Stable."
                )
             } else {
-               "Sunbird Prerelease is tested with this build. Switch to it to keep every \
+               "Suncord Prerelease is tested with this build. Switch to it to keep every \
                 feature on."
                   .to_owned()
             },
@@ -113,7 +113,7 @@ fn wording(
       },
       Some(Ordering::Less) => {
          (
-            "Discord is older than Sunbird supports",
+            "Discord is older than Suncord supports",
             if installable {
                format!("Install Discord {supported} to update it.")
             } else {
@@ -123,7 +123,7 @@ fn wording(
       },
       Some(Ordering::Greater) => {
          (
-            "Discord is newer than Sunbird supports",
+            "Discord is newer than Suncord supports",
             if installable {
                format!(
                   "Some features may not work on this build. Install Discord {supported} to go \
@@ -136,7 +136,7 @@ fn wording(
       },
       Some(Ordering::Equal) | None => {
          (
-            "Discord is not a build Sunbird supports",
+            "Discord is not a build Suncord supports",
             "Some features may not work.".to_owned(),
          )
       },
@@ -144,7 +144,7 @@ fn wording(
 }
 
 /// Switch to Prerelease when it is tested with this build, Install where
-/// Sunbird can put the tested build in place, and Don't show again.
+/// Suncord can put the tested build in place, and Don't show again.
 fn actions(
    prerelease: bool,
    installable: Option<&discord_pins::Pin>,
@@ -171,7 +171,7 @@ fn actions(
    actions
 }
 
-/// In Sunbird's home, the tested build whose banner was dismissed for good.
+/// In Suncord's home, the tested build whose banner was dismissed for good.
 const DISMISSED: &str = "discord-build-notice.dismissed";
 
 fn dismissed(supported: &str) -> bool {
@@ -240,13 +240,13 @@ fn compare(installed: &str, supported: &str) -> Option<Ordering> {
 
 /// The `AppImage`'s version, from the desktop entry its runtime mounts at
 /// `APPDIR`, the version `scripts/install-discord.sh` recorded, or the one a
-/// distribution's package sets in `SUNBIRD_DISCORD_VERSION`.
+/// distribution's package sets in `SUNCORD_DISCORD_VERSION`.
 #[cfg(target_os = "linux")]
 pub fn installed() -> Option<String> {
    appimage_version()
       .or_else(crate::discord_update::managed_version)
       .or_else(|| {
-         std::env::var("SUNBIRD_DISCORD_VERSION")
+         std::env::var("SUNCORD_DISCORD_VERSION")
             .ok()
             .filter(|version| !version.is_empty())
       })
@@ -301,7 +301,7 @@ pub fn installed() -> Option<String> {
    }
    let bundle: Bundle = serde_json::from_slice(&output.stdout).ok()?;
    // Package 2.0.2 and later carry the whole version in the build number
-   // (2.0.100825 in both), as `sunbird-macos.sh` reads it too.
+   // (2.0.100825 in both), as `suncord-macos.sh` reads it too.
    Some(if bundle.build.contains('.') {
       bundle.build
    } else {

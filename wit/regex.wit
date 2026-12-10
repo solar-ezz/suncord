@@ -1,4 +1,4 @@
-package sunbird:plugin@0.1.0;
+package suncord:plugin@0.1.0;
 
 /// JavaScript regular expressions, run by the host so a plugin carries no regex engine.
 interface regex {

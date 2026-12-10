@@ -118,10 +118,10 @@ fn desktop() {
    windows::name_timezone();
    #[cfg(target_os = "linux")]
    linux::name_timezone();
-   if env::var_os("SUNBIRD_GATE_ONLY").is_some() {
+   if env::var_os("SUNCORD_GATE_ONLY").is_some() {
       let gate_only = || phoenix_runtime_desktop::open_gate_only(&home());
       match panic::catch_unwind(AssertUnwindSafe(gate_only)) {
-         Ok(Ok(())) => log::info!("SUNBIRD_GATE_ONLY: only the access gate is open"),
+         Ok(Ok(())) => log::info!("SUNCORD_GATE_ONLY: only the access gate is open"),
          Ok(Err(err)) => log::error!("phoenix could not open the access gate: {err}"),
          Err(_) => log::error!("phoenix panicked while opening the access gate"),
       }
@@ -138,7 +138,7 @@ fn desktop() {
    phoenix_runtime::native::load_early(&home());
    log::info!("hooked Discord in {:?}", started.elapsed());
    let _ = std::thread::Builder::new()
-      .name("sunbird-init".to_owned())
+      .name("suncord-init".to_owned())
       .spawn(run);
 }
 
@@ -221,7 +221,7 @@ fn home() -> PathBuf {
          },
          PathBuf::from,
       );
-      data.join("sunbird")
+      data.join("suncord")
    }
    #[cfg(target_os = "macos")]
    {
@@ -236,7 +236,7 @@ fn home() -> PathBuf {
          },
          PathBuf::from,
       );
-      data.join("sunbird")
+      data.join("suncord")
    }
    #[cfg(all(
       unix,
@@ -270,7 +270,7 @@ fn home() -> PathBuf {
                .map_or_else(env::temp_dir, PathBuf::from)
                .join("DiscordPhoenix")
          })
-         .join("sunbird")
+         .join("suncord")
    }
 }
 

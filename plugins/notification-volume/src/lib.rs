@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -11,7 +11,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "volume",
@@ -33,7 +33,7 @@ fn apply(volume: f64) {
       reason = "clamped to 0..=100 first"
    )]
    let percent = volume.round().clamp(0.0, 100.0) as u8;
-   match take(&sunbird_sdk::sound_volume(percent)) {
+   match take(&suncord_sdk::sound_volume(percent)) {
       Ok(held) => HELD.set(Some(held)),
       Err(err) => write(Level::Warn, &format!("notification volume: {}", err.name())),
    }
@@ -41,7 +41,7 @@ fn apply(volume: f64) {
 
 struct NotificationVolume;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    settings: Options,
    grants: [],

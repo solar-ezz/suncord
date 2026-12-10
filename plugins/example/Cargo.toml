@@ -8,4 +8,4 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
-sunbird-sdk = { workspace = true }
+suncord-sdk = { workspace = true }

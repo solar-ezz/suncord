@@ -28,7 +28,7 @@ use phoenix_runtime::markup::{
 use crate::mana_theme::{
    color_to_hsla,
    read_token,
-   sunbird_palette,
+   suncord_palette,
 };
 
 /// A message's markup and the names it shows.
@@ -143,7 +143,7 @@ pub fn palette() -> Palette {
    {
       return palette;
    }
-   let base = sunbird_palette();
+   let base = suncord_palette();
    let pick = |names: &[&str], fallback: [f32; 4]| {
       names
          .iter()

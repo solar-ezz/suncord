@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement to Sunbird or a bundled plugin.
+about: Suggest an improvement to Suncord or a bundled plugin.
 ---
 
 ## What would you like to do?

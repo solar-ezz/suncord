@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
-use exports::sunbird::plugin::discord_write_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::discord_write_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -11,7 +11,7 @@ use sunbird::plugin::{
    discord_write::intercept_requests,
    entities::Body,
 };
-use sunbird_sdk::Api;
+use suncord_sdk::Api;
 
 thread_local! {
    static HOOK: RefCell<Option<Interceptor>> = const { RefCell::new(None) };
@@ -19,7 +19,7 @@ thread_local! {
 
 struct NoReplyMention;
 
-#[sunbird_sdk::plugin(grants: [discord_write], description: "Stops your replies from pinging the person you reply to", version: "0.2.0", author: "amaanq")]
+#[suncord_sdk::plugin(grants: [discord_write], description: "Stops your replies from pinging the person you reply to", version: "0.2.0", author: "amaanq")]
 impl Plugin for NoReplyMention {
    async fn init() -> Result<(), String> {
       let hook = intercept_requests(0, &Route {

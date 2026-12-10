@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use sunbird::plugin::{
+use suncord::plugin::{
    log::{
       Level,
       write,
@@ -11,7 +11,7 @@ use sunbird::plugin::{
    },
 };
 
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 struct Options {
    #[setting(
       key = "count",
@@ -33,7 +33,7 @@ fn apply(count: f64) {
       reason = "clamped to 1..=20 first"
    )]
    let count = count.round().clamp(1.0, 20.0) as u8;
-   match take(&sunbird_sdk::quick_reactions(count)) {
+   match take(&suncord_sdk::quick_reactions(count)) {
       Ok(held) => HELD.set(Some(held)),
       Err(err) => write(Level::Warn, &format!("quick reactions: {}", err.name())),
    }
@@ -41,7 +41,7 @@ fn apply(count: f64) {
 
 struct MoreQuickReactions;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: "desktop",
    settings: Options,
    grants: [],

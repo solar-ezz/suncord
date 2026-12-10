@@ -65,7 +65,7 @@ let
   desktopLocators = lib.mapAttrs' (
     platform: pin:
     lib.nameValuePair "locators-${platform}" (
-      pkgs.runCommand "sunbird-locators-${platform}"
+      pkgs.runCommand "suncord-locators-${platform}"
         {
           src = lib.fileset.toSource {
             root = ../.;
@@ -99,7 +99,7 @@ let
           split = "config.${abi}";
         in
         lib.nameValuePair "locators-android-${abi}" (
-          pkgs.runCommand "sunbird-locators-android-${abi}"
+          pkgs.runCommand "suncord-locators-android-${abi}"
             {
               apk = pkgs.fetchurl {
                 name = "discord-${toString pins.android.versionCode}-${split}.apk";
@@ -143,7 +143,7 @@ androidChecks
   );
 
   plugins-tsc =
-    pkgs.runCommand "sunbird-plugins-tsc"
+    pkgs.runCommand "suncord-plugins-tsc"
       {
         src = lib.fileset.toSource {
           root = ../.;

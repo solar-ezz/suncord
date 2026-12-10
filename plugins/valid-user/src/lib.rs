@@ -10,8 +10,8 @@ use std::{
    },
 };
 
-use exports::sunbird::plugin::rewrite_handler;
-use sunbird::plugin::{
+use exports::suncord::plugin::rewrite_handler;
+use suncord::plugin::{
    discord::{
       Interceptor,
       Method,
@@ -51,7 +51,7 @@ use sunbird::plugin::{
       take,
    },
 };
-use sunbird_sdk::{
+use suncord_sdk::{
    Api,
    Event,
    Tweak,
@@ -66,7 +66,7 @@ const PENDING_MAX: usize = 500;
 // what the cache has and never a request of the plugin's own.
 const ASK_MAX: usize = 3;
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+#[derive(Clone, Copy, PartialEq, Eq, suncord_sdk::Tag)]
 enum Hook {
    MessageCreate,
    MessageUpdate,
@@ -77,7 +77,7 @@ enum Hook {
    Lookup,
 }
 
-#[derive(Clone, sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
+#[derive(Clone, suncord_sdk::FromJson, suncord_sdk::ToJson)]
 struct User {
    id:            String,
    username:      String,
@@ -88,7 +88,7 @@ struct User {
    bot:           Option<bool>,
 }
 
-#[derive(sunbird_sdk::ToJson)]
+#[derive(suncord_sdk::ToJson)]
 struct Update {
    id:         u64,
    channel_id: u64,
@@ -436,7 +436,7 @@ async fn fetch() {
 
 struct ValidUser;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Fixes mentions of people Phoenix hasn't loaded showing up as @unknown-user",
    version: "1.1.1",

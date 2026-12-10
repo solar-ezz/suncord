@@ -300,7 +300,7 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
    }
    let (tx, rx) = mpsc::channel::<u64>();
    match std::thread::Builder::new()
-      .name("sunbird-server-tooltips".to_owned())
+      .name("suncord-server-tooltips".to_owned())
       .spawn(move || render_requests(&rx))
    {
       Ok(_) => Some(WORKER.get_or_init(|| tx)),

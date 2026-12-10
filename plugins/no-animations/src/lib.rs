@@ -1,4 +1,4 @@
-#[derive(sunbird_sdk::Settings)]
+#[derive(suncord_sdk::Settings)]
 #[expect(dead_code, reason = "the host reads these switches itself")]
 struct Options {
    #[setting(
@@ -13,7 +13,7 @@ struct Options {
 
 struct NoAnimations;
 
-#[sunbird_sdk::plugin(
+#[suncord_sdk::plugin(
    platform: ["windows-x86_64", "linux-x86_64", "macos-x86_64"],
    settings: Options,
    grants: [],

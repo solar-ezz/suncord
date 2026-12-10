@@ -30,7 +30,7 @@ use crate::{
    WasmGifAction,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::ui,
+      bindings::suncord::plugin::ui,
       entities::{
          Doc,
          Lease,
@@ -216,7 +216,7 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
       let (tx, rx) = oneshot::channel();
       // The platform waits on the user, so it waits on its own thread.
       std::thread::Builder::new()
-         .name("sunbird-wasm-choose".to_owned())
+         .name("suncord-wasm-choose".to_owned())
          .spawn(move || {
             let picked = platform
                .choose(title.as_deref(), message.as_deref(), &options)

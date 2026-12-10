@@ -256,7 +256,7 @@ impl Verdict {
       static STARTED: OnceLock<bool> = OnceLock::new();
       let started = STARTED.get_or_init(|| {
          thread::Builder::new()
-            .name("sunbird-request-hook".to_owned())
+            .name("suncord-request-hook".to_owned())
             .spawn(expire_pending)
             .is_ok()
       });
