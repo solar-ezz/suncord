@@ -123,6 +123,41 @@ fn extract_hook_status(value: &Value<'_>) -> Option<i32> {
    (100..=599).contains(&status).then_some(status)
 }
 
+/// Extracts `{ response: { status?, body? } }` returned by `onRequest`, which
+/// answers the request without sending it. A body that fails to serialize
+/// (a throwing getter, a cycle) refuses the response, so it never reads as an
+/// empty 200.
+fn extract_hook_response<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   value: &Value<'js>,
+) -> Option<(u16, Vec<u8>)> {
+   let response = value.as_object()?.get::<_, Value<'js>>("response").ok()?;
+   let fields = response.as_object()?;
+   let given = fields.get::<_, Value<'js>>("status").ok()?;
+   let status = if given.is_undefined() {
+      200
+   } else if let Some(code @ 200..=599) = given.as_int() {
+      u16::try_from(code).ok()?
+   } else {
+      log::error!("[{plugin}] onRequest: response status must be 200 to 599");
+      return None;
+   };
+   let has_body = fields
+      .get::<_, Value<'js>>("body")
+      .is_ok_and(|body| !body.is_undefined() && !body.is_null());
+   let body = if has_body {
+      let Some(body) = extract_hook_body(ctx, &response) else {
+         log::error!("[{plugin}] onRequest: response body does not serialize");
+         return None;
+      };
+      body
+   } else {
+      Vec::new()
+   };
+   Some((status, body))
+}
+
 /// What the rest of a request chain needs. Dropping it settles the body as
 /// the hooks so far left it.
 struct RequestChain {
@@ -147,9 +182,17 @@ impl Drop for RequestChain {
 impl RequestChain {
    /// Applies one hook's result, and returns `false` when it dropped the
    /// request.
-   fn apply<'js>(&mut self, ctx: &Ctx<'js>, result: &Value<'js>) -> bool {
+   fn apply<'js>(&mut self, ctx: &Ctx<'js>, plugin: &str, result: &Value<'js>) -> bool {
       if result.as_bool() == Some(false) {
          self.verdict.settle(discord::RequestAction::Drop);
+         return false;
+      }
+      if let Some((status, body)) = extract_hook_response(ctx, plugin, result) {
+         if body_refused(ctx, plugin, &[], &body) {
+            return true;
+         }
+         self.verdict
+            .settle(discord::RequestAction::Respond { status, body });
          return false;
       }
       if let Some(body) = extract_hook_body(ctx, result) {
@@ -191,7 +234,7 @@ fn run_request_chain<'js>(ctx: &Ctx<'js>, mut chain: RequestChain) {
          },
       };
       let Some(promise) = result.as_promise() else {
-         if !chain.apply(ctx, &result) {
+         if !chain.apply(ctx, &plugin, &result) {
             return;
          }
          continue;
@@ -199,9 +242,10 @@ fn run_request_chain<'js>(ctx: &Ctx<'js>, mut chain: RequestChain) {
 
       let shared = Arc::new(Mutex::new(Some(chain)));
       let ok_shared = Arc::clone(&shared);
+      let ok_plugin = plugin.clone();
       let ok = Function::new(ctx.clone(), move |value: Value<'_>| {
          if let Some(mut rest) = take_pending(&ok_shared)
-            && rest.apply(value.ctx(), &value)
+            && rest.apply(value.ctx(), &ok_plugin, &value)
          {
             run_request_chain(value.ctx(), rest);
          }

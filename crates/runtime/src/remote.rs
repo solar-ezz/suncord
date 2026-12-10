@@ -272,7 +272,8 @@ pub fn dashboard_url() -> String {
 }
 
 /// 128 bits from std's OS-seeded `SipHash` keys, so no RNG crate is needed.
-fn random_token() -> String {
+#[must_use]
+pub fn random_token() -> String {
    use std::{
       fmt::Write as _,
       hash::{

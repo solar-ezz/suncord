@@ -170,6 +170,8 @@ pub enum RequestAction {
    Pass,
    Drop,
    Replace(Vec<u8>),
+   /// Answer the request with this status and body instead of sending it.
+   Respond { status: u16, body: Vec<u8> },
 }
 
 /// How long a request waits for `onRequest` promises before it is dropped.

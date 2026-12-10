@@ -204,6 +204,10 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    match observe_request(&method, &url, &headers, &call.body).now_or_pass() {
       RequestAction::Pass => Action::Pass,
       RequestAction::Drop => Action::Drop,
+      RequestAction::Respond { .. } => {
+         log::warn!("discord onRequest: mobile can't answer a request, dropping it");
+         Action::Drop
+      },
       RequestAction::Replace(body) => {
          call.body = body;
          // Drop any stale content-length header so `OkHttp` uses the new body

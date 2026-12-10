@@ -1229,7 +1229,11 @@ declare namespace Phoenix {
     json<T = unknown>(): T | null;
   }
 
-  type RequestHookResult = false | { body: string | object } | void;
+  type RequestHookResult =
+    | false
+    | { body: string | object }
+    | { response: { status?: number; body?: string | object } }
+    | void;
 
   interface InterceptedResponse {
     readonly method: string;
@@ -1254,7 +1258,8 @@ declare namespace Phoenix {
     authorize(options: AuthorizeOptions): Promise<string>;
     /// Intercepts outgoing Discord API calls matching `filter` (evaluated in Rust so non-matching
     /// calls never enter JS). Return `false` to drop the request, `{ body }` to replace its body,
-    /// or nothing to pass it through unchanged. Dropping a message send or edit marks it failed.
+    /// `{ response: { status, body } }` to answer it without sending it (mobile drops it), or
+    /// nothing to pass it through unchanged. Dropping a message send or edit marks it failed.
     /// On desktop the result may be a Promise: the request waits for it (without holding a
     /// thread) up to 60s and is dropped after that, and the client's later messages queue behind
     /// it. Mobile sends the request on unchanged while a Promise is pending.

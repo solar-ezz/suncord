@@ -495,7 +495,9 @@ fn after_js_hooks(
 ) -> discord::RequestAction {
    if !wasm.is_empty() {
       return match js {
-         discord::RequestAction::Drop => discord::RequestAction::Drop,
+         answered @ (discord::RequestAction::Drop | discord::RequestAction::Respond { .. }) => {
+            answered
+         },
          discord::RequestAction::Pass => wasm::imports::intercept_request(wasm, method, path, body),
          discord::RequestAction::Replace(body) => {
             match wasm::imports::intercept_request(wasm, method, path, &body) {

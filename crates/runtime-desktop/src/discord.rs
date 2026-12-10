@@ -775,6 +775,15 @@ unsafe fn finish(
                }
                return;
             },
+            RequestAction::Respond { status, body } => {
+               if !redirect_to_synthetic(&mut req_ref, status, body) {
+                  log::error!("discord onRequest: no local listener, dropping the request");
+                  if !fail_message(&mut req_ref) {
+                     req_ref.url.len = 0;
+                  }
+               }
+               return;
+            },
             RequestAction::Replace(new_body) => {
                if req_ref.body.tag == req_ref.bytes_tag && !req_ref.body.bytes.vtable.is_null() {
                   let old_vtable = req_ref.body.bytes.vtable;
@@ -1382,20 +1391,31 @@ fn fail_message(req: &mut HostRequest<'_>) -> bool {
    api_path(url).is_some_and(|path| writes_message(&method, path)) && redirect_to_missing(req)
 }
 
-/// Points an API request at [`missing`]'s local 404, without its body, so no
-/// request reaches Discord. False when the listener is down or the URL's
-/// buffer is too small, and the request is left as it was.
-fn redirect_to_missing(req: &mut HostRequest<'_>) -> bool {
-   let Some(failed) = missing::url() else {
-      return false;
-   };
-   if failed.len() > req.url.cap || req.url.ptr.is_null() {
+/// Points an API request at `target`, without its body, so no request reaches
+/// Discord. A URL shorter than `target` moves to a buffer from Discord's
+/// allocator. False when that fails, and the request is left as it was.
+fn redirect_to_url(req: &mut HostRequest<'_>, target: &str) -> bool {
+   if req.url.ptr.is_null() {
       return false;
    }
-   // SAFETY: the URL's buffer holds `cap` bytes, and the old URL is no longer
-   // read.
-   unsafe { ptr::copy_nonoverlapping(failed.as_ptr(), req.url.ptr, failed.len()) };
-   req.url.len = failed.len();
+   if target.len() > req.url.cap {
+      let Some(dealloc) = INSTALLED.get().and_then(|inst| inst.host_dealloc) else {
+         return false;
+      };
+      let grown = host_vec(target.as_ptr(), target.len());
+      if grown.len != target.len() {
+         return false;
+      }
+      // SAFETY: the URL is a `String` from Discord's allocator, freed once
+      // and replaced by one from the same allocator.
+      unsafe { dealloc(req.url.ptr, req.url.cap, 1) };
+      *req.url = grown;
+   } else {
+      // SAFETY: the URL's buffer holds `cap` bytes, and the old URL is no
+      // longer read.
+      unsafe { ptr::copy_nonoverlapping(target.as_ptr(), req.url.ptr, target.len()) };
+      req.url.len = target.len();
+   }
    if req.body.tag == req.bytes_tag && !req.body.bytes.vtable.is_null() {
       let body = &req.body.bytes;
       // SAFETY: drops the body's `Bytes` via its own vtable, once.
@@ -1405,13 +1425,34 @@ fn redirect_to_missing(req: &mut HostRequest<'_>) -> bool {
    true
 }
 
+/// Points an API request at [`missing`]'s local 404. False when the listener
+/// is down or the URL can't be replaced, and the request is left as it was.
+fn redirect_to_missing(req: &mut HostRequest<'_>) -> bool {
+   missing::url().is_some_and(|failed| redirect_to_url(req, &failed))
+}
+
+/// Points an API request at [`missing`]'s listener, which answers it once
+/// with `status` and `body`.
+fn redirect_to_synthetic(req: &mut HostRequest<'_>, status: u16, body: Vec<u8>) -> bool {
+   let Some(token) = missing::register(status, body) else {
+      return false;
+   };
+   let redirected = missing::url_for(&token).is_some_and(|url| redirect_to_url(req, &url));
+   if !redirected {
+      missing::forget(&token);
+   }
+   redirected
+}
+
 /// A loopback listener that answers every request the way Discord's API answers
-/// an unknown path, so a request Sunbird answers itself still gets a response
-/// from Discord's transport without leaving the machine. Requests carry the
-/// session's `authorization` header, so they are read only to find their end
-/// and never kept.
+/// an unknown path, or once with a response an `onRequest` hook registered, so
+/// a request Sunbird answers itself still gets a response from Discord's
+/// transport without leaving the machine. Requests carry the session's
+/// `authorization` header, so they are read only to find their end and never
+/// kept.
 mod missing {
    use std::{
+      collections::HashMap,
       io::{
          Read,
          Write,
@@ -1421,9 +1462,17 @@ mod missing {
          TcpListener,
          TcpStream,
       },
-      sync::OnceLock,
+      sync::{
+         LazyLock,
+         Mutex,
+         OnceLock,
+         PoisonError,
+      },
       thread,
-      time::Duration,
+      time::{
+         Duration,
+         Instant,
+      },
    };
 
    const ANSWER: &[u8] = b"HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\n\
@@ -1432,11 +1481,21 @@ mod missing {
    /// body.
    const MAX_HEAD: usize = 64 * 1024;
    const WAIT: Duration = Duration::from_secs(2);
+   /// A request Discord cancels before sending never claims its response.
+   const EXPIRY: Duration = Duration::from_secs(60);
+   const MAX_PENDING: usize = 64;
 
-   /// `http://127.0.0.1:<port>/0`, once the listener is up.
-   pub fn url() -> Option<&'static str> {
-      static URL: OnceLock<Option<String>> = OnceLock::new();
-      URL.get_or_init(|| {
+   struct Pending {
+      status: u16,
+      body:   Vec<u8>,
+      at:     Instant,
+   }
+
+   static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Mutex::default);
+
+   fn port() -> Option<u16> {
+      static PORT: OnceLock<Option<u16>> = OnceLock::new();
+      *PORT.get_or_init(|| {
          let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .inspect_err(|err| log::error!("commands: no local 404 listener: {err}"))
             .ok()?;
@@ -1444,17 +1503,60 @@ mod missing {
          thread::Builder::new()
             .name("sunbird-404".to_owned())
             .spawn(move || {
-               // ponytail: one connection at a time, each bounded by WAIT;
-               // Discord sends these only for dropped messages.
                for stream in listener.incoming().flatten() {
-                  answer(stream);
+                  thread::spawn(move || answer(stream));
                }
             })
             .inspect_err(|err| log::error!("commands: no local 404 listener: {err}"))
             .ok()?;
-         Some(format!("http://127.0.0.1:{port}/0"))
+         Some(port)
       })
-      .as_deref()
+   }
+
+   /// `http://127.0.0.1:<port>/0`, once the listener is up.
+   pub fn url() -> Option<String> {
+      port().map(|port| format!("http://127.0.0.1:{port}/0"))
+   }
+
+   pub fn url_for(token: &str) -> Option<String> {
+      port().map(|port| format!("http://127.0.0.1:{port}/s/{token}"))
+   }
+
+   /// Holds `status` and `body` for the next request to [`url_for`] the
+   /// returned token.
+   pub fn register(status: u16, body: Vec<u8>) -> Option<String> {
+      let token = phoenix_runtime::remote::random_token();
+      let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+      pending.retain(|_, held| held.at.elapsed() < EXPIRY);
+      if pending.len() >= MAX_PENDING {
+         log::error!("discord onRequest: {MAX_PENDING} synthetic responses already wait");
+         return None;
+      }
+      pending.insert(token.clone(), Pending {
+         status,
+         body,
+         at: Instant::now(),
+      });
+      drop(pending);
+      Some(token)
+   }
+
+   pub fn forget(token: &str) {
+      PENDING
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .remove(token);
+   }
+
+   /// The response registered for the request line's `/s/<token>`.
+   fn claim(head: &[u8]) -> Option<Pending> {
+      let line = head.split(|&byte| byte == b'\r').next()?;
+      let path = std::str::from_utf8(line).ok()?.split(' ').nth(1)?;
+      let token = path.strip_prefix("/s/")?;
+      PENDING
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .remove(token)
    }
 
    fn answer(mut stream: TcpStream) {
@@ -1470,8 +1572,20 @@ mod missing {
             Ok(read) => head.extend_from_slice(&chunk[..read]),
          }
       }
+      let claimed = claim(&head);
       drop(head);
-      let _ = stream.write_all(ANSWER);
+      if let Some(Pending { status, body, .. }) = claimed {
+         // HTTP allows an empty reason phrase, and Discord's client ignores it.
+         let head = format!(
+            "HTTP/1.1 {status} \r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n",
+            body.len()
+         );
+         let _ = stream.write_all(head.as_bytes());
+         let _ = stream.write_all(&body);
+      } else {
+         let _ = stream.write_all(ANSWER);
+      }
       let _ = stream.shutdown(std::net::Shutdown::Write);
       // Waits for the client to close, so the close never resets the answer.
       let _ = stream.read(&mut chunk);
@@ -1526,6 +1640,9 @@ fn observe(
    let sent = match sent {
       RequestAction::Pass => None,
       RequestAction::Drop => return (Observed::Now(RequestAction::Drop), None),
+      RequestAction::Respond { status, body } => {
+         return (Observed::Now(RequestAction::Respond { status, body }), None);
+      },
       RequestAction::Replace(body) => Some(body),
    };
    (
