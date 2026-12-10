@@ -289,6 +289,7 @@ impl Platform for Mobile {
       match tweak {
          Tweak::NoHaptics => Ok(Holding::Tweak(bridge::disable_haptics(plugin.to_owned()))),
          Tweak::OpenUnloadedUsers => Ok(Holding::Tweak(patches::mentions::take())),
+         Tweak::HideSunbird => Ok(Holding::Tweak(settings::hide_entry())),
          #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
          Tweak::FavoriteMedia => favorite_media::take().map(Holding::Tweak),
          #[cfg(not(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64")))]
@@ -325,6 +326,7 @@ impl Platform for Mobile {
          #[cfg(all(any(target_os = "android", target_os = "ios"), target_arch = "aarch64"))]
          Holding::Tweak(id) if favorite_media::release(id) => {},
          Holding::Tweak(id) if patches::mentions::release(id) => {},
+         Holding::Tweak(id) if settings::show_entry(id) => {},
          Holding::Tweak(id) => bridge::enable_haptics(id),
          Holding::Hidden(id) => patches::hidden::unhide(id),
       }

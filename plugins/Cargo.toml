@@ -23,6 +23,7 @@ members  = [
   "gif-paste",
   "global-badges",
   "hide-composer-buttons",
+  "hide-sunbird",
   "member-count",
   "message-latency",
   "more-quick-reactions",

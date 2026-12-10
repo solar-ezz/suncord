@@ -235,6 +235,7 @@ impl Settings {
          },
          Job::Log => self.log_ops(),
          Job::ThemeChanged => self.theme_changed(),
+         Job::EntryChanged => self.entry_changed(),
          Job::Submit(Field::Eval) => {
             let mut ops = self.log_ops();
             ops.extend(self.clear_ops(Field::Eval));
@@ -573,7 +574,9 @@ impl Settings {
       };
       let (entry, mut ops) = self.entry_ops();
       let at = usize::from(search.is_some() && ids.first() == search.as_ref());
-      ids.insert(at, entry.root);
+      if !super::entry_hidden() {
+         ids.insert(at, entry.root);
+      }
       if let Some(rows) = self.screen.as_mut().and_then(|screen| screen.rows.as_mut()) {
          rows.entry = entry;
       }

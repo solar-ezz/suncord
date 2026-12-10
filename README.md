@@ -113,6 +113,7 @@ The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild
 | [`game-activity-toggle`](plugins/game-activity-toggle) | Adds a game activity button next to Mute button (Desktop) |
 | [`gif-paste`](plugins/gif-paste) | Puts a GIF chosen in the picker into the message box instead of sending it (Desktop) |
 | [`hide-composer-buttons`](plugins/hide-composer-buttons) | Hides extra buttons in the message bar (Gift, Voice Message, etc.) |
+| [`hide-sunbird`](plugins/hide-sunbird) | Hides Sunbird's entry in Discord's settings for screenshots, toggled with /hidesunbird or Ctrl+Shift+H |
 | [`no-accidental-calls`](plugins/no-accidental-calls) | Hides the call buttons at the top of a DM, so a stray tap can't ring someone |
 | [`no-ads`](plugins/no-ads) | Hides Nitro, Shop and Quests in the DM list and the Gift button in the message box |
 | [`no-animations`](plugins/no-animations) | Turns off various Discord animations (Desktop) |

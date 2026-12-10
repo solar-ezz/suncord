@@ -425,7 +425,9 @@ impl Settings {
       }
       let at = usize::from(rows.search.is_some() && ids.first() == rows.search.as_ref());
       let mut with_entry = ids.clone();
-      with_entry.insert(at, rows.entry.root);
+      if !super::entry_hidden() {
+         with_entry.insert(at, rows.entry.root);
+      }
       rows.rust = ids;
       let Some(screen) = &mut self.screen else {
          return;
@@ -435,6 +437,21 @@ impl Settings {
          id:  screen.list,
          ids: with_entry,
       });
+   }
+
+   /// Shows or leaves out the Sunbird row in an open Settings list after
+   /// `hide-sunbird` changed. The row stays built, so it comes back as it was.
+   pub(super) fn entry_changed(&mut self) -> Vec<Op> {
+      let mut out = Vec::new();
+      let known = self
+         .screen
+         .as_ref()
+         .and_then(|screen| screen.rows.as_ref())
+         .map(|rows| (rows.rust.clone(), rows.search));
+      if let Some((ids, search)) = known {
+         self.list_changed(ids, search, &mut out);
+      }
+      out
    }
 
    /// Records Rust's pages on the navigator. While phoenix has pages open,

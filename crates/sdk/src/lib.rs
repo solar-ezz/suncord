@@ -133,6 +133,10 @@ names! {
       /// A GIF chosen in the picker goes into the message box as its link instead of being
       /// sent. Desktop.
       GifPaste = "gif-paste",
+      /// Sunbird's entry in Discord's settings (the Settings row on phones, the Sunbird
+      /// Settings category on Desktop) is left out. A Desktop build that shows Sunbird in
+      /// place of Discord's Phoenix page has no entry of its own and refuses it.
+      HideSunbird = "hide-sunbird",
    }
 }
 
