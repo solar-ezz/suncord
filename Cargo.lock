@@ -1208,7 +1208,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "wasmparser 0.263.0",
+ "wasmparser 0.264.0",
  "wasmtime",
 ]
 
@@ -1339,7 +1339,7 @@ dependencies = [
  "misstep",
  "serde",
  "serde_json",
- "wasmparser 0.263.0",
+ "wasmparser 0.264.0",
  "wit-component 0.263.0",
  "wit-parser 0.263.0",
 ]
@@ -2070,6 +2070,17 @@ dependencies = [
  "indexmap",
  "semver",
  "serde",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.264.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
+dependencies = [
+ "bitflags",
+ "indexmap",
+ "semver",
 ]
 
 [[package]]
