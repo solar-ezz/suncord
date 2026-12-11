@@ -1027,6 +1027,7 @@ declare namespace Phoenix {
   interface Api {
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
+    setPresencePlatform?(platform: "desktop" | "web" | "android" | "ios" | "xbox" | "playstation" | "vr" | null): void;
     /// Observes a hook point after the client handled it.
     on<P>(sig: Sig<P>, listener: (payload: P) => void): void;
     hook<P>(sig: Sig<P>, hooks: Hooks<P>): void;
@@ -1357,11 +1358,12 @@ declare namespace Phoenix {
   /// menu can read either. Unlike `UiContext.channelId`, a channel menu's
   /// `channelId` is the channel that was right clicked, not the open one.
   interface MenuContext {
-    target: "user" | "channel" | "guild";
+    target: "user" | "channel" | "guild" | "role";
     id: string;
     userId?: string;
     channelId?: string;
     guildId?: string;
+    roleId?: string;
     /// The signed-in user's snowflake id, when available from Phoenix's cache.
     currentUserId: string | null;
   }
@@ -1572,6 +1574,7 @@ declare namespace Phoenix {
 
   interface PageHandle {
     close(): void;
+    replace?(options: { title: string; sections: PageSection[] }): boolean;
   }
 
   interface NotifyOptions {
@@ -1678,7 +1681,7 @@ declare namespace Phoenix {
     /// a server in the server list, under Discord's own rows. The menu closes
     /// on press. Desktop only.
     addMenuAction?(options: {
-      target: "user" | "channel" | "guild";
+      target: "user" | "channel" | "guild" | "role";
       label: string;
       icon?: Icon;
       danger?: boolean;
@@ -1730,6 +1733,8 @@ declare namespace Phoenix {
     /// Pushes a full-screen native Phoenix page onto the active navigator with a header,
     /// working Back button/gesture, scrollable syntax-highlighted code sections, and action buttons.
     openPage(options: { title: string; sections: PageSection[] }): PageHandle;
+    reviewPluginChanges?(): void;
+    setAvatarCropZoomLimit?(limit: number): boolean;
     /// Hides every Phoenix view matching `accessibilityId` (e.g. `"composer.gift"` or
     /// `"Record Voice Message"`) by omitting it from its parent's child list. Call the returned
     /// function to restore it. Desktop only knows `"composer.gift"`, `"dm.call"` (which there

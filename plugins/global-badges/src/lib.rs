@@ -51,26 +51,29 @@ struct Options {
 }
 
 const API: &str = "https://badges.equicord.org/users";
+const PATCHCORD_API: &str = "https://patchcord.itssolar.dev/badges.json";
 const TTL: u64 = 6 * 60 * 60 * 1000;
 const RETRY_DELAY: u64 = 30 * 1000;
 const BADGE_ID_BASE: u64 = 900_000;
 const CACHE_KEY: &str = "equibadges";
+const PATCHCORD_CACHE_KEY: &str = "patchcord-badges";
 
 const ART_OVERRIDES: [(&str, &str); 1] = [(
    "vencord:vencord contributor",
    "https://cdn.discordapp.com/emojis/1562267648857997356.webp?size=128",
 )];
 
-const ART_HOSTS: [&str; 6] = [
+const ART_HOSTS: [&str; 7] = [
    "*.equicord.org",
    "badges.vencord.dev",
    "gb.obamabot.me",
    "nekocord.dev",
    "codeberg.org",
    "paicord.llsc12.me",
+   "patchcord.itssolar.dev",
 ];
 
-const PROVIDER_NAMES: [(&str, &str); 17] = [
+const PROVIDER_NAMES: [(&str, &str); 18] = [
    ("aliucord", "Aliucord"),
    ("equicord", "Equicord"),
    ("nekocord", "Nekocord"),
@@ -88,6 +91,7 @@ const PROVIDER_NAMES: [(&str, &str); 17] = [
    ("betterdiscord", "BetterDiscord"),
    ("record", "ReCord"),
    ("bunny", "Bunny"),
+   ("patchcord", "PatchCord"),
 ];
 
 #[derive(suncord_sdk::FromJson, suncord_sdk::ToJson)]
@@ -181,8 +185,8 @@ fn allowed_art(uri: &str) -> bool {
 
 fn to_hex(text: &str) -> String {
    let mut out = String::with_capacity(text.len() * 2);
-   for ch in text.chars() {
-      out.push_str(&format!("{:02x}", ch as u32));
+   for byte in text.bytes() {
+      out.push_str(&format!("{byte:02x}"));
    }
    out
 }
@@ -300,13 +304,9 @@ struct Cache {
    users: BTreeMap<String, Vec<BadgeEntry>>,
 }
 
-#[derive(suncord_sdk::FromJson)]
-struct ApiResponse {
-   users: BTreeMap<String, Vec<BadgeEntry>>,
-}
-
 struct State {
    users:      BTreeMap<String, Vec<BadgeEntry>>,
+   patchcord:  BTreeMap<String, Vec<BadgeEntry>>,
    refresh_at: u64,
    hooks:      Option<(Interceptor, Interceptor)>,
 }
@@ -316,6 +316,7 @@ type Interceptor = suncord::plugin::discord::Interceptor;
 thread_local! {
    static STATE: RefCell<State> = const { RefCell::new(State {
       users:      BTreeMap::new(),
+      patchcord:  BTreeMap::new(),
       refresh_at: 0,
       hooks:      None,
    }) };
@@ -337,34 +338,42 @@ fn read_cache() {
    });
 }
 
-async fn refresh_users() {
+async fn fetch_users(url: &str) -> Option<BTreeMap<String, Vec<BadgeEntry>>> {
    let response = suncord::plugin::http::fetch(HttpRequest {
       method:  HttpMethod::Get,
-      url:     API.to_owned(),
+      url:     url.to_owned(),
       headers: vec![],
       body:    None,
    })
-   .await;
-   let Ok(response) = response else {
-      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
-      return;
-   };
+   .await
+   .ok()?;
    if response.status != 200 {
-      STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
-      return;
+      return None;
    }
-   let body = String::from_utf8_lossy(&response.body);
-   let Some(body) = ApiResponse::parse(&body) else {
+   let body = Value::parse(std::str::from_utf8(&response.body).ok()?)?;
+   let users = match body.get("users") {
+      Some(users) => users,
+      None if url == PATCHCORD_API => body,
+      None => return None,
+   };
+   if users.kind() != suncord::plugin::json::Kind::Object {
+      return None;
+   }
+   BTreeMap::from_json(users)
+}
+
+async fn refresh_users() {
+   let Some(users) = fetch_users(API).await else {
       STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    };
-   if body.users.is_empty() {
+   if users.is_empty() {
       STATE.with_borrow_mut(|state| state.refresh_at = now() + RETRY_DELAY);
       return;
    }
    let cache = Cache {
       at:    now(),
-      users: body.users,
+      users,
    };
    let saved = cache.to_json();
    if let Err(err) = storage::set(CACHE_KEY, &saved) {
@@ -379,13 +388,41 @@ async fn refresh_users() {
    });
 }
 
+async fn refresh_patchcord() {
+   let mut cached = storage::get(PATCHCORD_CACHE_KEY)
+      .and_then(|json| Cache::parse(&json));
+   if cached.as_ref().is_none_or(|cache| now() >= cache.at.saturating_add(TTL))
+      && let Some(mut users) = fetch_users(PATCHCORD_API).await
+   {
+      for entries in users.values_mut() {
+         entries.retain_mut(|entry| {
+            let source = entry.mod_name.as_deref().unwrap_or("").trim();
+            if !source.is_empty() && !source.eq_ignore_ascii_case("patchcord") {
+               return false;
+            }
+            entry.mod_name = Some("patchcord".to_owned());
+            true
+         });
+      }
+      let fresh = Cache { at: now(), users };
+      if let Err(err) = storage::set(PATCHCORD_CACHE_KEY, &fresh.to_json()) {
+         write(Level::Warn, &format!("saving the PatchCord badge cache: {}", err.name()));
+      }
+      cached = Some(fresh);
+   }
+   if let Some(cache) = cached {
+      STATE.with_borrow_mut(|state| state.patchcord = cache.users);
+   }
+}
+
 fn badges_for(user_id: &str) -> Vec<Badge> {
    let badge_vault = Options::load().badge_vault;
    STATE.with_borrow(|state| {
-      let Some(entries) = state.users.get(user_id) else {
-         return vec![];
-      };
-      parse_badges(entries, badge_vault)
+      let mut badges = parse_badges(state.patchcord.get(user_id).map_or(&[], Vec::as_slice), false);
+      let mut seen: HashSet<_> = badges.iter().map(|badge| badge.uri.clone()).collect();
+      let other = parse_badges(state.users.get(user_id).map_or(&[], Vec::as_slice), badge_vault);
+      badges.extend(other.into_iter().filter(|badge| seen.insert(badge.uri.clone())));
+      badges
    })
 }
 
@@ -430,13 +467,14 @@ fn show_custom() -> bool {
 
 struct GlobalBadges;
 
-#[suncord_sdk::plugin(settings: Options, grants: [discord_write, http], description: "Shows user badges from other Discord client mods on profiles", version: "0.5.8", author: "iFlex0x, wolfieeeeeeee", warning: "Fetches badges from Equibadges (badges.equicord.org)")]
+#[suncord_sdk::plugin(settings: Options, grants: [discord_write, http], description: "Shows PatchCord and other community badges on profiles", version: "0.6.0", author: "iFlex0x, wolfieeeeeeee", warning: "Fetches badges from patchcord.itssolar.dev and badges.equicord.org")]
 impl Plugin for GlobalBadges {
    async fn init() -> Result<(), String> {
       read_cache();
       if now() >= STATE.with_borrow(|state| state.refresh_at) {
          refresh_users().await;
       }
+      refresh_patchcord().await;
       let profile = intercept_responses(0, &Route {
          method:   Some(Method::Get),
          endpoint: Api::Profile.into(),

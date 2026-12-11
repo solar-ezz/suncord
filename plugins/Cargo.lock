@@ -165,6 +165,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "force-owner-crown"
+version = "0.1.0"
+dependencies = [
+ "suncord-sdk",
+]
+
+[[package]]
 name = "game-activity-toggle"
 version = "1.0.0"
 dependencies = [
@@ -440,6 +447,13 @@ dependencies = [
 [[package]]
 name = "reverse-image-search"
 version = "1.0.0"
+dependencies = [
+ "suncord-sdk",
+]
+
+[[package]]
+name = "role-color-everywhere"
+version = "0.1.0"
 dependencies = [
  "suncord-sdk",
 ]

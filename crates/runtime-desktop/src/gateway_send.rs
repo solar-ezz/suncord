@@ -10,7 +10,7 @@ use std::{
    ptr,
    slice,
    str,
-   sync::OnceLock,
+   sync::{Mutex, OnceLock, PoisonError},
 };
 
 use phoenix_hook::image::Image;
@@ -52,6 +52,49 @@ struct Installed {
 }
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
+static PRESENCE_PLATFORMS: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+pub fn set_presence_platform(plugin: &str, platform: Option<&str>) -> Result<(), &'static str> {
+   let browser = match platform {
+      Some("desktop") => Some("Discord Client"),
+      Some("web") => Some("Discord Web"),
+      Some("android") => Some("Discord Android"),
+      Some("ios") => Some("Discord iOS"),
+      Some("xbox" | "playstation") => Some("Discord Embedded"),
+      Some("vr") => Some("Discord VR"),
+      None => None,
+      Some(_) => return Err("Unknown presence platform"),
+   };
+   let mut platforms = PRESENCE_PLATFORMS.lock().unwrap_or_else(PoisonError::into_inner);
+   platforms.retain(|(owner, _)| owner != plugin);
+   if let Some(browser) = browser {
+      platforms.push((plugin.to_owned(), browser));
+   }
+   drop(platforms);
+   Ok(())
+}
+
+fn rewrite_presence_platform(text: &str) -> Option<String> {
+   #[derive(serde::Deserialize)]
+   struct Opcode {
+      op: u32,
+   }
+   let browser = PRESENCE_PLATFORMS.lock().unwrap_or_else(PoisonError::into_inner).last()?.1;
+   if serde_json::from_str::<Opcode>(text).ok()?.op != 2 {
+      return None;
+   }
+   let mut frame: serde_json::Value = serde_json::from_str(text).ok()?;
+   let properties = frame.get_mut("d")?.get_mut("properties")?.as_object_mut()?;
+   let field = if properties.contains_key("browser") {
+      "browser"
+   } else if properties.contains_key("$browser") {
+      "$browser"
+   } else {
+      return None;
+   };
+   properties.insert(field.to_owned(), browser.into());
+   serde_json::to_string(&frame).ok()
+}
 
 pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
    let found = match crate::located::get("gateway::send", || gateway::send(ix)) {
@@ -130,7 +173,9 @@ unsafe extern "C" fn start_send_detour(
          if !text.trim_start().starts_with('{') {
             return;
          }
-         match observe_send(text) {
+         let action = rewrite_presence_platform(text)
+            .map_or_else(|| observe_send(text), SendAction::Replace);
+         match action {
             SendAction::Pass => {},
             SendAction::Drop => {
                // SAFETY: msg.payload is owned by start_send and will not be forwarded.
@@ -199,4 +244,28 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.cap = new_len;
    vec.ptr = new_ptr;
    vec.len = new_len;
+}
+
+#[cfg(test)]
+mod presence_tests {
+   use super::{rewrite_presence_platform, set_presence_platform};
+
+   #[test]
+   fn presence_platform_changes_only_the_identify_browser() {
+      let identify = r#"{"op":2,"d":{"properties":{"os":"Windows","browser":"Phoenix","device":"Phoenix"},"compress":true}}"#;
+      let resume = r#"{"op":6,"d":{"properties":{"browser":"Phoenix"}}}"#;
+      assert!(rewrite_presence_platform(identify).is_none());
+      assert!(set_presence_platform("test", Some("android")).is_ok());
+      let rewritten: serde_json::Value = serde_json::from_str(
+         &rewrite_presence_platform(identify).expect("an Identify message is rewritten"),
+      )
+      .expect("an Identify message remains valid JSON");
+      assert_eq!(rewritten["d"]["properties"]["browser"], "Discord Android");
+      assert_eq!(rewritten["d"]["properties"]["os"], "Windows");
+      assert_eq!(rewritten["d"]["properties"]["device"], "Phoenix");
+      assert_eq!(rewritten["d"]["compress"], true);
+      assert!(rewrite_presence_platform(resume).is_none());
+      assert!(set_presence_platform("test", None).is_ok());
+      assert!(rewrite_presence_platform(identify).is_none());
+   }
 }

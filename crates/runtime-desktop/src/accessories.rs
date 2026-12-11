@@ -235,6 +235,10 @@ pub fn active() -> bool {
    ACTIVE_COUNT.load(Ordering::Relaxed) > 0 || wasm_active()
 }
 
+pub fn body_tint_available() -> bool {
+   ORIG_BUILD_BODY.get().is_some()
+}
+
 fn wasm_active() -> bool {
    phoenix_runtime::wasm_decorates(Decoration::MessageContent)
       || phoenix_runtime::wasm_decorates(Decoration::MessageHeader)
@@ -734,7 +738,7 @@ unsafe extern "C" fn build_body_detour(
 /// `msg` and `config` are the live arguments `build` passes to the body
 /// builder.
 unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl FnOnce() -> R) -> R {
-   if !active() || msg.is_null() || config.is_null() {
+   if (!active() && !crate::message_role_color::active()) || msg.is_null() || config.is_null() {
       return build();
    }
 
@@ -742,14 +746,14 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
    // SAFETY: `msg` is Discord's live `&MessageViewData` and `msg_off` was
    // decoded from `build_message_body`'s own `message_id` read.
    let message_id = unsafe { ptr::read_unaligned(msg.cast::<u8>().add(msg_off).cast::<u64>()) };
-   let Some(argb) = (message_id != 0)
+   let tint = (message_id != 0)
       .then(|| cached_tint(message_id))
-      .flatten()
-   else {
+      .flatten();
+   let role = tint.is_none().then(|| crate::message_role_color::lookup(message_id)).flatten();
+   if tint.is_none() && role.is_none() {
       return build();
-   };
+   }
 
-   let rgba = argb_to_rgba(argb);
    let base_off = ROW_COLORS_OFFSET.load(Ordering::Relaxed);
    // SAFETY: `config` lives on `MessageRow::render`'s thread-local stack frame;
    // we temporarily override the two POD `u32` `0xRRGGBBAA` body text color
@@ -760,11 +764,23 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
       let muted_ptr = config.cast::<u8>().add(base_off + ROW_COLORS_MUTED_DELTA);
       let saved_default = default_ptr.cast::<u32>().read_unaligned();
       let saved_muted = muted_ptr.cast::<u32>().read_unaligned();
-      default_ptr.cast::<u32>().write_unaligned(rgba);
-      muted_ptr.cast::<u32>().write_unaligned(rgba);
+      let color = tint.map_or_else(
+         || crate::message_role_color::mix(
+            saved_default,
+            role.unwrap_or_default(),
+            crate::message_role_color::saturation(),
+         ),
+         argb_to_rgba,
+      );
+      default_ptr.cast::<u32>().write_unaligned(color);
+      if tint.is_some() {
+         muted_ptr.cast::<u32>().write_unaligned(color);
+      }
       let out = build();
       default_ptr.cast::<u32>().write_unaligned(saved_default);
-      muted_ptr.cast::<u32>().write_unaligned(saved_muted);
+      if tint.is_some() {
+         muted_ptr.cast::<u32>().write_unaligned(saved_muted);
+      }
       out
    }
 }

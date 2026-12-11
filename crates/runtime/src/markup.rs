@@ -770,11 +770,163 @@ impl Markup {
    }
 }
 
-/// A role's name and color (`0xRRGGBB`, `None` for none).
+/// A role's name, colors (in `0xRRGGBB`), and Discord CDN icon hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
-   pub name:  String,
-   pub color: Option<u32>,
+   pub name:      String,
+   pub color:     Option<u32>,
+   pub secondary: Option<u32>,
+   pub tertiary:  Option<u32>,
+   pub icon:      Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct CachedRole {
+   id:       RoleId,
+   name:     String,
+   color:    Option<u32>,
+   #[serde(default)]
+   colors:   Option<CachedRoleColors>,
+   icon:     Option<String>,
+   position: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RoleId {
+   Number(u64),
+   Text(String),
+}
+
+impl RoleId {
+   fn number(self) -> Option<u64> {
+      match self {
+         Self::Number(id) => Some(id),
+         Self::Text(id) => id.parse().ok(),
+      }
+   }
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CachedRoleColors {
+   #[serde(rename = "primary_color")]
+   primary:   Option<u32>,
+   #[serde(rename = "secondary_color")]
+   secondary: Option<u32>,
+   #[serde(rename = "tertiary_color")]
+   tertiary:  Option<u32>,
+}
+
+impl CachedRole {
+   fn into_role(self) -> Option<(u64, Role)> {
+      let id = self.id.number()?;
+      let colors = self.colors.unwrap_or_default();
+      let rgb = |color: &u32| *color <= 0x00FF_FFFF;
+      let color = colors
+         .primary
+         .or(self.color)
+         .filter(|color| *color != 0 && rgb(color));
+      let secondary = colors.secondary.filter(rgb);
+      let tertiary = secondary.and_then(|_| colors.tertiary.filter(rgb));
+      Some((id, Role {
+         name: self.name,
+         color,
+         secondary,
+         tertiary,
+         icon: self.icon.filter(|hash| !hash.is_empty()),
+      }))
+   }
+}
+
+fn cached_roles(json: &str) -> impl Iterator<Item = CachedRole> {
+   let values = match serde_json::from_str::<serde_json::Value>(json) {
+      Ok(serde_json::Value::Array(list)) => list,
+      Ok(serde_json::Value::Object(map)) => map.into_values().collect(),
+      _ => Vec::new(),
+   };
+   values.into_iter().filter_map(|role| serde_json::from_value(role).ok())
+}
+
+fn highest_member_color(member_roles: &str, guild_roles: &str) -> Option<u32> {
+   let ids = serde_json::from_str::<Vec<RoleId>>(member_roles)
+      .ok()?
+      .into_iter()
+      .filter_map(RoleId::number)
+      .collect::<HashSet<_>>();
+   cached_roles(guild_roles)
+      .filter_map(|role| {
+         let position = role.position.unwrap_or_default();
+         let (id, role) = role.into_role()?;
+         ids.contains(&id).then_some((position, std::cmp::Reverse(id), role.color?))
+      })
+      .max_by_key(|&(position, id, _)| (position, id))
+      .map(|(_, _, color)| color)
+}
+
+/// Reads a member's highest colored role from Phoenix's cache.
+#[must_use]
+pub fn member_role_color(database: &Path, guild: u64, user: u64) -> Option<u32> {
+   let sql = "SELECT json_extract(CAST(m.v AS TEXT), '$.roles'),
+                     json_extract(CAST(g.v AS TEXT), '$.roles')
+              FROM members AS m CROSS JOIN guilds AS g WHERE m.k = ? AND g.k = ? LIMIT 1";
+   let result = rows(database, sql, &[format!("{guild:020}:{user:020}"), format!("{guild:020}")]);
+   let row = result.first()?;
+   highest_member_color(&text(row.first())?, &text(row.get(1))?)
+}
+
+#[derive(serde::Deserialize)]
+struct CachedAvatar {
+   avatar: Option<String>,
+   discriminator: Option<String>,
+}
+
+fn avatar_hash(hash: &str) -> Option<&str> {
+   let bytes = hash.strip_prefix("a_").unwrap_or(hash).as_bytes();
+   (bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit)).then_some(hash)
+}
+
+fn user_avatar_path(
+   user: u64,
+   guild: Option<u64>,
+   member: Option<&str>,
+   profile: &CachedAvatar,
+) -> String {
+   if let (Some(guild), Some(hash)) = (guild, member.and_then(avatar_hash)) {
+      return format!("guilds/{guild}/users/{user}/avatars/{hash}.webp?size=32");
+   }
+   if let Some(hash) = profile.avatar.as_deref().and_then(avatar_hash) {
+      return format!("avatars/{user}/{hash}.webp?size=32");
+   }
+   let index = profile
+      .discriminator
+      .as_deref()
+      .and_then(|value| value.parse::<u64>().ok())
+      .filter(|&legacy| legacy != 0)
+      .map_or((user >> 22) % 6, |legacy| legacy % 5);
+   format!("embed/avatars/{index}.png")
+}
+
+/// Resolves a cached user mention to its guild, account, or default Discord avatar.
+#[must_use]
+pub fn user_mention_avatar(database: &Path, guild: Option<u64>, user: u64) -> Option<String> {
+   let found = rows(
+      database,
+      "SELECT CAST(v AS TEXT) FROM users WHERE k = ? LIMIT 1",
+      &[format!("{user:020}")],
+   );
+   let cached = serde_json::from_str(&text(found.first()?.first())?).ok()?;
+   let member = guild.and_then(|guild| {
+      let found = rows(
+         database,
+         "SELECT json_extract(CAST(v AS TEXT), '$.avatar') FROM members WHERE k = ? LIMIT 1",
+         &[format!("{guild:020}:{user:020}")],
+      );
+      text(found.first()?.first())
+   });
+   Some(format!(
+      "https://cdn.discordapp.com/{}",
+      user_avatar_path(user, guild, member.as_deref(), &cached)
+   ))
 }
 
 /// The names mentions show, from one server's view.
@@ -881,40 +1033,15 @@ impl Names {
             .any(|mention| matches!(mention, Mention::Role(_)))
       {
          let sql = "SELECT json_extract(CAST(v AS TEXT), '$.roles') FROM guilds WHERE k = ? LIMIT 1";
-         let roles = rows(database, sql, &[format!("{guild:020}")])
+         if let Some(roles) = rows(database, sql, &[format!("{guild:020}")])
             .first()
             .and_then(|row| text(row.first()))
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
-         // Phoenix keeps a server's roles as a list or by id.
-         let roles = match roles {
-            Some(serde_json::Value::Array(list)) => list,
-            Some(serde_json::Value::Object(map)) => map.into_iter().map(|(_, role)| role).collect(),
-            _ => Vec::new(),
-         };
-         for role in roles {
-            let id = match role.get("id") {
-               Some(serde_json::Value::String(id)) => id.parse().ok(),
-               Some(id) => id.as_u64(),
-               None => None,
-            };
-            let (Some(id), Some(name)) = (id, role.get("name").and_then(|name| name.as_str()))
-            else {
-               continue;
-            };
-            let color = role
-               .get("colors")
-               .and_then(|colors| colors.get("primary_color"))
-               .or_else(|| role.get("color"))
-               .and_then(serde_json::Value::as_u64)
-               .and_then(|color| u32::try_from(color).ok())
-               .filter(|&color| color != 0);
-            names.roles.insert(id, Role {
-               name: name.to_owned(),
-               color,
-            });
+         {
+            names.roles.extend(cached_roles(&roles).filter_map(CachedRole::into_role));
          }
       }
-      let sql = "SELECT json_extract(CAST(v AS TEXT), '$.name') FROM channels WHERE k LIKE ? LIMIT 1";
+      let sql =
+         "SELECT json_extract(CAST(v AS TEXT), '$.name') FROM channels WHERE k LIKE ? LIMIT 1";
       for mention in mentions.iter().take(CHANNELS) {
          if let Mention::Channel(id) = *mention
             && let Some(name) = rows(database, sql, &[format!("%:{id:020}")])
@@ -1345,15 +1472,86 @@ mod tests {
          channels: HashMap::from([(2, "general".to_owned())]),
          roles:    HashMap::from([
             (3, Role {
-               name:  "Mods".to_owned(),
-               color: Some(0x00E6_7E22),
+               name:      "Mods".to_owned(),
+               color:     Some(0x00E6_7E22),
+               secondary: None,
+               tertiary:  None,
+               icon:      None,
             }),
             (4, Role {
-               name:  "@everyone".to_owned(),
-               color: None,
+               name:      "@everyone".to_owned(),
+               color:     None,
+               secondary: None,
+               tertiary:  None,
+               icon:      None,
             }),
          ]),
       }
+   }
+
+   #[test]
+   fn cached_role_appearance() {
+      let read = |json| {
+         serde_json::from_str::<CachedRole>(json)
+            .unwrap()
+            .into_role()
+            .unwrap()
+      };
+      let (id, role) = read(
+         r#"{"id":"123456789012345678","name":"Mods","color":13,"colors":{"primary_color":42,"secondary_color":0,"tertiary_color":16777215},"icon":"abc"}"#,
+      );
+      assert_eq!(id, 123_456_789_012_345_678);
+      assert_eq!(role.name, "Mods");
+      assert_eq!(role.color, Some(42));
+      assert_eq!(role.secondary, Some(0));
+      assert_eq!(role.tertiary, Some(0x00FF_FFFF));
+      assert_eq!(role.icon.as_deref(), Some("abc"));
+
+      let (id, role) = read(r#"{"id":17,"name":"Legacy","color":13}"#);
+      assert_eq!(id, 17);
+      assert_eq!(role.color, Some(13));
+      assert_eq!(role.secondary, None);
+      assert_eq!(role.tertiary, None);
+      assert_eq!(role.icon, None);
+   }
+
+   #[test]
+   fn member_color_uses_highest_colored_role() {
+      let roles = r#"{
+         "5":{"id":5,"name":"Other","position":10,"color":50},
+         "6":{"id":6,"name":"Uncolored","position":9,"color":0},
+         "7":{"id":"7","name":"First","position":8,"colors":{"primary_color":70}},
+         "8":{"id":8,"name":"Second","position":8,"color":80}
+      }"#;
+      assert_eq!(highest_member_color(r#"[8, "7", 6, 999]"#, roles), Some(70));
+      assert_eq!(highest_member_color("[6, 8]", roles), Some(80));
+      assert_eq!(highest_member_color("[6, 999]", roles), None);
+      assert_eq!(highest_member_color("null", roles), None);
+   }
+
+   #[test]
+   fn mention_avatar_path_prefers_guild_then_account_then_default() {
+      let hash = "0123456789abcdef0123456789abcdef";
+      let legacy = CachedAvatar {
+         avatar: Some(hash.to_owned()),
+         discriminator: Some("0042".to_owned()),
+      };
+      let user = 7 << 22;
+      assert_eq!(
+         user_avatar_path(user, Some(11), Some(hash), &legacy),
+         format!("guilds/11/users/{user}/avatars/{hash}.webp?size=32"),
+      );
+      assert_eq!(
+         user_avatar_path(user, Some(11), Some("../bad"), &legacy),
+         format!("avatars/{user}/{hash}.webp?size=32"),
+      );
+      let legacy_default = CachedAvatar { avatar: None, ..legacy };
+      assert_eq!(user_avatar_path(user, None, None, &legacy_default), "embed/avatars/2.png");
+      let modern_default = CachedAvatar {
+         discriminator: Some("0".to_owned()),
+         ..legacy_default
+      };
+      assert_eq!(user_avatar_path(user, None, None, &modern_default), "embed/avatars/1.png");
    }
 
    const NOW: i64 = 1_765_000_000;

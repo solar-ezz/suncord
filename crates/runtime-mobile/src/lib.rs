@@ -216,6 +216,17 @@ impl Platform for Mobile {
          icon:        None,
          plugin:      "Suncord".to_owned(),
       });
+      for (name, description) in [
+         (phoenix_runtime::sharing::IMPORT, phoenix_runtime::sharing::IMPORT_DESCRIPTION),
+         (phoenix_runtime::sharing::SHARE, phoenix_runtime::sharing::SHARE_DESCRIPTION),
+      ] {
+         patches::commands::add_command(patches::commands::Command {
+            name:        name.to_owned(),
+            description: description.to_owned(),
+            icon:        None,
+            plugin:      "Suncord".to_owned(),
+         });
+      }
       bridge::install(Box::new(socket::Socket));
    }
 
@@ -300,6 +311,7 @@ impl Platform for Mobile {
          | Tweak::SaveAvatars
          | Tweak::CollapseChannels
          | Tweak::ExpandProfileRoles
+         | Tweak::ColorMessageBodiesByRole(_)
          | Tweak::StayAfterForward
          | Tweak::NoF1
          | Tweak::SuperReactions

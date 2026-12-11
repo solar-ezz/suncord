@@ -61,6 +61,7 @@ mod platform;
 mod plugin_platform;
 pub mod remote;
 pub mod repos;
+pub mod sharing;
 pub mod store;
 pub mod traffic;
 pub mod update;

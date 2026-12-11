@@ -1633,6 +1633,15 @@ fn run(
    answer: impl Fn(Done) -> bool,
 ) -> Option<String> {
    let name = &command.name;
+   if matches!(name.as_str(), phoenix_runtime::sharing::IMPORT | phoenix_runtime::sharing::SHARE) {
+      answer(Done::Ran(None));
+      let input = arguments.iter().find_map(|argument| match &argument.value {
+         Value::Text(text) => Some(text.as_str()),
+         _ => None,
+      }).unwrap_or_default();
+      phoenix_runtime::sharing::run(name, input);
+      return None;
+   }
    if let Some(why) = wrong_channel(command, &arguments) {
       phoenix_runtime::toast(&format!("/{name}: {why}"));
       answer(Done::Refused);

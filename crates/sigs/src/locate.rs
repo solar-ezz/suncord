@@ -686,6 +686,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "avatar crop range",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            hosted::slider::avatar_crop_range(ix).map(|site| format!("call {site:#x}"))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "checkbox",
       families: DESKTOP,
       run:      |ix| hosted::checkbox::checkbox(ix).map(|found| hosted::shown(found.as_ref())),
@@ -828,6 +840,66 @@ pub const LOCATORS: &[Locator] = &[
       name:     "menu submenu",
       families: DESKTOP,
       run:      |ix| menu::submenu(ix).map(|layout| format!("{layout:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "role mention menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            menu::role_mention_menu(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "profile role menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            menu::profile_role_menu(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member role header role id",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            menu::member_role_header_role_id(ix).map(|offset| format!("group+{offset:#x}"))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member role header icon color calls",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            menu::member_role_header_icon_color_calls(ix).map(|calls| format!("{calls:#x?}"))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member role header",
+      families: DESKTOP,
+      run:      |ix| {
+         if matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+            menu::member_role_header(ix).and_then(|func| hookable(ix, func))
+         } else {
+            Ok("unsupported platform".to_owned())
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

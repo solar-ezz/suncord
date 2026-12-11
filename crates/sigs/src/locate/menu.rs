@@ -2,6 +2,7 @@
 
 #[cfg(desktop_locators)]
 use std::collections::{
+   BTreeSet,
    HashMap,
    HashSet,
 };
@@ -980,6 +981,272 @@ fn builder_through_helpers(ix: &Index<'_>, loaders: &[Vec<usize>]) -> Vec<usize>
 /// Steps looked at before a builder starts on its items.
 #[cfg(desktop_locators)]
 const MENU_HEAD: usize = 64;
+
+#[cfg(desktop_locators)]
+pub fn role_mention_menu(ix: &Index<'_>) -> Found<usize> {
+   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+      return Err("role mention menu has an unverified ABI on this platform".to_owned());
+   }
+   let build = ix
+      .literal(b"ROLE_MENTION_OPEN_IN_SERVER_SETTINGS")
+      .one("role mention menu")?;
+   let copy_actions = ix.literal(b"COPY_ID_ROLE");
+   let mut forwards_role = false;
+   flow::follow(ix.isa, &build.flat_steps(), 9, |step, holds| {
+      if let Op::Call(target) = step.op
+         && holds(2)
+         && copy_actions.iter().any(|copy| copy.start == target)
+      {
+         forwards_role = true;
+      }
+   });
+   if crate::locate::stack_arity(ix, &build) != Some(7) {
+      return Err("role mention menu no longer takes seven arguments".to_owned());
+   }
+   if !forwards_role {
+      return Err("role mention menu no longer forwards its role ID to Copy Role ID".to_owned());
+   }
+   crate::locate::hookable(ix, build.start)?;
+   Ok(build.start)
+}
+
+#[cfg(desktop_locators)]
+pub fn profile_role_menu(ix: &Index<'_>) -> Found<usize> {
+   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+      return Err("profile role menu has an unverified ABI on this platform".to_owned());
+   }
+   let profile = ix.literal(b"pb-role-menu").one("profile role pill")?;
+   let copy = ix.literal(b"COPY_ID_ROLE");
+   let mut menus = BTreeSet::new();
+   for inner in profile
+      .calls()
+      .into_iter()
+      .filter_map(|addr| ix.func(addr).ok())
+   {
+      for factory in inner
+         .calls()
+         .into_iter()
+         .filter_map(|addr| ix.func(addr).ok())
+      {
+         for step in factory.flat_steps() {
+            let Op::Addr { target: table, .. } = step.op else {
+               continue;
+            };
+            let Some(callback) = table
+               .checked_add(24)
+               .and_then(|slot| ix.image.read_usize(slot))
+            else {
+               continue;
+            };
+            let Ok(callback) = ix.func(callback) else {
+               continue;
+            };
+            let calls = callback.calls();
+            let [builder] = calls.as_slice() else {
+               continue;
+            };
+            let Ok(builder) = ix.func(*builder) else {
+               continue;
+            };
+            if crate::locate::stack_arity(ix, &builder).is_none()
+               && profile_role_builder(ix, &builder, &copy)
+               && crate::locate::hookable(ix, builder.start).is_ok()
+            {
+               menus.insert(builder.start);
+            }
+         }
+      }
+   }
+   let mut menus = menus.into_iter();
+   match (menus.next(), menus.next()) {
+      (Some(menu), None) => Ok(menu),
+      _ => Err("profile role pill has no unique Copy Role ID menu builder".to_owned()),
+   }
+}
+
+#[cfg(desktop_locators)]
+pub fn member_role_header(ix: &Index<'_>) -> Found<usize> {
+   let isa = ix.isa;
+   if !matches!(isa, crate::index::Isa::X86_64 { win64: true }) {
+      return Err("member role header has an unverified ABI on this platform".to_owned());
+   }
+   let render = ix
+      .literal(b"member-group-role-icon-image")
+      .one("member role header")?;
+   let group = isa
+      .arg(1)
+      .ok_or("member role header has no group argument")?;
+   let mut fields = 0u8;
+   flow::follow(isa, &render.flat_steps(), group, |step, holds| {
+      if let Op::Load {
+         base,
+         offset: offset @ (16 | 24 | 32),
+         size: 8,
+         ..
+      } = step.op
+         && holds(base)
+      {
+         fields |= 1 << (offset / 8 - 2);
+      }
+   });
+   if fields != 0b111 || crate::locate::stack_arity(ix, &render) != Some(5) {
+      return Err("member role header no longer uses the checked group layout".to_owned());
+   }
+   crate::locate::hookable(ix, render.start)?;
+   Ok(render.start)
+}
+
+#[cfg(desktop_locators)]
+pub fn member_role_header_icon_color_calls(ix: &Index<'_>) -> Found<[usize; 2]> {
+   let render = ix.func(member_role_header(ix)?)?;
+   let (Some(out), Some(input), Some(color)) = (ix.isa.arg(0), ix.isa.arg(1), ix.isa.arg(2)) else {
+      return Err("member role header has no color argument".to_owned());
+   };
+   let steps = render.flat_steps();
+   let found = steps
+      .windows(4)
+      .filter_map(|window| {
+         let [
+            Op::Offset {
+               reg: dst,
+               base,
+               offset: to,
+            },
+            Op::Offset {
+               reg: src,
+               base: from_base,
+               offset: from,
+            },
+            Op::Move {
+               dst: color_arg,
+               src: theme,
+            },
+            Op::Call(target),
+         ] = [window[0].op, window[1].op, window[2].op, window[3].op]
+         else {
+            return None;
+         };
+         if dst != out || src != input || color_arg != color || base != from_base {
+            return None;
+         }
+         let setter = ix.func(target).ok()?;
+         if crate::locate::stack_arity(ix, &setter).is_some() {
+            return None;
+         }
+         let mut captures_color = false;
+         flow::follow(ix.isa, &setter.flat_steps(), color, |step, holds| {
+            if let Op::Store {
+               value: Value::Reg(reg),
+               base: 0,
+               offset: 16,
+               size: 4,
+            } = step.op
+               && holds(reg)
+            {
+               captures_color = true;
+            }
+         });
+         captures_color.then_some((window[3].at, base, to, from, theme))
+      })
+      .collect::<Vec<_>>();
+   match found.as_slice() {
+      [
+         (first, base, to, from, theme),
+         (second, other_base, other_to, other_from, other_theme),
+      ] if base == other_base && to == other_from && from == other_to && theme == other_theme => {
+         Ok([*first, *second])
+      },
+      _ => Err("member role header has no unique pair of icon color setters".to_owned()),
+   }
+}
+
+#[cfg(desktop_locators)]
+pub fn member_role_header_role_id(ix: &Index<'_>) -> Found<usize> {
+   let render = ix.func(member_role_header(ix)?)?;
+   let (Some(arg1), Some(cdn_role)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
+      return Err("member role header has no role argument".to_owned());
+   };
+   let cdn = ix
+      .literal(b"role-icons/")
+      .iter()
+      .map(|func| func.start)
+      .collect::<BTreeSet<_>>();
+   let steps = render.flat_steps();
+   let mut loads = Vec::new();
+   flow::follow(ix.isa, &steps, arg1, |step, holds| {
+      if let Op::Load { reg, base, offset, size: 8 } = step.op
+         && holds(base)
+         && let Ok(offset) = usize::try_from(offset)
+      {
+         loads.push((step.at, reg, offset));
+      }
+   });
+   let mut offsets = BTreeSet::new();
+   for (load, reg, offset) in loads {
+      let rest = steps.partition_point(|step| step.at <= load);
+      flow::follow(ix.isa, &steps[rest..], reg, |at, holds| {
+         if let Op::Call(helper) = at.op
+            && holds(arg1)
+            && let Ok(helper) = ix.func(helper)
+         {
+            flow::follow(ix.isa, &helper.flat_steps(), arg1, |at, holds| {
+               if let Op::Call(target) = at.op
+                  && cdn.contains(&target)
+                  && holds(cdn_role)
+               {
+                  offsets.insert(offset);
+               }
+            });
+         }
+      });
+   }
+   only(offsets.into_iter().collect(), "member role header role id")
+}
+
+#[cfg(desktop_locators)]
+fn profile_role_builder(
+   ix: &Index<'_>,
+   builder: &Func<'_>,
+   copy: &crate::index::Funcs<'_>,
+) -> bool {
+   let (Some(out), Some(role)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
+      return false;
+   };
+   let steps = builder.flat_steps();
+   let mut loads_role = false;
+   let mut calls_copy = false;
+   flow::follow(ix.isa, &steps, role, |step, holds| {
+      match step.op {
+         Op::Load {
+            reg,
+            base,
+            offset: 0,
+            size: 8,
+         } if reg == role && holds(base) => {
+            loads_role = true;
+         },
+         Op::Call(addr) => {
+            calls_copy |= loads_role && copy.iter().any(|func| func.start == addr);
+            loads_role = false;
+         },
+         _ => {},
+      }
+   });
+   let mut return_words = 0u8;
+   flow::follow(ix.isa, &steps, out, |step, holds| {
+      if let Op::Store {
+         base,
+         offset: offset @ (0 | 8 | 16),
+         size: 8,
+         ..
+      } = step.op
+         && holds(base)
+      {
+         return_words |= 1 << (offset / 8);
+      }
+   });
+   calls_copy && return_words == 0b111
+}
 
 /// A menu built for one id, which comes in by value: nothing loads from that
 /// argument, which is what tells a snowflake from a pointer.

@@ -1,0 +1,11 @@
+[package]
+name              = "force-owner-crown"
+version           = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+suncord-sdk = { workspace = true }

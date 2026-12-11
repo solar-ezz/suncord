@@ -46,6 +46,7 @@ pub enum Hold {
    StreamQuality,
    CollapsedChannels,
    ExpandRoles,
+   ColorMessageBodiesByRole(u8),
    StayAfterForward,
    OpenUnloadedUsers,
    SuperReactions,
@@ -80,6 +81,7 @@ impl Hold {
          Self::StreamQuality => "stream quality",
          Self::CollapsedChannels => "channel sidebar",
          Self::ExpandRoles => "profile roles",
+         Self::ColorMessageBodiesByRole(_) => "message body role colors",
          Self::StayAfterForward => "forwarding",
          Self::OpenUnloadedUsers => "user links",
          Self::SuperReactions => "super reactions",
@@ -135,6 +137,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
    let taken = match hold {
       Hold::CollapsedChannels => sidebar::collapse(true),
       Hold::ExpandRoles => roles::acquire(),
+      Hold::ColorMessageBodiesByRole(_) => crate::message_role_color::ready(),
       Hold::StayAfterForward => forward::acquire(),
       Hold::OpenUnloadedUsers => user_link::acquire(),
       #[cfg(all(target_os = "linux", x86_desktop))]
@@ -233,6 +236,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
          | Hold::GifPaste
+         | Hold::ColorMessageBodiesByRole(_)
          | Hold::StreamQuality
          | Hold::SuperReactions
          | Hold::HiddenCalls
@@ -259,6 +263,18 @@ fn quick_reactions(held: &[Held]) -> Option<u8> {
 
 /// Sets the switches that take the whole set of holds at once.
 fn apply(held: &[Held]) {
+   let saturation = held
+      .iter()
+      .rev()
+      .find_map(|entry| {
+         if let Hold::ColorMessageBodiesByRole(percent) = entry.hold {
+            Some(percent)
+         } else {
+            None
+         }
+      })
+      .unwrap_or_default();
+   crate::message_role_color::set_saturation(saturation);
    counts::hide(held.iter().filter_map(|entry| {
       if let Hold::HiddenCount(count) = entry.hold { Some(count) } else { None }
    }));

@@ -5,6 +5,8 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+#[cfg(all(windows, x86_desktop))]
+mod avatar_crop;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -57,12 +59,14 @@ mod looks;
 pub mod mana_theme;
 mod managed;
 mod markup;
+mod message_role_color;
 mod members;
 mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
 mod modal;
 mod notices;
+mod plugin_changes;
 mod observers;
 mod onboarding;
 mod os;
@@ -499,6 +503,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("avatar_crop_zoom", || avatar_crop::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
@@ -1042,6 +1048,7 @@ impl Platform for Desktop {
          Tweak::FavoriteMedia => Hold::FavoriteMedia,
          Tweak::CollapseChannels => Hold::CollapsedChannels,
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
+         Tweak::ColorMessageBodiesByRole(percent @ 0..=100) => Hold::ColorMessageBodiesByRole(percent),
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
          Tweak::SuperReactions => Hold::SuperReactions,
@@ -1059,7 +1066,9 @@ impl Platform for Desktop {
             Hold::QuickReactions(count)
          },
          Tweak::SoundVolume(percent) if percent <= 100 => Hold::SoundVolume(percent),
-         Tweak::QuickReactions(_) | Tweak::SoundVolume(_) => return Err(UiRefusal::Failed),
+         Tweak::ColorMessageBodiesByRole(_) | Tweak::QuickReactions(_) | Tweak::SoundVolume(_) => {
+            return Err(UiRefusal::Failed);
+         },
          Tweak::NoHaptics
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar

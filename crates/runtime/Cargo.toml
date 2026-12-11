@@ -6,7 +6,9 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+base64       = { workspace = true }
 crc32fast    = { workspace = true }
+flate2       = "1"
 flub         = { workspace = true }
 futures      = { workspace = true }
 log          = { workspace = true }

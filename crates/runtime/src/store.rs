@@ -200,6 +200,23 @@ pub fn channel_guild(files: &Path, channel: u64) -> Option<u64> {
    (guild != 0).then_some(guild)
 }
 
+#[must_use]
+pub fn role_guild(files: &Path, role: u64) -> Option<u64> {
+   let rows = query(
+      &database(files).ok()?,
+      "SELECT guilds.k FROM guilds, json_each(
+         CASE WHEN json_valid(CAST(guilds.v AS TEXT)) THEN CAST(guilds.v AS TEXT) END,
+         '$.roles'
+       ) AS role
+       WHERE CASE WHEN role.type = 'object'
+         THEN CAST(json_extract(role.value, '$.id') AS TEXT) = ?
+       END LIMIT 1",
+      &[role.to_string()],
+   )
+   .ok()?;
+   rows.first("k")?.text()?.parse().ok()
+}
+
 /// `channel`'s type as Discord numbers it, from the channel Phoenix keeps.
 #[must_use]
 pub fn channel_type(files: &Path, channel: u64) -> Option<u16> {

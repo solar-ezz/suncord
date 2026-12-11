@@ -151,6 +151,25 @@ static TARGET_ORIG: [OnceLock<BuildTargetFn>; 3] =
    [OnceLock::new(), OnceLock::new(), OnceLock::new()];
 static TARGET_ROWS_SLOT: [OnceLock<usize>; 3] =
    [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+#[cfg(all(windows, x86_desktop))]
+type BuildRoleFn = unsafe extern "C" fn(
+   *mut c_void,
+   u64,
+   usize,
+   usize,
+   u64,
+   u64,
+   u64,
+) -> *mut c_void;
+
+#[cfg(all(windows, x86_desktop))]
+static ROLE_ORIG: OnceLock<BuildRoleFn> = OnceLock::new();
+
+#[cfg(all(windows, x86_desktop))]
+type BuildProfileRoleFn = unsafe extern "C" fn(*mut c_void, *const u64) -> *mut c_void;
+
+#[cfg(all(windows, x86_desktop))]
+static PROFILE_ROLE_ORIG: OnceLock<BuildProfileRoleFn> = OnceLock::new();
 
 thread_local! {
    /// `(rows_slot, target)` of the menu currently being built. Only the
@@ -165,12 +184,18 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::User => TARGET_ORIG[0].get().is_some(),
       MenuTarget::Channel => TARGET_ORIG[1].get().is_some(),
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
+      MenuTarget::Role => {
+         #[cfg(all(windows, x86_desktop))]
+         { ROLE_ORIG.get().is_some() || PROFILE_ROLE_ORIG.get().is_some() }
+         #[cfg(not(all(windows, x86_desktop)))]
+         { false }
+      },
    }
 }
 
 /// Whether at least one of the non-message context menus was hooked.
 pub fn supports_target_menus() -> bool {
-   TARGET_ORIG.iter().any(|slot| slot.get().is_some())
+   TARGET_ORIG.iter().any(|slot| slot.get().is_some()) || supports(MenuTarget::Role)
 }
 
 /// What a menu is on, which is what its rows act on.
@@ -180,27 +205,30 @@ pub enum Target {
    User(u64),
    Channel(u64),
    Guild(u64),
+   Role { id: u64, guild: u64 },
 }
 
 impl Target {
-   const fn kind(self) -> MenuTarget {
+   pub(crate) const fn kind(self) -> MenuTarget {
       match self {
          Self::Message { .. } => MenuTarget::Message,
          Self::User(_) => MenuTarget::User,
          Self::Channel(_) => MenuTarget::Channel,
          Self::Guild(_) => MenuTarget::Guild,
+         Self::Role { .. } => MenuTarget::Role,
       }
    }
 
-   const fn id(self) -> u64 {
+   pub(crate) const fn id(self) -> u64 {
       match self {
-         Self::Message { id, .. } | Self::User(id) | Self::Channel(id) | Self::Guild(id) => id,
+         Self::Message { id, .. } | Self::User(id) | Self::Channel(id) | Self::Guild(id)
+         | Self::Role { id, .. } => id,
       }
    }
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -208,6 +236,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::User => 1,
       MenuTarget::Channel => 2,
       MenuTarget::Guild => 3,
+      MenuTarget::Role => 4,
    }
 }
 
@@ -239,6 +268,7 @@ pub enum Owner {
 }
 
 static ACTIVE_COUNT: [AtomicUsize; KINDS] = [
+   AtomicUsize::new(0),
    AtomicUsize::new(0),
    AtomicUsize::new(0),
    AtomicUsize::new(0),
@@ -462,7 +492,7 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                });
                let message = match click.target {
                   Target::Message { id, channel } => Some((id, channel)),
-                  Target::User(_) | Target::Channel(_) | Target::Guild(_) => None,
+                  Target::User(_) | Target::Channel(_) | Target::Guild(_) | Target::Role { .. } => None,
                };
                match (owner, message) {
                   (Some(Owner::Wasm { action, child }), Some((id, channel))) => {
@@ -493,12 +523,7 @@ fn ensure_worker() -> &'static mpsc::Sender<PendingClick> {
                   },
                   (Some(Owner::Js), None) => {
                      if let Some(engine) = phoenix_runtime::engine() {
-                        crate::js::ui::invoke_menu_action(
-                           &engine,
-                           click.action,
-                           click.target.kind(),
-                           click.target.id(),
-                        );
+                        crate::js::ui::invoke_menu_action(&engine, click.action, click.target);
                      }
                   },
                   // A profile tab's row is registered for the message menu
@@ -710,6 +735,121 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       menu.layout,
    );
    install_target_menus(image, ix);
+   #[cfg(all(windows, x86_desktop))]
+   {
+      install_role_menu(image, ix);
+      install_profile_role_menu(image, ix);
+   }
+}
+
+#[cfg(all(windows, x86_desktop))]
+fn install_profile_role_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let entry = match crate::located::get("menu::profile_role_menu", || {
+      phoenix_sigs::locate::menu::profile_role_menu(ix)
+   }) {
+      Ok(entry) => entry,
+      Err(err) => {
+         log::warn!("profile role menu: {err}");
+         return;
+      },
+   };
+   // SAFETY: the locator checks the builder called by the profile role pill's callback.
+   if let Some(original) = unsafe {
+      crate::hook::<BuildProfileRoleFn>(
+         image,
+         entry,
+         profile_role_menu_detour as *const () as usize,
+         "profile role menu",
+      )
+   } {
+      let _ = PROFILE_ROLE_ORIG.set(original);
+   }
+}
+
+#[cfg(all(windows, x86_desktop))]
+unsafe extern "C" fn profile_role_menu_detour(sret: *mut c_void, role: *const u64) -> *mut c_void {
+   let original = *PROFILE_ROLE_ORIG.wait();
+   let id = if active(MenuTarget::Role) != 0 && !role.is_null() {
+      // SAFETY: the role pill callback passes a pointer to its captured role ID.
+      unsafe { role.read_unaligned() }
+   } else {
+      0
+   };
+   // SAFETY: both arguments are passed unchanged to the native builder.
+   let out = unsafe { original(sret, role) };
+   // SAFETY: the native builder has returned and sret is its menu return slot.
+   unsafe { append_role_actions(sret, out, id, 0) };
+   out
+}
+
+#[cfg(all(windows, x86_desktop))]
+fn install_role_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let entry = match crate::located::get("menu::role_mention_menu", || {
+      phoenix_sigs::locate::menu::role_mention_menu(ix)
+   }) {
+      Ok(entry) => entry,
+      Err(err) => {
+         log::warn!("role mention menu: {err}");
+         return;
+      },
+   };
+   // SAFETY: the checked Windows builder takes seven Win64 arguments and runs after prepare.
+   if let Some(original) = unsafe {
+      crate::hook::<BuildRoleFn>(
+         image,
+         entry,
+         role_menu_detour as *const () as usize,
+         "role mention menu",
+      )
+   } {
+      let _ = ROLE_ORIG.set(original);
+   }
+}
+
+#[cfg(all(windows, x86_desktop))]
+unsafe extern "C" fn role_menu_detour(
+   sret: *mut c_void,
+   kind: u64,
+   guild: usize,
+   role: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+) -> *mut c_void {
+   let original = *ROLE_ORIG.wait();
+   // SAFETY: the trampoline receives the unchanged incoming arguments and initializes the return slot.
+   let out = unsafe { original(sret, kind, guild, role, s0, s1, s2) };
+   // SAFETY: the native builder has returned and sret is its menu return slot.
+   unsafe { append_role_actions(sret, out, role as u64, guild as u64) };
+   out
+}
+
+#[cfg(all(windows, x86_desktop))]
+unsafe fn append_role_actions(sret: *mut c_void, out: *mut c_void, role: u64, guild: u64) {
+   if active(MenuTarget::Role) == 0
+      || u32::try_from(role).is_ok()
+      || role >= 1 << 63
+      || sret.is_null()
+      || out != sret
+   {
+      return;
+   }
+   let vec = sret.cast::<RawMenuVec>();
+   // SAFETY: the builder returned either the native Vec layout or None in its capacity word.
+   let capacity = unsafe { (&raw const (*vec).cap).read() };
+   if capacity > isize::MAX as usize {
+      return;
+   }
+   // SAFETY: a non-sentinel capacity means the builder initialized all three Vec words.
+   let items = unsafe { &*vec };
+   if items.len > capacity || items.ptr.is_null() {
+      return;
+   }
+   if let Some(syms) = MENU_SYMS.get() {
+      let _ = std::panic::catch_unwind(|| {
+         append_plugin_actions(syms, vec, Target::Role { id: role, guild });
+      });
+   }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1095,7 +1235,7 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
             }),
             (Owner::Js, _) => shown(action.id, target, || {
                phoenix_runtime::try_engine().map(|engine| {
-                  crate::js::ui::check_menu_visible(&engine, action.id, kind, target.id())
+                  crate::js::ui::check_menu_visible(&engine, action.id, target)
                })
             }),
          }
@@ -1337,7 +1477,7 @@ fn ask_children(owner: Owner, parent: u64, target: Target) -> Option<Vec<ChoiceS
       },
       Owner::Js => {
          let engine = phoenix_runtime::try_engine()?;
-         crate::js::ui::menu_children(&engine, parent, target.kind(), target.id())
+         crate::js::ui::menu_children(&engine, parent, target)
       },
       Owner::Tab(_) => None,
    }

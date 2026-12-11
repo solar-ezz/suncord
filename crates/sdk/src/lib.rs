@@ -102,6 +102,7 @@ names! {
       CollapseChannels = "collapse-channels",
       /// Profile popouts draw every role in their list, not just the ones that fit.
       ExpandProfileRoles = "expand-profile-roles",
+      ColorMessageBodiesByRole = "color-message-bodies-by-role",
       /// Forwarding to one destination keeps the current channel open.
       StayAfterForward = "stay-after-forward",
       /// Stops F1 from opening Discord's help page.

@@ -386,18 +386,24 @@ pub fn force_text(input: i32, text: &str) -> Op {
 /// left, or nothing.
 pub fn submit(input: i32, text: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
-   let wasm_command = text.strip_prefix('/').and_then(|rest| {
-      let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-      if phoenix_runtime::engine().is_some_and(|engine| messages::has_command(&engine, name)) {
-         return None;
-      }
-      let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
-      phoenix_runtime::wasm::commands::run(
-         name,
-         phoenix_runtime::arguments::Input::Typed(args),
-         channel,
-      )
-   });
+   let wasm_command = if let Some((name, argument)) = phoenix_runtime::sharing::typed(text) {
+      let argument = argument.to_owned();
+      std::thread::spawn(move || phoenix_runtime::sharing::run(name, &argument));
+      Some(phoenix_runtime::CommandOutcome::Nothing)
+   } else {
+      text.strip_prefix('/').and_then(|rest| {
+         let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+         if phoenix_runtime::engine().is_some_and(|engine| messages::has_command(&engine, name)) {
+            return None;
+         }
+         let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
+         phoenix_runtime::wasm::commands::run(
+            name,
+            phoenix_runtime::arguments::Input::Typed(args),
+            channel,
+         )
+      })
+   };
    let sent = match wasm_command {
       Some(phoenix_runtime::CommandOutcome::Send(outgoing)) => {
          phoenix_runtime::wasm_on_send(outgoing, context.channel_id.as_deref())

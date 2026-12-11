@@ -121,6 +121,10 @@ fn unload_server_tooltips(registry: &Desktop<'_>, name: &str) {
 /// stays, header, composer and server list buttons and shortcuts `name`
 /// registered and redraws Discord without them.
 pub fn unload(ctx: &Ctx<'_>, name: &str) {
+   #[cfg(all(windows, x86_desktop))]
+   if name == crate::avatar_crop::PLUGIN {
+      crate::avatar_crop::reset();
+   }
    let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
       return;
    };
@@ -165,6 +169,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
       .borrow_mut()
       .retain(|_, (plugin, _)| plugin != name);
    crate::notices::remove_plugin(name);
+   let _ = crate::gateway_send::set_presence_platform(name, None);
 
    let mut pickers = registry.emoji_pickers.borrow_mut();
    pickers.retain(|(_, plugin)| plugin != name);

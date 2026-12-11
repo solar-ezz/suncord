@@ -126,6 +126,58 @@ pub fn slider(ix: &Index<'_>) -> Found<Option<Slider>> {
    }))
 }
 
+#[cfg(desktop_locators)]
+pub fn avatar_crop_range(ix: &Index<'_>) -> Found<usize> {
+   use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+
+   if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
+      return Err("avatar crop range has an unverified ABI on this platform".to_owned());
+   }
+   let slider = slider(ix)?.ok_or("missing SliderState constructor")?;
+   let new_calls = ix.func(slider.state_new)?.calls();
+   let mut crop_calls = std::collections::BTreeSet::new();
+   for constructor in new_calls.into_iter().filter_map(|addr| ix.func(addr).ok()) {
+      for initializer in constructor.callers().iter() {
+         let from_crop = initializer.callers().iter().any(|caller| {
+            caller.flat_steps().iter().any(|step| {
+               let Op::Addr { target, .. } = step.op else { return false };
+               ix.location_at(target).is_some_and(|loc| {
+                  ix.str_of(loc.file).replace('\\', "/").ends_with("/settings/image_crop.rs")
+               })
+            })
+         });
+         if !from_crop {
+            continue;
+         }
+         for steps in initializer.flat_steps().windows(4) {
+            if steps[3].op != Op::Call(constructor.start) {
+               continue;
+            }
+            let loads = |step: &crate::index::Step, register: Register, size: f32| {
+               let Some(bytes) = ix.image.read(step.at, 8) else { return false };
+               let insn = Decoder::with_ip(64, bytes, step.at as u64, DecoderOptions::NONE).decode();
+               insn.mnemonic() == Mnemonic::Movss
+                  && insn.op0_register() == register
+                  && insn.op1_kind() == OpKind::Memory
+                  && insn.is_ip_rel_memory_operand()
+                  && usize::try_from(insn.ip_rel_memory_address())
+                     .ok()
+                     .and_then(|addr| ix.image.read_u32(addr))
+                     == Some(size.to_bits())
+            };
+            if loads(&steps[1], Register::XMM1, 1.0) && loads(&steps[2], Register::XMM2, 2.0) {
+               crop_calls.insert(steps[3].at);
+            }
+         }
+      }
+   }
+   let sites = crop_calls.into_iter().collect::<Vec<_>>();
+   match sites.as_slice() {
+      [site] => Ok(*site),
+      _ => Err(format!("found {} avatar crop range calls", sites.len())),
+   }
+}
+
 /// `new`'s run of 8 `bool`s, zeroed but for the last, `percent`: the first
 /// is `no_bubble`.
 fn flags(ix: &Index<'_>, new: usize) -> Found<(usize, usize)> {

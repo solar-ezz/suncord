@@ -133,6 +133,7 @@ pub enum Tweak {
    CollapseChannels,
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
+   ColorMessageBodiesByRole(u8),
    StayAfterForward,
    /// Stops F1 from opening Discord's help page.
    NoF1,
@@ -181,6 +182,7 @@ impl FromStr for Tweak {
          "favorite-media" => Self::FavoriteMedia,
          "collapse-channels" => Self::CollapseChannels,
          "expand-profile-roles" => Self::ExpandProfileRoles,
+         "color-message-bodies-by-role" => Self::ColorMessageBodiesByRole(30),
          "stay-after-forward" => Self::StayAfterForward,
          "no-f1" => Self::NoF1,
          "open-unloaded-users" => Self::OpenUnloadedUsers,
@@ -197,6 +199,9 @@ impl FromStr for Tweak {
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix("color-message-bodies-by-role-") {
+               return percent.parse().map(Self::ColorMessageBodiesByRole).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);
@@ -542,6 +547,7 @@ pub enum MenuTarget {
    Channel,
    /// A server in the server list.
    Guild,
+   Role,
 }
 
 /// A wasm plugin's row in a context menu.

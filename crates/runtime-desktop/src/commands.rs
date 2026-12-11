@@ -12,9 +12,13 @@ use std::sync::{
 };
 
 use phoenix_runtime::arguments::{
+   Choice,
    Parameter,
+   ParameterKind,
    Subcommand,
+   Value,
 };
+use phoenix_runtime::sharing;
 
 /// A plugin command as Discord lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +106,32 @@ pub fn entries() -> Vec<Entry> {
          description: phoenix_runtime::debug::DESCRIPTION.to_owned(),
          plugin:      "Suncord".to_owned(),
          parameters:  Vec::new(),
+         subcommands: Vec::new(),
+      });
+   }
+   for (name, description, parameter) in [
+      (sharing::IMPORT, sharing::IMPORT_DESCRIPTION, "code"),
+      (sharing::SHARE, sharing::SHARE_DESCRIPTION, "format"),
+   ] {
+      let importing = name == sharing::IMPORT;
+      entries.push(Entry {
+         name: name.to_owned(),
+         description: description.to_owned(),
+         plugin: "Suncord".to_owned(),
+         parameters: vec![Parameter {
+            name: parameter.to_owned(),
+            description: if importing { "PatchCord Cloud URL or share code" } else { "Link or code (default: link)" }.to_owned(),
+            kind: ParameterKind::Text,
+            required: importing,
+            suggested: false,
+            choices: if importing { Vec::new() } else {
+               [("Link", "url"), ("Code", "code")].into_iter().map(|(label, value)| Choice {
+                  name: label.to_owned(),
+                  value: Value::Text(value.to_owned()),
+               }).collect()
+            },
+            ..Parameter::default()
+         }],
          subcommands: Vec::new(),
       });
    }

@@ -902,20 +902,48 @@ pub fn invoke_message_action(engine: &Engine, action_id: u64, message_id: u64, c
 /// under `id` and under the name its own kind carries, like `userId`.
 fn build_menu_context<'js>(
    ctx: &Ctx<'js>,
-   target: MenuTarget,
-   id: u64,
+   native: context_menu::Target,
 ) -> rquickjs::Result<Object<'js>> {
+   let target = native.kind();
+   let id = native.id();
    let arg = Object::new(ctx.clone())?;
    let (kind, named) = match target {
       MenuTarget::User => ("user", "userId"),
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
+      MenuTarget::Role => ("role", "roleId"),
       // Message rows are called with `build_message_context` instead.
       MenuTarget::Message => ("message", "messageId"),
    };
    arg.set("target", kind)?;
    arg.set("id", id.to_string())?;
    arg.set(named, id.to_string())?;
+   let channel = match target {
+      MenuTarget::Channel => Some(id),
+      MenuTarget::User | MenuTarget::Role => phoenix_runtime::platform()
+         .and_then(|platform| platform.here().channel)
+         .and_then(|channel| channel.parse().ok()),
+      MenuTarget::Guild | MenuTarget::Message => None,
+   };
+   if let Some(channel) = channel {
+      arg.set("channelId", channel.to_string())?;
+      if target != MenuTarget::Role
+         && let Some(guild) = phoenix_runtime::state()
+         .and_then(|state| store::channel_guild(&state.files_dir(), channel))
+      {
+         arg.set("guildId", guild.to_string())?;
+      }
+   }
+   if let context_menu::Target::Role { guild, .. } = native {
+      let guild = if u32::try_from(guild).is_err() && guild < 1 << 63 {
+         Some(guild)
+      } else {
+         phoenix_runtime::state().and_then(|state| store::role_guild(&state.files_dir(), id))
+      };
+      if let Some(guild) = guild {
+         arg.set("guildId", guild.to_string())?;
+      }
+   }
    match me_id() {
       Some(me) => arg.set("currentUserId", me.as_str())?,
       None => arg.set("currentUserId", Value::new_null(ctx.clone()))?,
@@ -924,19 +952,19 @@ fn build_menu_context<'js>(
 }
 
 /// Evaluates an `addMenuAction`'s synchronous `visible(ctx)` predicate.
-pub fn check_menu_visible(engine: &Engine, action_id: u64, target: MenuTarget, id: u64) -> bool {
+pub fn check_menu_visible(engine: &Engine, action_id: u64, target: context_menu::Target) -> bool {
    engine.with(|ctx| {
       check_visible(&ctx, action_id, "addMenuAction", |ctx| {
-         build_menu_context(ctx, target, id)
+         build_menu_context(ctx, target)
       })
    })
 }
 
 /// Invokes a registered `addMenuAction`'s `onPress(ctx)` callback.
-pub fn invoke_menu_action(engine: &Engine, action_id: u64, target: MenuTarget, id: u64) {
+pub fn invoke_menu_action(engine: &Engine, action_id: u64, target: context_menu::Target) {
    engine.with(|ctx| {
       invoke_action(&ctx, action_id, "addMenuAction", |ctx| {
-         build_menu_context(ctx, target, id)
+         build_menu_context(ctx, target)
       });
    });
 }
@@ -966,8 +994,7 @@ fn menu_row(ctx: &Ctx<'_>, plugin: &str, row: &Value<'_>) -> Option<ChoiceSpec> 
 pub fn menu_children(
    engine: &Engine,
    action_id: u64,
-   target: MenuTarget,
-   id: u64,
+   target: context_menu::Target,
 ) -> Option<Vec<ChoiceSpec>> {
    engine.with(|ctx| {
       let (plugin, relabel) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
@@ -975,7 +1002,7 @@ pub fn menu_children(
          let entry = list.iter().find(|entry| entry.id == action_id)?;
          Some((entry.plugin.clone(), entry.relabel.clone()?))
       })?;
-      let arg = build_menu_context(&ctx, target, id).ok()?;
+      let arg = build_menu_context(&ctx, target).ok()?;
       match relabel.call::<_, Vec<Value<'_>>>((arg,)).catch(&ctx) {
          Ok(rows) => rows
             .iter()
@@ -1104,9 +1131,10 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "user" => Ok(MenuTarget::User),
       "channel" => Ok(MenuTarget::Channel),
       "guild" => Ok(MenuTarget::Guild),
+      "role" => Ok(MenuTarget::Role),
       _ => Err(Exception::throw_type(
          ctx,
-         "addMenuAction target must be user, channel or guild",
+         "addMenuAction target must be user, channel, guild or role",
       )),
    }
 }
@@ -1119,6 +1147,9 @@ fn add_menu_action<'js>(
    options: &Object<'js>,
 ) -> rquickjs::Result<Function<'js>> {
    let kind = menu_target(ctx, &options.get::<_, String>("target")?)?;
+   if kind == MenuTarget::Role && !context_menu::supports(kind) {
+      return Err(Exception::throw_message(ctx, "Role context menus are unavailable on this Phoenix build"));
+   }
    add_action(ctx, plugin, options, kind, "addMenuAction")
 }
 
@@ -1144,12 +1175,11 @@ fn invoke_page_button(button_id: u64, text: Option<String>) {
    });
 }
 
-fn open_page<'js>(
-   ctx: &Ctx<'js>,
-   plugin: &str,
+type PageButtons<'js> = Vec<(u64, Function<'js>)>;
+
+fn parse_page<'js>(
    options: &Object<'js>,
-) -> rquickjs::Result<Object<'js>> {
-   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+) -> rquickjs::Result<(PageModalSpec, PageButtons<'js>)> {
    let title = options
       .get::<_, Option<String>>("title")?
       .unwrap_or_else(|| "Suncord".to_owned());
@@ -1217,28 +1247,56 @@ fn open_page<'js>(
       }
    }
 
-   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-      let mut map = registry.page_buttons.borrow_mut();
-      for (btn_id, func) in new_buttons {
-         map.insert(btn_id, (page_id, plugin.to_owned(), func));
-      }
-   }
+   Ok((PageModalSpec { title, sections }, new_buttons))
+}
 
-   let modal_id = modal::open_page(PageModalSpec { title, sections });
+fn open_page<'js>(
+   ctx: &Ctx<'js>,
+   plugin: &str,
+   options: &Object<'js>,
+) -> rquickjs::Result<Object<'js>> {
+   let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
+   let (spec, buttons) = parse_page(options)?;
+   set_page_buttons(ctx, page_id, plugin, buttons);
+   let modal_id = modal::open_page_closing(
+      spec,
+      Some(Arc::new(move || {
+         if let Some(engine) = phoenix_runtime::engine() {
+            engine.with(|ctx| drop_page_buttons(&ctx, page_id));
+         }
+      })),
+   );
    let obj = Object::new(ctx.clone())?;
    obj.set(
       "close",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
          modal::close_page(modal_id);
-         if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
-            registry
-               .page_buttons
-               .borrow_mut()
-               .retain(|_, (pid, ..)| *pid != page_id);
+         drop_page_buttons(&ctx, page_id);
+      })?,
+   )?;
+   let owner = plugin.to_owned();
+   obj.set(
+      "replace",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, options: Object<'js>| -> rquickjs::Result<bool> {
+         let (spec, buttons) = parse_page(&options)?;
+         let replaced = modal::replace_page(modal_id, spec);
+         drop_page_buttons(&ctx, page_id);
+         if replaced {
+            set_page_buttons(&ctx, page_id, &owner, buttons);
          }
+         Ok(replaced)
       })?,
    )?;
    Ok(obj)
+}
+
+fn set_page_buttons<'js>(ctx: &Ctx<'js>, page: u64, plugin: &str, buttons: PageButtons<'js>) {
+   if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+      let mut map = registry.page_buttons.borrow_mut();
+      for (id, callback) in buttons {
+         map.insert(id, (page, plugin.to_owned(), callback));
+      }
+   }
 }
 
 /// A `phoenix.ui.addProfileTab`. Desktop has no profile tabs, so it is a
@@ -1337,6 +1395,9 @@ fn show_tab<'js>(ctx: &Ctx<'js>, tab: &Rc<ProfileTab<'js>>, user: String, how: T
    let rendered = Object::new(ctx.clone())
       .and_then(|arg| {
          arg.set("userId", user.as_str())?;
+         let here = phoenix_runtime::platform().map(phoenix_runtime::Platform::here);
+         arg.set("channelId", here.as_ref().and_then(|here| here.channel.as_deref()))?;
+         arg.set("currentUserId", here.as_ref().and_then(|here| here.me.as_deref()))?;
          tab.render.call::<_, Value<'js>>((arg,))
       })
       .catch(ctx);
@@ -2520,6 +2581,19 @@ pub fn desktop_patch_api<'js>(
    api.set("fonts", crate::js::fonts::object(ctx, plugin)?)?;
    api.set("themes", crate::js::themes::object(ctx, plugin)?)?;
    api.set("spotify", spotify_object(ctx, plugin)?)?;
+   let presence_owner = plugin.to_owned();
+   api.set(
+      "setPresencePlatform",
+      Function::new(ctx.clone(), move |ctx: Ctx<'js>, platform: Option<String>| {
+         if !granted(&ctx, &presence_owner)
+            .is_some_and(|permissions| permissions.allows(phoenix_runtime::permissions::Permission::Gateway))
+         {
+            return Err(Exception::throw_message(&ctx, "setPresencePlatform requires gateway permission"));
+         }
+         crate::gateway_send::set_presence_platform(&presence_owner, platform.as_deref())
+            .map_err(|err| Exception::throw_message(&ctx, err))
+      })?,
+   )?;
    api.set("ui", desktop_ui_object(ctx, plugin)?)
 }
 
@@ -2529,6 +2603,13 @@ pub fn desktop_patch_api<'js>(
 )]
 pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let ui = Object::new(ctx.clone())?;
+   #[cfg(all(windows, x86_desktop))]
+   if plugin == crate::avatar_crop::PLUGIN && crate::avatar_crop::available() {
+      ui.set("setAvatarCropZoomLimit", Function::new(ctx.clone(), crate::avatar_crop::set_limit)?)?;
+   }
+   if plugin == crate::plugin_changes::PLUGIN && crate::modal::hooked() {
+      ui.set("reviewPluginChanges", Function::new(ctx.clone(), crate::plugin_changes::review)?)?;
+   }
    let toast_owner = plugin.to_owned();
    ui.set(
       "toast",
@@ -2898,13 +2979,6 @@ pub fn intercept_send_body(
          ctx.userdata::<Desktop<'_>>()
             .is_some_and(|registry| !registry.commands.borrow().is_empty())
       });
-      if !hooked
-         && !commanded
-         && !phoenix_runtime::wasm_intercepts_sends()
-         && !phoenix_runtime::wasm::commands::has_commands()
-      {
-         return RequestAction::Pass;
-      }
       let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(body) else {
          return RequestAction::Pass;
       };
@@ -2915,6 +2989,14 @@ pub fn intercept_send_body(
       else {
          return RequestAction::Pass;
       };
+      if !hooked
+         && !commanded
+         && !phoenix_runtime::wasm_intercepts_sends()
+         && !phoenix_runtime::wasm::commands::has_commands()
+         && phoenix_runtime::sharing::typed(&original).is_none()
+      {
+         return RequestAction::Pass;
+      }
       let typed = match commands::typed(&original) {
          Some((name, args)) => commands::run_any(ctx, name, Input::Typed(args), channel_id),
          None => Outcome::Unknown,

@@ -163,6 +163,9 @@ pub enum Outcome {
 
 /// The command `text` types out, like `/name args`.
 pub fn typed(text: &str) -> Option<(&str, &str)> {
+   if let Some((name, input)) = phoenix_runtime::sharing::typed(text) {
+      return Some((name, input));
+   }
    let rest = text.strip_prefix('/')?;
    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
    Some((name, args.trim()))
@@ -237,6 +240,14 @@ pub fn run(ctx: &Ctx<'_>, name: &str, input: Input<'_>, channel: &str) -> Outcom
 
 /// Runs the JS or else the wasm command `name` with `input`.
 pub fn run_any(ctx: Option<&Ctx<'_>>, name: &str, input: Input<'_>, channel: &str) -> Outcome {
+   if matches!(name, phoenix_runtime::sharing::IMPORT | phoenix_runtime::sharing::SHARE)
+      && let Input::Typed(input) = &input
+   {
+      let name = name.to_owned();
+      let input = (*input).to_owned();
+      std::thread::spawn(move || phoenix_runtime::sharing::run(&name, &input));
+      return Outcome::Nothing;
+   }
    let js = ctx.map_or(Outcome::Unknown, |ctx| {
       run(ctx, name, input.clone(), channel)
    });
